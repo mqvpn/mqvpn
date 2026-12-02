@@ -7,7 +7,6 @@
  * Part of libmqvpn. No platform I/O — all I/O via callbacks.
  */
 
-#include <openssl/rand.h>
 #include "libmqvpn.h"
 #include "mqvpn_internal.h"
 #include "mqvpn_path_stats.h"
@@ -2285,7 +2284,7 @@ cb_cid_generate(const xqc_cid_t *ori_cid, uint8_t *cid_buf, size_t cid_buflen,
     mqvpn_server_t *s = (mqvpn_server_t *)engine_user_data;
     if (!s || !cid_buf || cid_buflen < MQVPN_MT_CID_LEN) return -1;
     uint8_t rnd[5];
-    if (RAND_bytes(rnd, sizeof(rnd)) != 1) return -1;
+    if (mqvpn_engine_keys_random(rnd, sizeof(rnd)) != 0) return -1;
     mqvpn_server_cid_encode(cid_buf, s->config.worker_id, s->config.cid_key, rnd);
     return MQVPN_MT_CID_LEN;
 }

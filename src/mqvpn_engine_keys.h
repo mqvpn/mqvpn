@@ -27,6 +27,10 @@ typedef struct {
     size_t lens[XQC_TOKEN_MAX_KEY_VERSION];
 } mqvpn_server_token_keys_t;
 
+/* Fill buf with len bytes from BoringSSL's CSPRNG, so callers outside this
+ * file need no BoringSSL headers. Returns 0, or -1 on RNG failure. */
+MQVPN_INTERNAL int mqvpn_engine_keys_random(void *buf, size_t len);
+
 /* Generate fresh random address-validation token keys for sharing across
  * server workers. Returns 0, or -1 on RNG failure. */
 MQVPN_INTERNAL int mqvpn_engine_keys_generate_token_keys(mqvpn_server_token_keys_t *out);

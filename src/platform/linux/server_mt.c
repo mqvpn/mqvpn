@@ -16,7 +16,6 @@
  */
 
 #define _GNU_SOURCE
-#include <openssl/rand.h>
 
 #include "server_mt.h"
 #include "server_mt_ring.h"
@@ -763,7 +762,7 @@ linux_platform_run_server_mt(const mqvpn_server_cfg_t *cfg)
     }
 
     /* 2. Generate shared CID key and address-validation token keys */
-    if (RAND_bytes(mt->cid_key, sizeof(mt->cid_key)) != 1 ||
+    if (mqvpn_engine_keys_random(mt->cid_key, sizeof(mt->cid_key)) != 0 ||
         mqvpn_engine_keys_generate_token_keys(&mt->shared_tokens) != 0) {
         LOG_ERR("failed to generate server sharding keys");
         goto cleanup;

@@ -62,6 +62,13 @@ derive_reset_key(xqc_config_t *xconfig, const char *tls_key_file)
 }
 
 int
+mqvpn_engine_keys_random(void *buf, size_t len)
+{
+    if (!buf) return -1;
+    return RAND_bytes((uint8_t *)buf, len) == 1 ? 0 : -1;
+}
+
+int
 mqvpn_engine_keys_generate_token_keys(mqvpn_server_token_keys_t *out)
 {
     if (!out) return -1;
