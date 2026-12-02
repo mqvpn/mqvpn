@@ -59,6 +59,14 @@ mt_route_tun_packet(const mqvpn_addr_pool_t *pool, const uint8_t *pkt, size_t le
 }
 
 int
+mt_should_pin(int n_allowed, int n_online)
+{
+    if (n_allowed < 2) return 0;
+    if (n_online > 0 && n_allowed >= n_online) return 0;
+    return 1;
+}
+
+int
 mt_pick_cpu(const int *allowed, int n_allowed, int thread_idx)
 {
     if (!allowed || n_allowed < 2 || thread_idx < 0) return -1;

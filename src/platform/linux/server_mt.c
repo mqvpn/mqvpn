@@ -883,9 +883,10 @@ linux_platform_run_server_mt(const mqvpn_server_cfg_t *cfg)
     }
 
     /* 7. Launch worker threads and wait for all to start.
-     * Pin threads only within the CPUs this process may use (a cgroup cpuset
-     * or taskset), so an isolated core set is honoured: the dispatcher takes
-     * the first allowed CPU and the workers share the rest. */
+     * Pin threads only when the process is confined to some of the CPUs (a
+     * cgroup cpuset or taskset): the dispatcher takes the first allowed CPU
+     * and the workers share the rest. Unconfined, leave placement to the
+     * kernel (see mt_should_pin). */
     int allowed[CPU_SETSIZE];
     int n_allowed = 0;
     {
@@ -894,6 +895,10 @@ linux_platform_run_server_mt(const mqvpn_server_cfg_t *cfg)
         if (sched_getaffinity(0, sizeof(cur), &cur) == 0) {
             for (int c = 0; c < CPU_SETSIZE; c++)
                 if (CPU_ISSET(c, &cur)) allowed[n_allowed++] = c;
+        }
+        if (!mt_should_pin(n_allowed, (int)sysconf(_SC_NPROCESSORS_ONLN))) {
+            LOG_INF("server threads not pinned (%d CPUs allowed)", n_allowed);
+            n_allowed = 0; /* mt_pick_cpu() then returns -1 for every thread */
         }
     }
     int any_start_failed = 0;

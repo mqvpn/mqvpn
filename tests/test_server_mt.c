@@ -311,6 +311,18 @@ test_pick_cpu_respects_allowed_set(void)
     printf("  [PASS] test_pick_cpu_respects_allowed_set\n");
 }
 
+static void
+test_pin_only_when_restricted(void)
+{
+    assert(mt_should_pin(4, 10) == 1);  /* cgroup cpuset 6-9 */
+    assert(mt_should_pin(10, 10) == 0); /* whole machine: leave it to the kernel */
+    assert(mt_should_pin(18, 18) == 0);
+    assert(mt_should_pin(1, 10) == 0);  /* one core: nothing to spread */
+    assert(mt_should_pin(0, 10) == 0);  /* sched_getaffinity failed */
+    assert(mt_should_pin(4, 0) == 1);   /* online count unknown, set is small */
+    printf("  [PASS] test_pin_only_when_restricted\n");
+}
+
 int
 main(void)
 {
@@ -321,6 +333,7 @@ main(void)
     test_spsc_ring_basic_and_jumbo();
     test_spsc_ring_and_eventfd_mt_stress();
     test_pick_cpu_respects_allowed_set();
+    test_pin_only_when_restricted();
     printf("All test_server_mt tests passed!\n");
     return 0;
 }

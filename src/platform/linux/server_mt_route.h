@@ -55,4 +55,11 @@ int mt_route_tun_packet(const mqvpn_addr_pool_t *pool, const uint8_t *pkt, size_
  * fewer than two CPUs are allowed or the input is invalid. */
 int mt_pick_cpu(const int *allowed, int n_allowed, int thread_idx);
 
+/* Whether to pin server threads at all: only when the process is confined to
+ * a subset of the online CPUs (an operator-chosen cpuset or taskset). On an
+ * unrestricted host the kernel scheduler places threads better, because it
+ * knows SMT siblings and hybrid P/E cores; pinning worker i to CPU i+1 can put
+ * two busy workers on one physical core. n_online <= 0 means unknown. */
+int mt_should_pin(int n_allowed, int n_online);
+
 #endif /* MQVPN_SERVER_MT_ROUTE_H */
