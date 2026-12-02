@@ -14,6 +14,9 @@
 
 #include <assert.h>
 #include <errno.h>
+#if defined(__linux__)
+#  include <pthread.h>
+#endif
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,10 +84,20 @@ typedef struct {
 } bind_server_ctx_t;
 
 #if defined(__linux__)
-/* Process-wide UDP_SEGMENT capability. Probed once, by the first ctx whose
- * policy allows GSO, on the tick thread. */
-static int g_gso_probed;
+/* Process-wide UDP_SEGMENT capability. Probed once, thread-safely via
+ * pthread_once so multi-worker server setups never race on initialization. */
+static pthread_once_t g_gso_probe_once = PTHREAD_ONCE_INIT;
 static int g_gso_available;
+
+static void
+bind_probe_gso_once(void)
+{
+    g_gso_available = mqvpn_udp_gso_probe();
+    /* Startup capability marker; only ever emitted when the policy
+     * allows GSO, so its ABSENCE with UdpGso=false stays assertable. */
+    LOG_INF("%s", g_gso_available ? MQVPN_UDP_GSO_MARKER_ENABLED
+                                  : MQVPN_UDP_GSO_MARKER_UNAVAILABLE);
+}
 #endif
 
 static const char *
@@ -177,12 +190,8 @@ bind_common_init(bind_common_t *c, int fd, const mqvpn_bind_posix_opts_t *opts_i
             c->gro_errno = errno;
     }
     c->gso_allowed = mqvpn_tx_batch_enabled(o.udp_gso);
-    if (c->gso_allowed && !g_gso_probed) {
-        g_gso_probed = 1;
-        g_gso_available = mqvpn_udp_gso_probe();
-        /* Logged only when GSO is allowed: e2e asserts its absence otherwise. */
-        LOG_INF("%s", g_gso_available ? MQVPN_UDP_GSO_MARKER_ENABLED
-                                      : MQVPN_UDP_GSO_MARKER_UNAVAILABLE);
+    if (c->gso_allowed) {
+        pthread_once(&g_gso_probe_once, bind_probe_gso_once);
     }
 #else
     (void)label;

@@ -7,14 +7,19 @@
  * Part of libmqvpn. No platform I/O — all I/O via callbacks.
  */
 
+#include <openssl/rand.h>
 #include "libmqvpn.h"
 #include "mqvpn_internal.h"
 #include "mqvpn_path_stats.h"
 #include "mqvpn_scheduler.h"
 #include "mqvpn_sched_names.h"
 #include "mqvpn_server_internal.h"
+#include "server_cid.h"
 
 #include <stddef.h> /* offsetof for the struct_size-guarded field copies */
+#ifndef _MSC_VER
+#  include <stdatomic.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -775,6 +780,39 @@ svr_check_session_invariants(const mqvpn_server_t *s)
  * part is a no-op when the conn never completed an ADDRESS_ASSIGN
  * (assigned_ip zero — including after fail_release_ip). */
 static void
+svr_global_client_release(mqvpn_server_t *s)
+{
+#ifndef _MSC_VER
+    if (s->config.global_active_clients) {
+        atomic_fetch_sub_explicit((_Atomic int *)s->config.global_active_clients, 1,
+                                  memory_order_acq_rel);
+    }
+#else
+    (void)s;
+#endif
+}
+
+static int
+svr_global_client_try_reserve(mqvpn_server_t *s)
+{
+#ifndef _MSC_VER
+    if (!s->config.global_active_clients) return 0;
+    _Atomic int *ctr = (_Atomic int *)s->config.global_active_clients;
+    int cur = atomic_load_explicit(ctr, memory_order_relaxed);
+    while (cur < s->max_clients) {
+        if (atomic_compare_exchange_weak_explicit(
+                ctr, &cur, cur + 1, memory_order_acq_rel, memory_order_relaxed)) {
+            return 0;
+        }
+    }
+    return -1;
+#else
+    (void)s;
+    return 0;
+#endif
+}
+
+static void
 svr_session_release(mqvpn_server_t *s, svr_conn_t *conn)
 {
     /* released whether or not an address was assigned */
@@ -789,6 +827,7 @@ svr_session_release(mqvpn_server_t *s, svr_conn_t *conn)
     if (offset > 0 && offset <= MQVPN_ADDR_POOL_MAX && s->sessions[offset] == conn) {
         s->sessions[offset] = NULL;
         s->n_sessions--;
+        svr_global_client_release(s);
         char ip_str[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &conn->assigned_ip, ip_str, sizeof(ip_str));
         LOG_I(s, "session removed: %s (active=%d)", ip_str, s->n_sessions);
@@ -1133,8 +1172,18 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
     mqvpn_server_t *s = conn->server;
     ssize_t ret;
 
-    if (s->n_sessions >= s->max_clients) {
+    if (s->n_sessions >= s->max_clients || svr_global_client_try_reserve(s) < 0) {
         LOG_W(s, "max clients reached (%d), rejecting", s->max_clients);
+        svr_masque_send_403(h3_request);
+        return -1;
+    }
+
+    /* Reserve the client IP BEFORE sending 200, so a full shard rejects
+     * cleanly instead of advertising 200 and failing to send ADDRESS_ASSIGN.
+     * (Fixed user addresses are single-worker only: the multi-worker server
+     * refuses them.) */
+    if (svr_assign_client_ip(s, conn) < 0) {
+        svr_global_client_release(s);
         svr_masque_send_403(h3_request);
         return -1;
     }
@@ -1197,15 +1246,13 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
     ret = xqc_h3_request_send_headers(h3_request, &hdrs, 0);
     if (ret < 0) {
         LOG_E(s, "send 200 headers: %zd", ret);
-        return -1;
+        goto fail_release_ip;
     }
     stream->header_sent = 1;
     conn->tx.masque_stream_id = xqc_h3_stream_id(h3_request);
 
-    /* 2. Allocate client IP (a reserved user gets its own address) */
-    if (svr_assign_client_ip(s, conn) < 0) return -1;
-
-    /* 3-4. ADDRESS_ASSIGN and ROUTE_ADVERTISEMENT capsules */
+    /* 2-3. ADDRESS_ASSIGN and ROUTE_ADVERTISEMENT capsules (the IP was
+     * reserved above, before the 200) */
     if (svr_send_tunnel_capsules(s, conn, h3_request) < 0) goto fail_release_ip;
 
     assert(!conn->tx.dgram_fq);
@@ -1229,6 +1276,7 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
     return 0;
 
 fail_release_ip:
+    svr_global_client_release(s);
     mqvpn_addr_pool_release(&s->pool, &conn->assigned_ip);
     memset(&conn->assigned_ip, 0, sizeof(conn->assigned_ip));
     /* Defensive: these are still zero on every path here. */
@@ -2229,6 +2277,19 @@ cb_dgram_mss_updated(xqc_h3_conn_t *h3_conn, size_t mss, void *user_data)
  *  Public API — Lifecycle
  * ================================================================ */
 
+static ssize_t
+cb_cid_generate(const xqc_cid_t *ori_cid, uint8_t *cid_buf, size_t cid_buflen,
+                void *engine_user_data)
+{
+    (void)ori_cid;
+    mqvpn_server_t *s = (mqvpn_server_t *)engine_user_data;
+    if (!s || !cid_buf || cid_buflen < MQVPN_MT_CID_LEN) return -1;
+    uint8_t rnd[5];
+    if (RAND_bytes(rnd, sizeof(rnd)) != 1) return -1;
+    mqvpn_server_cid_encode(cid_buf, s->config.worker_id, s->config.cid_key, rnd);
+    return MQVPN_MT_CID_LEN;
+}
+
 mqvpn_server_t *
 mqvpn_server_new(const mqvpn_config_t *cfg, const mqvpn_server_callbacks_t *cbs,
                  void *user_ctx)
@@ -2277,6 +2338,13 @@ mqvpn_server_new(const mqvpn_config_t *cfg, const mqvpn_server_callbacks_t *cbs,
     if (mqvpn_addr_pool_init(&s->pool, cfg->subnet) < 0) {
         LOG_E(s, "failed to init address pool: %s", cfg->subnet);
         goto cleanup;
+    }
+    if (cfg->worker_count > 1) {
+        if (mqvpn_addr_pool_set_shard(&s->pool, cfg->worker_id, cfg->worker_count) < 0) {
+            LOG_E(s, "failed to shard address pool for worker %d/%d", cfg->worker_id,
+                  cfg->worker_count);
+            goto cleanup;
+        }
     }
     if (cfg->subnet6[0] != '\0') {
         if (mqvpn_addr_pool_init6(&s->pool, cfg->subnet6) < 0) {
@@ -2328,6 +2396,8 @@ mqvpn_server_new(const mqvpn_config_t *cfg, const mqvpn_server_callbacks_t *cbs,
         /* the clock of the receive times handed to
          * xqc_engine_packet_process(): now_us() */
         .monotonic_ts = mqvpn_xqc_clock_now,
+        .cid_generate_cb =
+            (cfg->worker_count > 1 && cfg->has_cid_key) ? cb_cid_generate : NULL,
     };
 
     xqc_transport_callbacks_t tcbs = {
@@ -2345,7 +2415,16 @@ mqvpn_server_new(const mqvpn_config_t *cfg, const mqvpn_server_callbacks_t *cbs,
     xqc_config_t xconfig;
     if (xqc_engine_get_default_config(&xconfig, XQC_ENGINE_SERVER) < 0) goto cleanup;
     xconfig.cfg_log_level = mqvpn_xqc_log_level(cfg->log_level);
-    if (mqvpn_engine_keys_set_server(&xconfig, cfg->tls_key) != 0) {
+    if (cfg->worker_count > 1 && cfg->has_cid_key) {
+        xconfig.cid_len = MQVPN_MT_CID_LEN;
+        /* Mandatory: without cid_negotiate=1, xquic reuses the client's
+         * 8-byte random Initial DCID as the server SCID instead of calling
+         * cid_generate_cb, so 1-RTT packets would not carry our worker tag. */
+        xconfig.cid_negotiate = 1;
+    }
+    if (mqvpn_engine_keys_set_server_shared(
+            &xconfig, cfg->tls_key,
+            (const mqvpn_server_token_keys_t *)cfg->shared_token_keys) != 0) {
         LOG_E(s, "cannot make the engine keys from the TLS key file '%s'", cfg->tls_key);
         goto cleanup;
     }
@@ -2606,7 +2685,7 @@ mqvpn_server_start(mqvpn_server_t *s)
         info.has_v6 = 1;
     }
 
-    s->cbs.tunnel_config_ready(&info, s->user_ctx);
+    if (s->cbs.tunnel_config_ready) s->cbs.tunnel_config_ready(&info, s->user_ctx);
 
     LOG_I(s, "server started (subnet=%s, max_clients=%d)", s->config.subnet,
           s->max_clients);
@@ -2625,14 +2704,15 @@ mqvpn_server_stop(mqvpn_server_t *s)
 /* ─── I/O feed ─── */
 
 int
-mqvpn_server_on_socket_recv(mqvpn_server_t *s, const uint8_t *pkt, size_t len,
-                            const struct sockaddr *peer, socklen_t peer_len)
+mqvpn_server_on_socket_recv_ts(mqvpn_server_t *s, const uint8_t *pkt, size_t len,
+                               const struct sockaddr *peer, socklen_t peer_len,
+                               uint64_t recv_time_us)
 {
     if (!s || !pkt || len == 0 || len > 65536) return MQVPN_ERR_INVALID_ARG;
     ASSERT_TICK_THREAD(s);
     if (!s->engine) return MQVPN_ERR_ENGINE;
 
-    uint64_t recv_time = now_us();
+    uint64_t recv_time = recv_time_us ? recv_time_us : now_us();
     xqc_int_t ret = xqc_engine_packet_process(
         s->engine, pkt, len, (struct sockaddr *)&s->local_addr, s->local_addrlen, peer,
         peer_len, (xqc_usec_t)recv_time, &s->pre_accept);
@@ -2640,6 +2720,13 @@ mqvpn_server_on_socket_recv(mqvpn_server_t *s, const uint8_t *pkt, size_t len,
         LOG_D(s, "packet_process: %d", ret);
     }
     return MQVPN_OK;
+}
+
+int
+mqvpn_server_on_socket_recv(mqvpn_server_t *s, const uint8_t *pkt, size_t len,
+                            const struct sockaddr *peer, socklen_t peer_len)
+{
+    return mqvpn_server_on_socket_recv_ts(s, pkt, len, peer, peer_len, 0);
 }
 
 void

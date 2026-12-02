@@ -464,6 +464,13 @@ _Static_assert(sizeof(mqvpn_reorder_mode_t) == sizeof(int) && MQVPN_REORDER_OFF 
                    MQVPN_REORDER_ON == 1,
                "[Reorder] Enabled is a CFGK_BOOL row stored through an int");
 
+/* [Advanced] Workers: 1..64 server worker threads (Linux). */
+static int
+cfgk_int_workers(long v)
+{
+    return v >= 1 && v <= 64;
+}
+
 /* post_set hooks */
 static void
 cfgk_post_mark_server(mqvpn_file_config_t *cfg)
@@ -666,6 +673,7 @@ static const cfg_key_desc_t cfg_keys[] = {
     CFG_BOOL(SEC_ADVANCED, "UdpGro", "udp_gro", udp_gro),
     CFG_BOOL(SEC_ADVANCED, "TunOffload", "tun_offload", tun_offload),
     CFG_BOOL(SEC_ADVANCED, "TunGro", "tun_gro", tun_gro),
+    CFG_INT(SEC_ADVANCED, "Workers", "workers", workers, cfgk_int_workers),
 };
 
 /* Shared typed store. Returns 0 on success, -1 on invalid value (caller
@@ -1405,6 +1413,7 @@ mqvpn_config_defaults(mqvpn_file_config_t *cfg)
     cfg->tun_gro = 1;
     cfg->bbr2_fast_convergence = MQVPN_BBR2_FAST_CONVERGENCE_DEFAULT;
     cfg->bbr2_rttvar_compensation = MQVPN_BBR2_RTTVAR_COMPENSATION_DEFAULT;
+    cfg->workers = 1;
     mqvpn_reorder_config_default(&cfg->reorder); /* mode OFF */
     mqvpn_hybrid_config_default(&cfg->hybrid);   /* disabled */
 }

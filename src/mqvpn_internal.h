@@ -171,6 +171,14 @@ struct mqvpn_config_s {
     uint64_t recv_rate_limit; /* 0 = off; client-only, see libmqvpn.h */
 
     int udp_gso; /* TX GSO/batch enable; default 1 */
+
+    /* Multi-worker server sharding (internal; worker_count <= 1 = single worker) */
+    int worker_id;
+    int worker_count;
+    uint8_t cid_key[16];
+    int has_cid_key;
+    const void *shared_token_keys; /* const mqvpn_server_token_keys_t * */
+    void *global_active_clients;   /* _Atomic int * shared across workers */
 };
 
 /* ─── State transition validation ─── */
@@ -236,6 +244,20 @@ MQVPN_INTERNAL void mqvpn_xqc_clock_release(void);
 MQVPN_INTERNAL uint64_t mqvpn_xqc_clock_now(void);
 MQVPN_INTERNAL void mqvpn_clock_test_sources(uint64_t (*boot_us)(void),
                                              uint64_t (*wall_us)(void));
+
+/* ── Multi-worker server sharding (internal) ── */
+MQVPN_INTERNAL int mqvpn_config_set_worker_shard(mqvpn_config_t *cfg, int worker_id,
+                                                 int worker_count,
+                                                 const uint8_t cid_key[16],
+                                                 const void *shared_token_keys,
+                                                 void *global_active_clients);
+
+/* Feed an incoming UDP datagram with a pre-captured receive timestamp (us on
+ * mqvpn_clock_us()). Preserves wire arrival time across worker queues. */
+MQVPN_INTERNAL int mqvpn_server_on_socket_recv_ts(mqvpn_server_t *s, const uint8_t *pkt,
+                                                  size_t len, const struct sockaddr *peer,
+                                                  socklen_t peer_len,
+                                                  uint64_t recv_time_us);
 
 /* "minrtt" / "wlb" / "wlb_udp_pin" / "failover" / "backup_fec" / "unknown";
  * static string. */

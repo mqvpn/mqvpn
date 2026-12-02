@@ -50,6 +50,7 @@ static const char *const client_only[] = {
 static const char *const server_only[] = {
     "listen",   "subnet",      "subnet6",        "cert_file",
     "key_file", "max_clients", "control_listen", "allow_client_scheduler",
+    "workers",
 };
 
 /* String keys whose value has a syntax; any other string key gets "other". */
@@ -168,6 +169,7 @@ static const struct field server_fields[] = {
     SN(udp_gro),
     SN(tun_offload),
     SN(tun_gro),
+    SN(workers),
 };
 
 static int g_fail;

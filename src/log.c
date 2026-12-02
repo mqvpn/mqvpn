@@ -7,7 +7,9 @@
 #ifdef _WIN32
 #  include <windows.h>
 #else
+#  include <pthread.h>
 #  include <sys/time.h>
+static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
 static mqvpn_log_level_t g_log_level = MQVPN_LOG_INFO;
@@ -43,8 +45,14 @@ write_prefix(FILE *fp, mqvpn_log_level_t level)
 void
 mqvpn_log_fprint(FILE *fp, mqvpn_log_level_t level, const char *msg)
 {
+#ifndef _WIN32
+    pthread_mutex_lock(&g_log_mu);
+#endif
     write_prefix(fp, level);
     fprintf(fp, "%s\n", msg);
+#ifndef _WIN32
+    pthread_mutex_unlock(&g_log_mu);
+#endif
 }
 
 void
@@ -94,6 +102,10 @@ mqvpn_log(mqvpn_log_level_t level, const char *fmt, ...)
         return;
     }
 
+#ifndef _WIN32
+    /* One line at a time across the multi-worker server's threads. */
+    pthread_mutex_lock(&g_log_mu);
+#endif
     write_prefix(stderr, level);
     va_list ap;
     va_start(ap, fmt);
@@ -101,4 +113,7 @@ mqvpn_log(mqvpn_log_level_t level, const char *fmt, ...)
     va_end(ap);
 
     fprintf(stderr, "\n");
+#ifndef _WIN32
+    pthread_mutex_unlock(&g_log_mu);
+#endif
 }

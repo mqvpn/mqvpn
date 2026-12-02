@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 mp0rta and mqvpn contributors
+
+/*
+ * server_mt_route.h — Pure packet-to-worker routing for multi-worker Linux
+ * mqvpn servers (QUIC UDP ingress and IPv4/IPv6 TUN ingress).
+ */
+#ifndef MQVPN_SERVER_MT_ROUTE_H
+#define MQVPN_SERVER_MT_ROUTE_H
+
+#include "addr_pool.h"
+#include "server_cid.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Route an incoming UDP QUIC datagram to a worker in [0, n_workers).
+ *
+ * Rules:
+ *   - Long Header:
+ *     - Version 0 (Version Negotiation) or truncated/invalid DCID len -> -1.
+ *     - If DCID passes server CID MAC validation -> owning worker_id (covers
+ *       Handshake, post-Retry Initial, and 0-RTT carrying server-issued CID).
+ *     - Otherwise (client-selected DCID on first Initial or early 0-RTT) ->
+ *       stable keyed hash of DCID % n_workers so Initial + 0-RTT stay on the
+ *       same worker.
+ *   - Short Header:
+ *     - If 8-byte DCID passes server CID MAC validation -> owning worker_id.
+ *     - Otherwise (unknown/foreign CID or Stateless Reset) -> -1 (never
+ *       broadcast to all workers).
+ */
+int mt_route_quic_packet(const uint8_t *pkt, size_t len, int n_workers,
+                         const uint8_t cid_key[MQVPN_MT_CID_KEY_LEN]);
+
+/* Same as mt_route_quic_packet(), except when a Long Header carries a
+ * client-selected DCID (first Initial or early 0-RTT) it sets *out_client_dcid
+ * and *out_client_dcid_len and returns -2 so the dispatcher can apply a
+ * balanced (e.g. round-robin + sticky cache) worker assignment.
+ * Returns worker_id [0, n_workers) for server-issued CIDs, -2 for valid
+ * client-selected Long Header DCIDs, or -1 to drop. */
+int mt_route_quic_classify(const uint8_t *pkt, size_t len, int n_workers,
+                           const uint8_t cid_key[MQVPN_MT_CID_KEY_LEN],
+                           const uint8_t **out_client_dcid,
+                           size_t *out_client_dcid_len);
+
+/* Route an incoming raw IPv4/IPv6 packet from TUN to a worker in [0, n_workers).
+ * Returns -1 if destination is outside the pool or malformed. */
+int mt_route_tun_packet(const mqvpn_addr_pool_t *pool, const uint8_t *pkt, size_t len,
+                        int n_workers);
+
+#endif /* MQVPN_SERVER_MT_ROUTE_H */

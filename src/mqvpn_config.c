@@ -911,3 +911,25 @@ mqvpn_config_set_hybrid_egress_acl(mqvpn_config_t *cfg, const char **allow, int 
     cfg->hybrid.n_egress_deny = n_deny;
     return MQVPN_OK;
 }
+
+int
+mqvpn_config_set_worker_shard(mqvpn_config_t *cfg, int worker_id, int worker_count,
+                              const uint8_t cid_key[16], const void *shared_token_keys,
+                              void *global_active_clients)
+{
+    if (!cfg || worker_count < 1 || worker_id < 0 || worker_id >= worker_count)
+        return MQVPN_ERR_INVALID_ARG;
+    if (worker_count > 1 && !cid_key) return MQVPN_ERR_INVALID_ARG;
+    cfg->worker_id = worker_id;
+    cfg->worker_count = worker_count;
+    if (cid_key) {
+        memcpy(cfg->cid_key, cid_key, sizeof(cfg->cid_key));
+        cfg->has_cid_key = 1;
+    } else {
+        memset(cfg->cid_key, 0, sizeof(cfg->cid_key));
+        cfg->has_cid_key = 0;
+    }
+    cfg->shared_token_keys = shared_token_keys;
+    cfg->global_active_clients = global_active_clients;
+    return MQVPN_OK;
+}

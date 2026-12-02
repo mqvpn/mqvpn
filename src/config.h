@@ -139,6 +139,10 @@ typedef struct mqvpn_file_config_s {
     int tun_offload;
     int tun_gro;
 
+    /* [Advanced] Workers — Linux server worker threads (1 = single-threaded
+     * default; >1 = 1 I/O dispatcher thread + N xqc_engine worker threads). */
+    int workers;
+
     /* Inferred mode: 1=server, 0=client */
     int is_server;
 } mqvpn_file_config_t;

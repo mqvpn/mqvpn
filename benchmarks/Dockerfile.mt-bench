@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 mp0rta and mqvpn contributors
+#
+# Reproducible build, test, and netns multi-client benchmark environment for
+# mqvpn multi-threaded server experiments.
+#
+# Usage:
+#   docker build -f benchmarks/Dockerfile.mt-bench -t mqvpn-mt-bench .
+#   docker run --rm --privileged -v "$PWD:/work" -w /work mqvpn-mt-bench \
+#       bash benchmarks/bench_server_mt.sh
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    clang \
+    cmake \
+    git \
+    golang-go \
+    iperf3 \
+    iproute2 \
+    iputils-ping \
+    libclang-rt-18-dev \
+    libevent-dev \
+    libssl-dev \
+    ninja-build \
+    openssl \
+    perl \
+    procps \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /work

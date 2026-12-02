@@ -601,6 +601,27 @@ mqvpn_tun_has_pending(const mqvpn_tun_t *tun)
 }
 
 int
+mqvpn_tun_write_direct(int fd, int has_vnet_hdr, const uint8_t *buf, size_t len)
+{
+    ssize_t n;
+    if (has_vnet_hdr) {
+        struct virtio_net_hdr vh;
+        memset(&vh, 0, sizeof(vh));
+        struct iovec iov[2] = {{&vh, sizeof(vh)}, {(void *)buf, len}};
+        n = writev(fd, iov, 2);
+        if (n >= (ssize_t)sizeof(vh)) n -= (ssize_t)sizeof(vh);
+    } else {
+        n = write(fd, buf, len);
+    }
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return MQVPN_TUN_EAGAIN;
+        LOG_ERR("tun write: %s", strerror(errno));
+        return -1;
+    }
+    return (int)n;
+}
+
+int
 mqvpn_tun_write(mqvpn_tun_t *tun, const uint8_t *buf, size_t len)
 {
     ssize_t n;

@@ -12,6 +12,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define ENGINE_KEY_LEN SHA256_DIGEST_LENGTH
 
@@ -61,11 +62,37 @@ derive_reset_key(xqc_config_t *xconfig, const char *tls_key_file)
 }
 
 int
-mqvpn_engine_keys_set_server(xqc_config_t *xconfig, const char *tls_key_file)
+mqvpn_engine_keys_generate_token_keys(mqvpn_server_token_keys_t *out)
 {
+    if (!out) return -1;
     for (int i = 0; i < XQC_TOKEN_MAX_KEY_VERSION; i++) {
-        if (RAND_bytes(xconfig->token_key_list[i], ENGINE_KEY_LEN) != 1) return -1;
-        xconfig->tk_len_list[i] = ENGINE_KEY_LEN;
+        if (RAND_bytes(out->keys[i], ENGINE_KEY_LEN) != 1) return -1;
+        out->lens[i] = ENGINE_KEY_LEN;
+    }
+    return 0;
+}
+
+int
+mqvpn_engine_keys_set_server_shared(xqc_config_t *xconfig, const char *tls_key_file,
+                                    const mqvpn_server_token_keys_t *shared_tokens)
+{
+    if (shared_tokens) {
+        for (int i = 0; i < XQC_TOKEN_MAX_KEY_VERSION; i++) {
+            memcpy(xconfig->token_key_list[i], shared_tokens->keys[i],
+                   shared_tokens->lens[i]);
+            xconfig->tk_len_list[i] = shared_tokens->lens[i];
+        }
+    } else {
+        for (int i = 0; i < XQC_TOKEN_MAX_KEY_VERSION; i++) {
+            if (RAND_bytes(xconfig->token_key_list[i], ENGINE_KEY_LEN) != 1) return -1;
+            xconfig->tk_len_list[i] = ENGINE_KEY_LEN;
+        }
     }
     return derive_reset_key(xconfig, tls_key_file);
+}
+
+int
+mqvpn_engine_keys_set_server(xqc_config_t *xconfig, const char *tls_key_file)
+{
+    return mqvpn_engine_keys_set_server_shared(xconfig, tls_key_file, NULL);
 }

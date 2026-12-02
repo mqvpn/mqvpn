@@ -64,18 +64,46 @@ mqvpn_addr_pool_init(mqvpn_addr_pool_t *pool, const char *cidr)
         return -1;
     }
 
+    pool->worker_id = 0;
+    pool->worker_count = 1;
+
     LOG_INF("addr_pool: %s, %u addresses available", cidr, pool->pool_size - 1);
+    return 0;
+}
+
+int
+mqvpn_addr_pool_set_shard(mqvpn_addr_pool_t *pool, int worker_id, int worker_count)
+{
+    if (!pool || worker_count < 1 || worker_id < 0 || worker_id >= worker_count) {
+        return -1;
+    }
+    /* Usable client offsets are 2..pool->pool_size (count = pool_size - 1).
+     * Every shard must own at least one allocatable address so no worker
+     * silently accepts a connection it can never assign an IP to. */
+    uint32_t usable = pool->pool_size > 1 ? pool->pool_size - 1 : 0;
+    if ((uint32_t)worker_id >= usable) {
+        LOG_ERR("addr_pool: shard %d/%d has no usable addresses (pool has %u client IPs)",
+                worker_id, worker_count, usable);
+        return -1;
+    }
+    pool->worker_id = worker_id;
+    pool->worker_count = worker_count;
+    pool->next = 2 + (uint32_t)worker_id;
     return 0;
 }
 
 int
 mqvpn_addr_pool_alloc(mqvpn_addr_pool_t *pool, struct in_addr *out)
 {
+    int wc = pool->worker_count > 1 ? pool->worker_count : 1;
+    int wid = pool->worker_id;
+
     /* Linear scan starting from pool->next */
     for (uint32_t i = 0; i < pool->pool_size; i++) {
         uint32_t off = ((pool->next - 1 + i) % pool->pool_size) + 1;
         /* skip offset 1 (server) */
         if (off == 1) continue;
+        if (wc > 1 && (int)((off - 2) % (uint32_t)wc) != wid) continue;
 
         if (!pool->used[off] && !pool->reserved[off]) {
             pool->used[off] = 1;
@@ -91,6 +119,51 @@ mqvpn_addr_pool_alloc(mqvpn_addr_pool_t *pool, struct in_addr *out)
 
     LOG_ERR("addr_pool: exhausted");
     return -1;
+}
+
+uint32_t
+mqvpn_addr_pool_offset4(const mqvpn_addr_pool_t *pool, const struct in_addr *addr)
+{
+    if (!pool || !addr) return 0;
+    uint32_t base_h = ntohl(pool->base.s_addr);
+    uint32_t addr_h = ntohl(addr->s_addr);
+    if (addr_h < base_h) return 0;
+    uint32_t off = addr_h - base_h;
+    if (off == 0 || off > pool->pool_size) return 0;
+    return off;
+}
+
+int
+mqvpn_addr_pool_owner_for_offset(const mqvpn_addr_pool_t *pool, uint32_t offset,
+                                 int worker_count)
+{
+    if (!pool || worker_count <= 0) return -1;
+    if (offset < 2 || offset > pool->pool_size) return -1;
+    if (worker_count == 1) return 0;
+    return (int)((offset - 2) % (uint32_t)worker_count);
+}
+
+int
+mqvpn_addr_pool_route_ip(const mqvpn_addr_pool_t *pool, const uint8_t *pkt, size_t len,
+                         int worker_count)
+{
+    if (!pool || !pkt || len == 0 || worker_count <= 0) return -1;
+    uint8_t ver = pkt[0] >> 4;
+    uint32_t off = 0;
+
+    if (ver == 4 && len >= 20) {
+        struct in_addr dst;
+        memcpy(&dst.s_addr, pkt + 16, 4);
+        off = mqvpn_addr_pool_offset4(pool, &dst);
+    } else if (ver == 6 && len >= 40 && pool->has_v6) {
+        struct in6_addr dst6;
+        memcpy(&dst6, pkt + 24, 16);
+        off = mqvpn_addr_pool_offset6(pool, &dst6);
+    } else {
+        return -1;
+    }
+
+    return mqvpn_addr_pool_owner_for_offset(pool, off, worker_count);
 }
 
 void

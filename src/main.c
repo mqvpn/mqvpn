@@ -1204,9 +1204,10 @@ build_server_cfg(const mqvpn_file_config_t *f, const struct eff_settings *eff,
         .udp_gso = f->udp_gso,
         /* [Advanced] UdpGro; default 1. Applies to client and server. */
         .udp_gro = f->udp_gro,
-        /* [Advanced] TunOffload / TunGro; default 1. Linux only. */
+        /* [Advanced] TunOffload / TunGro / Workers; default 1. Linux only. */
         .tun_offload = f->tun_offload,
         .tun_gro = f->tun_gro,
+        .workers = f->workers,
     };
 }
 

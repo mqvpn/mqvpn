@@ -1101,6 +1101,8 @@ add_executable(mqvpn
     src/cli_connect.c
     src/platform/client_config_bridge.c
     src/platform/linux/platform_linux.c
+    src/platform/linux/server_mt.c
+    src/platform/linux/server_mt_route.c
     src/platform/linux/netlink_mon.c
     src/platform/posix/netmon_common.c
     src/platform/posix/path_table.c
@@ -1204,6 +1206,8 @@ if(BUILD_TESTING)
     add_executable(test_config  tests/test_config.c  src/config.c  src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     add_executable(test_auth    tests/test_auth.c    src/auth.c    src/log.c)
     add_executable(test_session tests/test_session.c src/addr_pool.c src/log.c)
+    add_executable(test_server_mt tests/test_server_mt.c src/platform/linux/server_mt_route.c src/addr_pool.c src/log.c)
+    target_link_libraries(test_server_mt PRIVATE pthread)
     add_executable(test_dns     tests/test_dns.c     src/platform/linux/dns.c     src/platform/posix/dns_common.c     src/log.c)
     add_executable(test_route_check tests/test_route_check.c src/platform/linux/route_check.c src/log.c)
     add_executable(test_helper_proc tests/test_helper_proc.c)
@@ -1258,7 +1262,7 @@ if(BUILD_TESTING)
     # Sizes of the structs the getters fill in, per soname (compile-time only).
     add_executable(test_abi_sizes tests/test_abi_sizes.c)
     target_compile_definitions(test_abi_sizes PRIVATE MQVPN_SOVERSION=${MQVPN_SOVERSION})
-    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_route_check test_helper_proc test_flow_sched test_redundant_tx test_dedup_rx test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
+    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_server_mt test_dns test_route_check test_helper_proc test_flow_sched test_redundant_tx test_dedup_rx test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
 
     # test_tcp_lane #include's BOTH src/hybrid/tcp_lane.c AND
     # src/hybrid/tcp_lane_uplink.c (Task 12 split the uplink relay out of

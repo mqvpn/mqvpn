@@ -4,6 +4,7 @@
 #ifndef MQVPN_ADDR_POOL_H
 #define MQVPN_ADDR_POOL_H
 
+#include <stddef.h>
 #include <stdint.h>
 #ifdef _WIN32
 #  include <winsock2.h>
@@ -26,10 +27,35 @@ typedef struct {
     struct in6_addr base6;
     int prefix6;
     int has_v6;
+
+    /* Multi-worker sharding: worker_count <= 1 disables sharding.
+     * When worker_count > 1, this pool allocates only offsets where
+     * (off - 2) % worker_count == worker_id. */
+    int worker_id;
+    int worker_count;
 } mqvpn_addr_pool_t;
 
 /* Initialize pool from CIDR string (e.g. "10.0.0.0/24"). */
 int mqvpn_addr_pool_init(mqvpn_addr_pool_t *pool, const char *cidr);
+
+/* Configure deterministic sharding for multi-worker servers.
+ * Returns 0 on success, -1 if parameters are invalid or this shard has no
+ * allocatable addresses (e.g. /30 with worker_count > 1). */
+int mqvpn_addr_pool_set_shard(mqvpn_addr_pool_t *pool, int worker_id, int worker_count);
+
+/* Compute IPv4 pool offset (0 if out of [1, pool_size]). */
+uint32_t mqvpn_addr_pool_offset4(const mqvpn_addr_pool_t *pool,
+                                 const struct in_addr *addr);
+
+/* Map a pool offset (2..pool_size) to its owning worker_id [0, worker_count).
+ * Returns -1 if offset is not an allocatable client offset. */
+int mqvpn_addr_pool_owner_for_offset(const mqvpn_addr_pool_t *pool, uint32_t offset,
+                                     int worker_count);
+
+/* Route a raw IPv4/IPv6 packet (from TUN) to its owning worker_id [0, worker_count).
+ * Returns -1 if the destination is outside the pool or unrecognized. */
+int mqvpn_addr_pool_route_ip(const mqvpn_addr_pool_t *pool, const uint8_t *pkt,
+                             size_t len, int worker_count);
 
 /* Initialize IPv6 pool from CIDR string (e.g. "fd00:abcd::/112").
  * Call after mqvpn_addr_pool_init(). Shares offsets with IPv4 pool. */

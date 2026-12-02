@@ -3007,7 +3007,8 @@ test_ini_json_scalar_parity(void)
                       "UdpGso = false\n"
                       "UdpGro = false\n"
                       "TunOffload = false\n"
-                      "TunGro = false\n";
+                      "TunGro = false\n"
+                      "Workers = 4\n";
     /* NOTE: [Auth] Key is INI-only dual-write (auth_key + server_auth_key);
      * mirror it in JSON by setting BOTH json keys to the same value. */
     const char *ini_auth_extra = "[Auth]\nKey = parity-secret\n";
@@ -3080,7 +3081,8 @@ test_ini_json_scalar_parity(void)
                        "\"udp_gso\":false,"
                        "\"udp_gro\":false,"
                        "\"tun_offload\":false,"
-                       "\"tun_gro\":false"
+                       "\"tun_gro\":false,"
+                       "\"workers\":4"
                        "}"
                        "}";
 
@@ -3174,6 +3176,7 @@ test_ini_json_scalar_parity(void)
     ASSERT_EQ_INT(a.udp_gro, b.udp_gro, "parity advanced udp_gro");
     ASSERT_EQ_INT(a.tun_offload, b.tun_offload, "parity advanced tun_offload");
     ASSERT_EQ_INT(a.tun_gro, b.tun_gro, "parity advanced tun_gro");
+    ASSERT_EQ_INT(a.workers, b.workers, "parity advanced workers");
 
     /* Non-default guards: prove these asserts pass because the value was
      * actually parsed, not because it silently failed to parse on BOTH
@@ -3208,6 +3211,7 @@ test_ini_json_scalar_parity(void)
     ASSERT_EQ_INT(a.udp_gro, 0, "parity advanced udp_gro is non-default");
     ASSERT_EQ_INT(a.tun_offload, 0, "parity advanced tun_offload is non-default");
     ASSERT_EQ_INT(a.tun_gro, 0, "parity advanced tun_gro is non-default");
+    ASSERT_EQ_INT(a.workers, 4, "parity advanced workers is non-default");
 
     /* Both structs were memset by mqvpn_config_defaults → padding is zero
      * → whole-struct compare is deterministic. */

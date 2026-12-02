@@ -111,4 +111,8 @@ void mqvpn_tun_flush(mqvpn_tun_t *tun);
  * again by other means (see schedule_next_tick() in platform_linux.c). */
 int mqvpn_tun_has_pending(const mqvpn_tun_t *tun);
 
+/* Thread-safe direct TUN write bypassing any shared GRO aggregator. When
+ * has_vnet_hdr is non-zero, prepends a zeroed struct virtio_net_hdr via writev. */
+int mqvpn_tun_write_direct(int fd, int has_vnet_hdr, const uint8_t *buf, size_t len);
+
 #endif /* MQVPN_TUN_OFFLOAD_H */

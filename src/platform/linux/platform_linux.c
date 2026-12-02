@@ -24,6 +24,7 @@
 #include "platform/path_line.h"
 #include "mqvpn_internal.h" /* mqvpn_config_apply_reorder (INI reorder bridge) */
 #include "netlink_mon.h"
+#include "server_mt.h"
 #include "tun_offload.h"
 
 #include <stdio.h>
@@ -1256,6 +1257,9 @@ linux_platform_run_server(const mqvpn_server_cfg_t *cfg)
 {
     mqvpn_ignore_sigpipe();
 
+    if (cfg && cfg->workers > 1) {
+        return linux_platform_run_server_mt(cfg);
+    }
     int rc = 1;
     server_platform_ctx_t sp;
     memset(&sp, 0, sizeof(sp));
