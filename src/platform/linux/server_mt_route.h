@@ -48,4 +48,11 @@ int mt_route_quic_classify(const uint8_t *pkt, size_t len, int n_workers,
 int mt_route_tun_packet(const mqvpn_addr_pool_t *pool, const uint8_t *pkt, size_t len,
                         int n_workers);
 
+/* Pick the CPU for a server thread from the CPUs the process may run on
+ * (sched_getaffinity order, e.g. a cgroup cpuset). thread_idx 0 is the I/O
+ * dispatcher; worker i is thread_idx i + 1. The dispatcher gets allowed[0];
+ * workers share the remaining CPUs round-robin. Returns -1 (do not pin) when
+ * fewer than two CPUs are allowed or the input is invalid. */
+int mt_pick_cpu(const int *allowed, int n_allowed, int thread_idx);
+
 #endif /* MQVPN_SERVER_MT_ROUTE_H */

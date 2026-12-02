@@ -285,6 +285,32 @@ test_spsc_ring_and_eventfd_mt_stress(void)
     printf("  [PASS] test_spsc_ring_and_eventfd_mt_stress (%u pkts)\n", c.total);
 }
 
+static void
+test_pick_cpu_respects_allowed_set(void)
+{
+    /* cgroup cpuset 6-9: dispatcher on 6, workers on 7, 8, 9, then wrap. */
+    const int iso[] = {6, 7, 8, 9};
+    assert(mt_pick_cpu(iso, 4, 0) == 6);
+    assert(mt_pick_cpu(iso, 4, 1) == 7);
+    assert(mt_pick_cpu(iso, 4, 3) == 9);
+    assert(mt_pick_cpu(iso, 4, 4) == 7); /* more workers than cores: skip 6 */
+    assert(mt_pick_cpu(iso, 4, 6) == 9);
+
+    /* Unrestricted 10-core host: dispatcher 0, worker i on core i+1. */
+    const int all[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    assert(mt_pick_cpu(all, 10, 0) == 0);
+    assert(mt_pick_cpu(all, 10, 2) == 2);
+    assert(mt_pick_cpu(all, 10, 10) == 1);
+
+    /* One allowed core, or bad input: do not pin. */
+    const int one[] = {9};
+    assert(mt_pick_cpu(one, 1, 0) == -1);
+    assert(mt_pick_cpu(one, 1, 1) == -1);
+    assert(mt_pick_cpu(NULL, 4, 0) == -1);
+    assert(mt_pick_cpu(iso, 4, -1) == -1);
+    printf("  [PASS] test_pick_cpu_respects_allowed_set\n");
+}
+
 int
 main(void)
 {
@@ -294,6 +320,7 @@ main(void)
     test_addr_pool_sharding_and_tun_route();
     test_spsc_ring_basic_and_jumbo();
     test_spsc_ring_and_eventfd_mt_stress();
+    test_pick_cpu_respects_allowed_set();
     printf("All test_server_mt tests passed!\n");
     return 0;
 }

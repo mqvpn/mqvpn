@@ -883,8 +883,20 @@ linux_platform_run_server_mt(const mqvpn_server_cfg_t *cfg)
         }
     }
 
-    /* 7. Launch worker threads and wait for all to start */
-    int n_cpus = (int)sysconf(_SC_NPROCESSORS_ONLN);
+    /* 7. Launch worker threads and wait for all to start.
+     * Pin threads only within the CPUs this process may use (a cgroup cpuset
+     * or taskset), so an isolated core set is honoured: the dispatcher takes
+     * the first allowed CPU and the workers share the rest. */
+    int allowed[CPU_SETSIZE];
+    int n_allowed = 0;
+    {
+        cpu_set_t cur;
+        CPU_ZERO(&cur);
+        if (sched_getaffinity(0, sizeof(cur), &cur) == 0) {
+            for (int c = 0; c < CPU_SETSIZE; c++)
+                if (CPU_ISSET(c, &cur)) allowed[n_allowed++] = c;
+        }
+    }
     int any_start_failed = 0;
     for (int i = 0; i < mt->n_workers; i++) {
         mt_worker_t *w = &mt->workers[i];
@@ -895,13 +907,24 @@ linux_platform_run_server_mt(const mqvpn_server_cfg_t *cfg)
         }
         w->thread_started = 1;
 
-        /* Best-effort CPU affinity when enough cores exist (leave core 0 for
-         * the dispatcher). */
-        if (n_cpus > 1) {
+        /* Best-effort CPU affinity (see the allowed-CPU list above). */
+        int cpu = mt_pick_cpu(allowed, n_allowed, i + 1);
+        if (cpu >= 0) {
             cpu_set_t set;
             CPU_ZERO(&set);
-            CPU_SET((i + 1) % n_cpus, &set);
-            (void)pthread_setaffinity_np(w->tid, sizeof(set), &set);
+            CPU_SET(cpu, &set);
+            if (pthread_setaffinity_np(w->tid, sizeof(set), &set) == 0)
+                LOG_INF("worker %d pinned to cpu %d", i, cpu);
+        }
+    }
+    {
+        int cpu = mt_pick_cpu(allowed, n_allowed, 0);
+        if (cpu >= 0) {
+            cpu_set_t set;
+            CPU_ZERO(&set);
+            CPU_SET(cpu, &set);
+            if (pthread_setaffinity_np(pthread_self(), sizeof(set), &set) == 0)
+                LOG_INF("dispatcher pinned to cpu %d", cpu);
         }
     }
 

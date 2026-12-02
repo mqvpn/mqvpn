@@ -57,3 +57,11 @@ mt_route_tun_packet(const mqvpn_addr_pool_t *pool, const uint8_t *pkt, size_t le
 {
     return mqvpn_addr_pool_route_ip(pool, pkt, len, n_workers);
 }
+
+int
+mt_pick_cpu(const int *allowed, int n_allowed, int thread_idx)
+{
+    if (!allowed || n_allowed < 2 || thread_idx < 0) return -1;
+    if (thread_idx == 0) return allowed[0];
+    return allowed[1 + (thread_idx - 1) % (n_allowed - 1)];
+}
