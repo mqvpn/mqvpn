@@ -19,6 +19,7 @@
 #define MQVPN_CONTROL_SOCKET_H
 
 #include "libmqvpn.h"
+#include "mqvpn_internal.h" /* control-API data types used by ctrl_backend_ops_t */
 
 /* Forward-declared so users of CTRL_MAX_RESP_BYTES need no libevent headers. */
 struct event_base;
@@ -41,6 +42,42 @@ typedef void (*ctrl_rx_stats_fn)(void *rx_ctx, uint64_t *receives, uint64_t *dat
 ctrl_socket_t *ctrl_socket_create(struct event_base *eb, const char *addr, int port,
                                   mqvpn_server_t *server, ctrl_rx_stats_fn rx_stats,
                                   void *rx_ctx);
+
+/* Where the control API reads and changes server state. The handlers build the
+ * JSON replies; a backend only fetches or applies data, with the same return
+ * conventions as the mqvpn_server_* getter each op is named after.
+ * ctrl_socket_create() uses a backend that calls one mqvpn_server_t directly;
+ * the multi-worker server supplies one that runs each op on every worker's
+ * thread and merges the results. Every op is called on the control socket's
+ * event loop thread. */
+typedef struct {
+    /* ip: the user's fixed address, or NULL for one from the pool. */
+    int (*add_user)(void *ctx, const char *name, const char *key, const char *ip);
+    int (*remove_user)(void *ctx, const char *name);
+    int (*list_users)(void *ctx, char names[][64], int max);
+    /* One snapshot of the whole-server counters, client count and uptime. */
+    void (*get_stats)(void *ctx, mqvpn_stats_t *st, int *n_clients, uint64_t *uptime_sec);
+    /* Connected clients, plus the reinject, scheduler and dedup entries that
+     * are index-aligned with them (see mqvpn_server_get_client_reinject(),
+     * mqvpn_server_get_client_sched() and mqvpn_server_get_client_dedup());
+     * *n_reinj, *n_sched and *n_dedup may be smaller than *n_clients. */
+    void (*get_status)(void *ctx, mqvpn_client_info_t *clients, int *n_clients,
+                       mqvpn_internal_client_reinject_t *reinj, int *n_reinj,
+                       mqvpn_internal_client_sched_t *sched, int *n_sched,
+                       mqvpn_internal_client_dedup_t *dedup, int *n_dedup, int max);
+    const char *(*scheduler_label)(void *ctx);
+    int (*get_client_fec_stats)(void *ctx, const char *user,
+                                mqvpn_internal_fec_stats_t *out);
+    int (*get_all_fec_stats)(void *ctx, mqvpn_internal_fec_entry_t *out, int max);
+    int (*get_reorder_stats)(void *ctx, mqvpn_reorder_stats_t *out);
+} ctrl_backend_ops_t;
+
+/* Like ctrl_socket_create(), with the server state behind ops/ops_ctx. ops and
+ * ops_ctx are borrowed and must outlive the socket. */
+ctrl_socket_t *ctrl_socket_create_backend(struct event_base *eb, const char *addr,
+                                          int port, const ctrl_backend_ops_t *ops,
+                                          void *ops_ctx, ctrl_rx_stats_fn rx_stats,
+                                          void *rx_ctx);
 
 void ctrl_socket_destroy(ctrl_socket_t *cs);
 

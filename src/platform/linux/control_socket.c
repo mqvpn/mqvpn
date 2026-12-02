@@ -62,7 +62,12 @@ struct ctrl_socket_s {
     int listen_fd;
     struct event *ev_accept;
     struct event_base *eb;
+    /* Server state: ops == NULL means call `server` directly
+     * (ctrl_direct_ops); otherwise ops/ops_ctx, e.g. the multi-worker
+     * server's fan-out backend. */
     mqvpn_server_t *server;
+    const ctrl_backend_ops_t *ops;
+    void *ops_ctx;
     /* RX offload counters getter (see ctrl_rx_stats_fn); NULL fn = report 0. */
     ctrl_rx_stats_fn rx_stats;
     void *rx_ctx;
@@ -125,6 +130,100 @@ ctrl_add_ms(yyjson_mut_doc *doc, yyjson_mut_val *obj, const char *key, double ms
     return yyjson_mut_set_fp_to_fixed(v, 3) && yyjson_mut_obj_add_val(doc, obj, key, v);
 }
 
+/* ── Direct backend: one mqvpn_server_t on this event loop ─────────────── */
+
+static int
+direct_add_user(void *ctx, const char *name, const char *key, const char *ip)
+{
+    return mqvpn_server_add_user_ip((mqvpn_server_t *)ctx, name, key, ip);
+}
+
+static int
+direct_remove_user(void *ctx, const char *name)
+{
+    return mqvpn_server_remove_user((mqvpn_server_t *)ctx, name);
+}
+
+static int
+direct_list_users(void *ctx, char names[][64], int max)
+{
+    return mqvpn_server_list_users((const mqvpn_server_t *)ctx, names, max);
+}
+
+static void
+direct_get_stats(void *ctx, mqvpn_stats_t *st, int *n_clients, uint64_t *uptime_sec)
+{
+    const mqvpn_server_t *server = (const mqvpn_server_t *)ctx;
+    mqvpn_server_get_stats(server, st);
+    *n_clients = mqvpn_server_get_n_clients(server);
+    *uptime_sec = mqvpn_server_uptime_seconds(server);
+}
+
+static void
+direct_get_status(void *ctx, mqvpn_client_info_t *clients, int *n_clients,
+                  mqvpn_internal_client_reinject_t *reinj, int *n_reinj,
+                  mqvpn_internal_client_sched_t *sched, int *n_sched,
+                  mqvpn_internal_client_dedup_t *dedup, int *n_dedup, int max)
+{
+    const mqvpn_server_t *server = (const mqvpn_server_t *)ctx;
+    *n_clients = 0;
+    mqvpn_server_get_client_info(server, clients, max, n_clients);
+    *n_reinj = mqvpn_server_get_client_reinject(server, reinj, max);
+    if (*n_reinj < 0) *n_reinj = 0;
+    *n_sched = mqvpn_server_get_client_sched(server, sched, max);
+    if (*n_sched < 0) *n_sched = 0;
+    *n_dedup = 0;
+    if (mqvpn_server_get_client_dedup(server, dedup, max, n_dedup) != 0) *n_dedup = 0;
+}
+
+static const char *
+direct_scheduler_label(void *ctx)
+{
+    return mqvpn_server_scheduler_label((const mqvpn_server_t *)ctx);
+}
+
+static int
+direct_get_client_fec_stats(void *ctx, const char *user, mqvpn_internal_fec_stats_t *out)
+{
+    return mqvpn_server_get_client_fec_stats((const mqvpn_server_t *)ctx, user, out);
+}
+
+static int
+direct_get_all_fec_stats(void *ctx, mqvpn_internal_fec_entry_t *out, int max)
+{
+    return mqvpn_server_get_all_fec_stats((const mqvpn_server_t *)ctx, out, max);
+}
+
+static int
+direct_get_reorder_stats(void *ctx, mqvpn_reorder_stats_t *out)
+{
+    return mqvpn_server_get_reorder_stats((const mqvpn_server_t *)ctx, out);
+}
+
+static const ctrl_backend_ops_t ctrl_direct_ops = {
+    .add_user = direct_add_user,
+    .remove_user = direct_remove_user,
+    .list_users = direct_list_users,
+    .get_stats = direct_get_stats,
+    .get_status = direct_get_status,
+    .scheduler_label = direct_scheduler_label,
+    .get_client_fec_stats = direct_get_client_fec_stats,
+    .get_all_fec_stats = direct_get_all_fec_stats,
+    .get_reorder_stats = direct_get_reorder_stats,
+};
+
+static const ctrl_backend_ops_t *
+ctrl_ops(const ctrl_socket_t *cs)
+{
+    return cs->ops ? cs->ops : &ctrl_direct_ops;
+}
+
+static void *
+ctrl_ops_ctx(const ctrl_socket_t *cs)
+{
+    return cs->ops ? cs->ops_ctx : (void *)cs->server;
+}
+
 /* ── Command dispatch ────────────────────────────────────────────────────── */
 
 /* Each handler creates a doc for its reply, adds the keys in wire order (keys,
@@ -135,7 +234,6 @@ ctrl_add_ms(yyjson_mut_doc *doc, yyjson_mut_val *obj, const char *key, double ms
 static int
 ctrl_cmd_add_user(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *cs)
 {
-    mqvpn_server_t *server = cs->server;
     char name[64] = {0}, key[256] = {0}, ip[16] = {0};
     yyjson_val *name_val = yyjson_obj_get(req, "name");
     yyjson_val *ip_val = yyjson_obj_get(req, "ip");
@@ -149,7 +247,7 @@ ctrl_cmd_add_user(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *c
                    json_copy_str(ip_val, ip, sizeof(ip)) < 0))
         return ctrl_error(resp, resp_len, "ip must be an IPv4 address string");
 
-    int rc = mqvpn_server_add_user_ip(server, name, key, ip_val ? ip : NULL);
+    int rc = ctrl_ops(cs)->add_user(ctrl_ops_ctx(cs), name, key, ip_val ? ip : NULL);
     if (rc != MQVPN_OK) {
         char m[48];
         snprintf(m, sizeof(m), "add_user failed (%d)", rc);
@@ -161,7 +259,6 @@ ctrl_cmd_add_user(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *c
 static int
 ctrl_cmd_remove_user(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *cs)
 {
-    mqvpn_server_t *server = cs->server;
     char name[64] = {0};
     yyjson_val *name_val = yyjson_obj_get(req, "name");
     if (json_copy_str(name_val, name, sizeof(name)) < 0)
@@ -169,7 +266,7 @@ ctrl_cmd_remove_user(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t
     if (yyjson_get_len(name_val) >= sizeof(name))
         return ctrl_error(resp, resp_len, "name exceeds 63 bytes");
 
-    int rc = mqvpn_server_remove_user(server, name);
+    int rc = ctrl_ops(cs)->remove_user(ctrl_ops_ctx(cs), name);
     if (rc != MQVPN_OK) return ctrl_error(resp, resp_len, "user not found");
     return ctrl_ok(resp, resp_len);
 }
@@ -177,10 +274,9 @@ ctrl_cmd_remove_user(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t
 static int
 ctrl_cmd_list_users(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *cs)
 {
-    mqvpn_server_t *server = cs->server;
     (void)req;
     char unames[MQVPN_MAX_USERS][64];
-    int n_users = mqvpn_server_list_users(server, unames, MQVPN_MAX_USERS);
+    int n_users = ctrl_ops(cs)->list_users(ctrl_ops_ctx(cs), unames, MQVPN_MAX_USERS);
 
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     yyjson_mut_val *root = yyjson_mut_obj(doc);
@@ -200,13 +296,12 @@ ctrl_cmd_list_users(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t 
 static int
 ctrl_cmd_get_stats(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *cs)
 {
-    mqvpn_server_t *server = cs->server;
     (void)req;
     mqvpn_stats_t st = {0};
     st.struct_size = sizeof(st);
-    mqvpn_server_get_stats(server, &st);
-    int nc = mqvpn_server_get_n_clients(server);
-    uint64_t uptime = mqvpn_server_uptime_seconds(server);
+    int nc = 0;
+    uint64_t uptime = 0;
+    ctrl_ops(cs)->get_stats(ctrl_ops_ctx(cs), &st, &nc, &uptime);
     uint64_t rx_receives = 0, rx_datagrams = 0, rx_drops = 0;
     if (cs->rx_stats) cs->rx_stats(cs->rx_ctx, &rx_receives, &rx_datagrams, &rx_drops);
 
@@ -242,30 +337,18 @@ ctrl_cmd_get_stats(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *
 static int
 ctrl_cmd_get_status(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *cs)
 {
-    mqvpn_server_t *server = cs->server;
     (void)req;
     /* One entry per session the server can hold; MQVPN_MAX_USERS caps the
-     * configured users, not the connected clients. */
+     * configured users, not the connected clients. reinj[], sched[] and
+     * dedup[] are index-aligned with clients[]; paths are still matched by
+     * path_id. */
     mqvpn_client_info_t clients[MQVPN_ADDR_POOL_MAX];
-    int n_clients = 0;
-    mqvpn_server_get_client_info(server, clients, MQVPN_ADDR_POOL_MAX, &n_clients);
-
-    /* Index-aligned with clients[] (see mqvpn_server_get_client_reinject);
-     * paths are still matched by path_id. */
     mqvpn_internal_client_reinject_t reinj[MQVPN_ADDR_POOL_MAX];
-    int n_reinj = mqvpn_server_get_client_reinject(server, reinj, MQVPN_ADDR_POOL_MAX);
-    if (n_reinj < 0) n_reinj = 0;
-
-    /* Same index alignment, see mqvpn_server_get_client_sched(). */
     mqvpn_internal_client_sched_t sched[MQVPN_ADDR_POOL_MAX];
-    int n_sched = mqvpn_server_get_client_sched(server, sched, MQVPN_ADDR_POOL_MAX);
-    if (n_sched < 0) n_sched = 0;
-
-    /* Same index alignment, see mqvpn_server_get_client_dedup(). */
     mqvpn_internal_client_dedup_t dedup[MQVPN_ADDR_POOL_MAX];
-    int n_dedup = 0;
-    if (mqvpn_server_get_client_dedup(server, dedup, MQVPN_ADDR_POOL_MAX, &n_dedup) != 0)
-        n_dedup = 0;
+    int n_clients = 0, n_reinj = 0, n_sched = 0, n_dedup = 0;
+    ctrl_ops(cs)->get_status(ctrl_ops_ctx(cs), clients, &n_clients, reinj, &n_reinj,
+                             sched, &n_sched, dedup, &n_dedup, MQVPN_ADDR_POOL_MAX);
 
     uint64_t now = 0;
     struct timeval tv;
@@ -349,10 +432,9 @@ ctrl_cmd_get_status(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t 
 static int
 ctrl_cmd_get_build_info(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *cs)
 {
-    mqvpn_server_t *server = cs->server;
     (void)req;
     const char *ver = mqvpn_version_string();
-    const char *sched = mqvpn_server_scheduler_label(server);
+    const char *sched = ctrl_ops(cs)->scheduler_label(ctrl_ops_ctx(cs));
 #ifdef XQC_ENABLE_FEC
     int fec_enabled = 1;
 #else
@@ -375,7 +457,6 @@ ctrl_cmd_get_build_info(yyjson_val *req, char *resp, size_t resp_len, ctrl_socke
 static int
 ctrl_cmd_get_fec_stats(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *cs)
 {
-    mqvpn_server_t *server = cs->server;
     char user[64] = {0};
     yyjson_val *user_val = yyjson_obj_get(req, "user");
     if (json_copy_str(user_val, user, sizeof(user)) < 0)
@@ -384,7 +465,7 @@ ctrl_cmd_get_fec_stats(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket
         return ctrl_error(resp, resp_len, "name exceeds 63 bytes");
 
     mqvpn_internal_fec_stats_t fs;
-    int rc = mqvpn_server_get_client_fec_stats(server, user, &fs);
+    int rc = ctrl_ops(cs)->get_client_fec_stats(ctrl_ops_ctx(cs), user, &fs);
     if (rc < 0) return ctrl_error(resp, resp_len, "fec not built");
     if (rc == 0) return ctrl_error(resp, resp_len, "user not found");
 
@@ -413,11 +494,11 @@ static int
 ctrl_cmd_get_all_fec_stats(yyjson_val *req, char *resp, size_t resp_len,
                            ctrl_socket_t *cs)
 {
-    mqvpn_server_t *server = cs->server;
     (void)req;
     /* get_fec_stats for every client in one call (for scrapers). */
     mqvpn_internal_fec_entry_t entries[MQVPN_ADDR_POOL_MAX];
-    int n = mqvpn_server_get_all_fec_stats(server, entries, MQVPN_ADDR_POOL_MAX);
+    int n =
+        ctrl_ops(cs)->get_all_fec_stats(ctrl_ops_ctx(cs), entries, MQVPN_ADDR_POOL_MAX);
     if (n < 0) return ctrl_error(resp, resp_len, "fec not built");
 
     /* "n_clients" + "clients[]" as in get_status; "users" (list_users) means
@@ -456,12 +537,11 @@ static int
 ctrl_cmd_get_reorder_stats(yyjson_val *req, char *resp, size_t resp_len,
                            ctrl_socket_t *cs)
 {
-    mqvpn_server_t *server = cs->server;
     (void)req;
     /* Reorder RX counters summed over all connections; all zero when no
      * connection has reorder enabled. */
     mqvpn_reorder_stats_t rs;
-    if (mqvpn_server_get_reorder_stats(server, &rs) < 0)
+    if (ctrl_ops(cs)->get_reorder_stats(ctrl_ops_ctx(cs), &rs) < 0)
         return ctrl_error(resp, resp_len, "internal error");
 
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
@@ -502,7 +582,8 @@ ctrl_cmd_get_reorder_stats(yyjson_val *req, char *resp, size_t resp_len,
 }
 
 /* Handlers take the socket context, not just the server: get_stats' udp_rx_*
- * come from platform-owned state. */
+ * come from platform-owned state, and server state is read through the
+ * socket's backend (ctrl_ops). */
 typedef int (*ctrl_cmd_fn)(yyjson_val *req, char *resp, size_t resp_len,
                            ctrl_socket_t *cs);
 
@@ -704,11 +785,12 @@ ctrl_on_accept(evutil_socket_t fd, short what, void *arg)
 
 /* ── Public API ──────────────────────────────────────────────────────────── */
 
-ctrl_socket_t *
-ctrl_socket_create(struct event_base *eb, const char *addr, int port,
-                   mqvpn_server_t *server, ctrl_rx_stats_fn rx_stats, void *rx_ctx)
+static ctrl_socket_t *
+ctrl_socket_open(struct event_base *eb, const char *addr, int port,
+                 mqvpn_server_t *server, const ctrl_backend_ops_t *ops, void *ops_ctx,
+                 ctrl_rx_stats_fn rx_stats, void *rx_ctx)
 {
-    if (!eb || port <= 0 || port > 65535 || !server) return NULL;
+    if (!eb || port <= 0 || port > 65535 || (!server && !ops)) return NULL;
 
     if (!addr || addr[0] == '\0') addr = "127.0.0.1";
 
@@ -722,6 +804,8 @@ ctrl_socket_create(struct event_base *eb, const char *addr, int port,
     if (!cs) return NULL;
     cs->eb = eb;
     cs->server = server;
+    cs->ops = ops;
+    cs->ops_ctx = ops_ctx;
     /* Borrowed getter — the platform ctx outlives this socket. */
     cs->rx_stats = rx_stats;
     cs->rx_ctx = rx_ctx;
@@ -791,6 +875,23 @@ ctrl_socket_create(struct event_base *eb, const char *addr, int port,
 
     LOG_INF("control API listening on %s:%d", addr, port);
     return cs;
+}
+
+ctrl_socket_t *
+ctrl_socket_create(struct event_base *eb, const char *addr, int port,
+                   mqvpn_server_t *server, ctrl_rx_stats_fn rx_stats, void *rx_ctx)
+{
+    if (!server) return NULL;
+    return ctrl_socket_open(eb, addr, port, server, NULL, NULL, rx_stats, rx_ctx);
+}
+
+ctrl_socket_t *
+ctrl_socket_create_backend(struct event_base *eb, const char *addr, int port,
+                           const ctrl_backend_ops_t *ops, void *ops_ctx,
+                           ctrl_rx_stats_fn rx_stats, void *rx_ctx)
+{
+    if (!ops) return NULL;
+    return ctrl_socket_open(eb, addr, port, NULL, ops, ops_ctx, rx_stats, rx_ctx);
 }
 
 void

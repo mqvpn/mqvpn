@@ -1103,6 +1103,7 @@ add_executable(mqvpn
     src/platform/linux/platform_linux.c
     src/platform/linux/server_mt.c
     src/platform/linux/server_mt_route.c
+    src/platform/linux/server_mt_ctrl.c
     src/platform/linux/netlink_mon.c
     src/platform/posix/netmon_common.c
     src/platform/posix/path_table.c
@@ -1206,7 +1207,7 @@ if(BUILD_TESTING)
     add_executable(test_config  tests/test_config.c  src/config.c  src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     add_executable(test_auth    tests/test_auth.c    src/auth.c    src/log.c)
     add_executable(test_session tests/test_session.c src/addr_pool.c src/log.c)
-    add_executable(test_server_mt tests/test_server_mt.c src/platform/linux/server_mt_route.c src/addr_pool.c src/log.c)
+    add_executable(test_server_mt tests/test_server_mt.c src/platform/linux/server_mt_route.c src/platform/linux/server_mt_ctrl.c src/addr_pool.c src/log.c)
     target_link_libraries(test_server_mt PRIVATE pthread)
     add_executable(test_dns     tests/test_dns.c     src/platform/linux/dns.c     src/platform/posix/dns_common.c     src/log.c)
     add_executable(test_route_check tests/test_route_check.c src/platform/linux/route_check.c src/log.c)

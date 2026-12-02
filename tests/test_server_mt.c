@@ -7,6 +7,7 @@
 #include "server_cid.h"
 #include "platform/linux/server_mt_ring.h"
 #include "platform/linux/server_mt_route.h"
+#include "platform/linux/server_mt_ctrl.h"
 
 #include <arpa/inet.h>
 #include <assert.h>
@@ -323,6 +324,87 @@ test_pin_only_when_restricted(void)
     printf("  [PASS] test_pin_only_when_restricted\n");
 }
 
+static void
+test_ctrl_stats_accumulate(void)
+{
+    mqvpn_stats_t a = {.struct_size = sizeof(a), .bytes_tx = 10, .bytes_rx = 20,
+                       .dgram_lost = 1, .srtt_ms = 30, .tcp_flows_active = 2,
+                       .udp_tx_sends = 5, .udp_tx_datagrams = 50};
+    mqvpn_stats_t b = {.struct_size = sizeof(b), .bytes_tx = 1, .bytes_rx = 2,
+                       .dgram_lost = 3, .srtt_ms = 40, .tcp_flows_active = 4,
+                       .udp_tx_sends = 6, .udp_tx_datagrams = 60};
+    mt_ctrl_stats_accumulate(&a, &b);
+    assert(a.struct_size == sizeof(a));
+    assert(a.bytes_tx == 11 && a.bytes_rx == 22 && a.dgram_lost == 4);
+    assert(a.tcp_flows_active == 6); /* a gauge per worker still sums */
+    assert(a.udp_tx_sends == 11 && a.udp_tx_datagrams == 110);
+    assert(a.srtt_ms == 40); /* not a counter: the larger one */
+    printf("  [PASS] test_ctrl_stats_accumulate\n");
+}
+
+static void
+test_ctrl_status_pad(void)
+{
+    /* One worker's segment: 3 clients, reinject getter returned 1 entry, sched 2. */
+    mqvpn_internal_client_reinject_t reinj[3];
+    mqvpn_internal_client_sched_t sched[3];
+    memset(reinj, 0xab, sizeof(reinj));
+    memset(sched, 0, sizeof(sched));
+    reinj[0].n_paths = 1;
+    snprintf(sched[0].scheduler, sizeof(sched[0].scheduler), "wlb");
+    snprintf(sched[1].scheduler, sizeof(sched[1].scheduler), "minrtt");
+    snprintf(sched[2].scheduler, sizeof(sched[2].scheduler), "stale");
+
+    mt_ctrl_status_pad(reinj, 1, sched, 2, 3);
+    assert(reinj[0].n_paths == 1);
+    assert(reinj[1].n_paths == 0 && reinj[2].n_paths == 0);
+    assert(strcmp(sched[0].scheduler, "wlb") == 0);
+    assert(strcmp(sched[1].scheduler, "minrtt") == 0);
+    assert(strcmp(sched[2].scheduler, "unknown") == 0);
+
+    /* Getter errors (negative counts) pad the whole segment. */
+    mt_ctrl_status_pad(reinj, -1, sched, -1, 2);
+    assert(reinj[0].n_paths == 0 && strcmp(sched[0].scheduler, "unknown") == 0);
+    printf("  [PASS] test_ctrl_status_pad\n");
+}
+
+static void
+test_ctrl_dedup_pad(void)
+{
+    mqvpn_internal_client_dedup_t dedup[3];
+    memset(dedup, 0xab, sizeof(dedup));
+    dedup[0].dedup_dropped = 7;
+    dedup[0].dedup_too_old = 1;
+    mt_ctrl_dedup_pad(dedup, 1, 3);
+    assert(dedup[0].dedup_dropped == 7 && dedup[0].dedup_too_old == 1);
+    assert(dedup[1].dedup_dropped == 0 && dedup[2].dedup_too_old == 0);
+    mt_ctrl_dedup_pad(dedup, -1, 1);
+    assert(dedup[0].dedup_dropped == 0);
+    printf("  [PASS] test_ctrl_dedup_pad\n");
+}
+
+static void
+test_ctrl_user_rc_merge(void)
+{
+    int diverged = -1;
+    const int all_ok[] = {MQVPN_OK, MQVPN_OK, MQVPN_OK};
+    assert(mt_ctrl_merge_add_rc(all_ok, 3, &diverged) == MQVPN_OK && diverged == 0);
+    const int all_full[] = {MQVPN_ERR_MAX_CLIENTS, MQVPN_ERR_MAX_CLIENTS};
+    assert(mt_ctrl_merge_add_rc(all_full, 2, &diverged) == MQVPN_ERR_MAX_CLIENTS);
+    assert(diverged == 0);
+    const int mixed[] = {MQVPN_OK, MQVPN_ERR_MAX_CLIENTS, MQVPN_OK};
+    assert(mt_ctrl_merge_add_rc(mixed, 3, &diverged) == MQVPN_ERR_MAX_CLIENTS);
+    assert(diverged == 1);
+
+    /* remove_user: found on any worker counts as removed. */
+    const int gone[] = {MQVPN_ERR_INVALID_ARG, MQVPN_OK};
+    assert(mt_ctrl_merge_remove_rc(gone, 2) == MQVPN_OK);
+    const int none[] = {MQVPN_ERR_INVALID_ARG, MQVPN_ERR_INVALID_ARG};
+    assert(mt_ctrl_merge_remove_rc(none, 2) == MQVPN_ERR_INVALID_ARG);
+    assert(mt_ctrl_merge_remove_rc(NULL, 0) == MQVPN_ERR_INVALID_ARG);
+    printf("  [PASS] test_ctrl_user_rc_merge\n");
+}
+
 int
 main(void)
 {
@@ -334,6 +416,10 @@ main(void)
     test_spsc_ring_and_eventfd_mt_stress();
     test_pick_cpu_respects_allowed_set();
     test_pin_only_when_restricted();
+    test_ctrl_stats_accumulate();
+    test_ctrl_status_pad();
+    test_ctrl_dedup_pad();
+    test_ctrl_user_rc_merge();
     printf("All test_server_mt tests passed!\n");
     return 0;
 }

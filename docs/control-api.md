@@ -19,6 +19,13 @@ Prometheus exporter.
 - **Concurrency:** maximum 8 simultaneous control connections. A 9th connection
   receives `{"ok":false,"error":"too many connections"}` and is immediately
   closed.
+- **Multi-worker server (`[Advanced] Workers` > 1):** same commands and reply
+  format. Each worker serves its own clients, so the server asks every worker
+  and merges the answers: `get_status` and `get_all_fec_stats` list the
+  clients of all workers, `get_stats` and `get_reorder_stats` add up their
+  counters (`uptime_sec` is the server's), and `add_user` / `remove_user`
+  change every worker's user table. `udp_rx_*` come from the one thread that
+  receives for all workers.
 
 ---
 

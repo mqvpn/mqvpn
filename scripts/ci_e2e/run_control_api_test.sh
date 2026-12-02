@@ -25,6 +25,10 @@
 # Skip phases (CI / fast local runs):
 #   MQVPN_E2E_SKIP_PHASES="B F" sudo -E bash scripts/ci_e2e/run_control_api_test.sh
 #
+# Multi-worker server (every server this script starts gets [Advanced]
+# Workers = N, except Phase G, which brings its own INI):
+#   MQVPN_E2E_WORKERS=3 sudo -E bash scripts/ci_e2e/run_control_api_test.sh
+#
 # Exit code: 0 if all run phases pass, 1 if any fails.
 
 set -e
@@ -35,6 +39,15 @@ source "${SCRIPT_DIR}/e2e_lib.sh"
 
 # Phase opt-out for CI: space-separated list of phase letters (e.g. "B F").
 SKIP_PHASES=" ${MQVPN_E2E_SKIP_PHASES:-} "
+
+# MQVPN_E2E_WORKERS > 1: start every server with a one-key INI that sets
+# [Advanced] Workers (CLI flags still win for every other key).
+WORKERS_ARGS=()
+if [[ "${MQVPN_E2E_WORKERS:-1}" -gt 1 ]]; then
+    WORKERS_INI=$(mktemp /tmp/mqvpn_e2e_workers.XXXXXX.ini)
+    printf '[Advanced]\nWorkers = %s\n' "$MQVPN_E2E_WORKERS" >"$WORKERS_INI"
+    WORKERS_ARGS=(--config "$WORKERS_INI")
+fi
 
 # Default MQVPN to ../../build/mqvpn so sibling ci_e2e scripts' convention works.
 MQVPN="${1:-${MQVPN:-${SCRIPT_DIR}/../../build/mqvpn}}"
@@ -220,6 +233,7 @@ start_server_with_flags() {
         --cert "$_BENCH_WORK_DIR/server.crt" \
         --key "$_BENCH_WORK_DIR/server.key" \
         --log-level "$BENCH_LOG_LEVEL" \
+        "${WORKERS_ARGS[@]}" \
         "$@" \
         >"$server_log" 2>&1 &
     _BENCH_SERVER_PID=$!
@@ -246,7 +260,9 @@ relaunch_server_in_ns() {
     kill "$_BENCH_SERVER_PID" 2>/dev/null || true
     wait "$_BENCH_SERVER_PID" 2>/dev/null || true
 
-    ip netns exec "$NS_SERVER" "$MQVPN" "$@" \
+    local extra=()
+    [[ " $* " == *" --config "* ]] || extra=("${WORKERS_ARGS[@]}")
+    ip netns exec "$NS_SERVER" "$MQVPN" "$@" "${extra[@]}" \
         >"$server_log" 2>&1 &
     _BENCH_SERVER_PID=$!
     sleep 1
@@ -941,6 +957,7 @@ test_phase_e_restart() {
         --log-level "$BENCH_LOG_LEVEL" \
         --auth-key "$_BENCH_PSK" \
         --control-port "$CTRL_PORT" \
+        "${WORKERS_ARGS[@]}" \
         >>"$server_log" 2>&1 &
     _BENCH_SERVER_PID=$!
     sleep 2
