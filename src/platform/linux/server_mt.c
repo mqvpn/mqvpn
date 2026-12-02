@@ -258,9 +258,9 @@ mt_worker_drain_udp(mt_worker_t *w, int budget)
         const uint8_t *data = NULL;
         const mt_pkt_slot_t *s = mt_spsc_ring_peek(&w->udp_rx_ring, &data);
         if (!s) break;
-        (void)mqvpn_server_on_socket_recv_ts(
-            w->server, data, s->len, (const struct sockaddr *)&s->peer, s->peer_len,
-            s->recv_time_us);
+        (void)mqvpn_server_on_socket_recv_ts(w->server, data, s->len,
+                                             (const struct sockaddr *)&s->peer,
+                                             s->peer_len, s->recv_time_us);
         mt_spsc_ring_pop_commit(&w->udp_rx_ring);
         count++;
     }
@@ -612,8 +612,7 @@ mt_ctrl_get_all_fec_stats(void *ctx, mqvpn_internal_fec_entry_t *out, int max)
     int total = 0;
     for (int i = 0; i < mt->n_workers && total < max; i++) {
         mt_all_fec_op_t op = {.out = out + total, .max = max - total, .n = 0};
-        if (mt_run_on_worker(&mt->workers[i], mt_w_get_all_fec_stats, &op) < 0)
-            continue;
+        if (mt_run_on_worker(&mt->workers[i], mt_w_get_all_fec_stats, &op) < 0) continue;
         if (op.n < 0) return op.n; /* FEC not built */
         total += op.n;
     }
@@ -661,7 +660,8 @@ static const ctrl_backend_ops_t mt_ctrl_ops = {
 /* get_stats' udp_rx_* come from the dispatcher's own receive counters, which
  * only the dispatcher thread (the one serving the control socket) updates. */
 static void
-mt_ctrl_rx_stats(void *ctx, uint64_t *receives, uint64_t *datagrams, uint64_t *queue_drops)
+mt_ctrl_rx_stats(void *ctx, uint64_t *receives, uint64_t *datagrams,
+                 uint64_t *queue_drops)
 {
     mt_server_ctx_t *mt = ctx;
     *receives = mt->rx_receives;
@@ -702,7 +702,8 @@ mt_disp_assign_client_dcid(mt_server_ctx_t *mt, const uint8_t *dcid, size_t dcid
         }
     }
     int wid = (int)(mt->init_rr++ % (uint32_t)mt->n_workers);
-    mt_init_cid_entry_t *slot = &mt->init_cids[mt->init_cid_next_slot++ % MT_INIT_CID_CAP];
+    mt_init_cid_entry_t *slot =
+        &mt->init_cids[mt->init_cid_next_slot++ % MT_INIT_CID_CAP];
     memcpy(slot->dcid, dcid, dcid_len);
     slot->dcid_len = (uint8_t)dcid_len;
     slot->worker_id = wid;
@@ -774,11 +775,11 @@ mt_disp_on_udp_read(evutil_socket_t fd, short what, void *arg)
             mt->rx_datagrams++;
             const uint8_t *client_dcid = NULL;
             size_t client_dcid_len = 0;
-            int wid = mt_route_quic_classify(base + off, slen, mt->n_workers,
-                                             mt->cid_key, &client_dcid, &client_dcid_len);
+            int wid = mt_route_quic_classify(base + off, slen, mt->n_workers, mt->cid_key,
+                                             &client_dcid, &client_dcid_len);
             if (wid == -2) {
-                wid = mt_disp_assign_client_dcid(mt, client_dcid, client_dcid_len,
-                                                 recv_ts);
+                wid =
+                    mt_disp_assign_client_dcid(mt, client_dcid, client_dcid_len, recv_ts);
             }
             if (wid >= 0 && wid < mt->n_workers) {
                 if (mt_spsc_ring_push(&mt->workers[wid].udp_rx_ring, base + off, slen,
@@ -968,8 +969,7 @@ mt_build_worker_lib_cfg(const mqvpn_server_cfg_t *cfg, mt_server_ctx_t *mt, int 
 static int
 mt_setup_tun_once(mt_server_ctx_t *mt, const mqvpn_server_cfg_t *cfg)
 {
-    const char *tun_name =
-        (cfg->tun_name && cfg->tun_name[0]) ? cfg->tun_name : "mqvpn0";
+    const char *tun_name = (cfg->tun_name && cfg->tun_name[0]) ? cfg->tun_name : "mqvpn0";
     /* Disable shared TX GRO on the TUN struct; workers write directly with
      * mqvpn_tun_write_direct() so they never mutate shared GRO state. */
     if (mqvpn_tun_create_opts(&mt->tun, tun_name, cfg->tun_offload, 0) < 0) {
@@ -1250,10 +1250,10 @@ linux_platform_run_server_mt(const mqvpn_server_cfg_t *cfg)
         LOG_ERR("dispatcher: event_base_new failed");
         goto cleanup;
     }
-    mt->ev_udp = event_new(mt->eb, mt->udp_fd, EV_READ | EV_PERSIST, mt_disp_on_udp_read,
-                           mt);
-    mt->ev_tun = event_new(mt->eb, mt->tun.fd, EV_READ | EV_PERSIST, mt_disp_on_tun_read,
-                           mt);
+    mt->ev_udp =
+        event_new(mt->eb, mt->udp_fd, EV_READ | EV_PERSIST, mt_disp_on_udp_read, mt);
+    mt->ev_tun =
+        event_new(mt->eb, mt->tun.fd, EV_READ | EV_PERSIST, mt_disp_on_tun_read, mt);
     mt->ev_sigint = evsignal_new(mt->eb, SIGINT, mt_disp_on_signal, mt);
     mt->ev_sigterm = evsignal_new(mt->eb, SIGTERM, mt_disp_on_signal, mt);
     if (!mt->ev_udp || !mt->ev_tun || !mt->ev_sigint || !mt->ev_sigterm ||
@@ -1266,9 +1266,9 @@ linux_platform_run_server_mt(const mqvpn_server_cfg_t *cfg)
     /* Control API (optional), served on the dispatcher loop. Created after
      * every worker has started, since each request runs on all workers. */
     if (cfg->control_port > 0) {
-        mt->ctrl = ctrl_socket_create_backend(mt->eb, cfg->control_addr,
-                                              cfg->control_port, &mt_ctrl_ops, mt,
-                                              mt_ctrl_rx_stats, mt);
+        mt->ctrl =
+            ctrl_socket_create_backend(mt->eb, cfg->control_addr, cfg->control_port,
+                                       &mt_ctrl_ops, mt, mt_ctrl_rx_stats, mt);
         if (!mt->ctrl) LOG_WRN("control API setup failed — continuing without it");
     }
 

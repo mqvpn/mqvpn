@@ -40,8 +40,7 @@ int mt_route_quic_packet(const uint8_t *pkt, size_t len, int n_workers,
  * client-selected Long Header DCIDs, or -1 to drop. */
 int mt_route_quic_classify(const uint8_t *pkt, size_t len, int n_workers,
                            const uint8_t cid_key[MQVPN_MT_CID_KEY_LEN],
-                           const uint8_t **out_client_dcid,
-                           size_t *out_client_dcid_len);
+                           const uint8_t **out_client_dcid, size_t *out_client_dcid_len);
 
 /* Route an incoming raw IPv4/IPv6 packet from TUN to a worker in [0, n_workers).
  * Returns -1 if destination is outside the pool or malformed. */

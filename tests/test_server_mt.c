@@ -77,12 +77,12 @@ test_route_quic(void)
     assert(mt_route_quic_packet(vn, sizeof(vn), n_workers, key) == -1);
 
     /* 4. Long Header Initial + early 0-RTT sharing client-selected DCID -> same worker */
-    uint8_t init_pkt[32] = {0xc0, 0x00, 0x00, 0x00, 0x01, 12, /* Initial, v1, dcid_len=12 */
-                            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01, 0x02,
-                            0x03, 0x04, 0x05, 0x06};
+    uint8_t init_pkt[32] = {
+        0xc0, 0x00, 0x00, 0x00, 0x01, 12, /* Initial, v1, dcid_len=12 */
+        0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
     uint8_t zrtt_pkt[32] = {0xd0, 0x00, 0x00, 0x00, 0x01, 12, /* 0-RTT, v1, same DCID */
-                            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01, 0x02,
-                            0x03, 0x04, 0x05, 0x06};
+                            0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+                            0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
     int w_init = mt_route_quic_packet(init_pkt, sizeof(init_pkt), n_workers, key);
     int w_zrtt = mt_route_quic_packet(zrtt_pkt, sizeof(zrtt_pkt), n_workers, key);
     assert(w_init >= 0 && w_init < n_workers);
@@ -318,21 +318,31 @@ test_pin_only_when_restricted(void)
     assert(mt_should_pin(4, 10) == 1);  /* cgroup cpuset 6-9 */
     assert(mt_should_pin(10, 10) == 0); /* whole machine: leave it to the kernel */
     assert(mt_should_pin(18, 18) == 0);
-    assert(mt_should_pin(1, 10) == 0);  /* one core: nothing to spread */
-    assert(mt_should_pin(0, 10) == 0);  /* sched_getaffinity failed */
-    assert(mt_should_pin(4, 0) == 1);   /* online count unknown, set is small */
+    assert(mt_should_pin(1, 10) == 0); /* one core: nothing to spread */
+    assert(mt_should_pin(0, 10) == 0); /* sched_getaffinity failed */
+    assert(mt_should_pin(4, 0) == 1);  /* online count unknown, set is small */
     printf("  [PASS] test_pin_only_when_restricted\n");
 }
 
 static void
 test_ctrl_stats_accumulate(void)
 {
-    mqvpn_stats_t a = {.struct_size = sizeof(a), .bytes_tx = 10, .bytes_rx = 20,
-                       .dgram_lost = 1, .srtt_ms = 30, .tcp_flows_active = 2,
-                       .udp_tx_sends = 5, .udp_tx_datagrams = 50};
-    mqvpn_stats_t b = {.struct_size = sizeof(b), .bytes_tx = 1, .bytes_rx = 2,
-                       .dgram_lost = 3, .srtt_ms = 40, .tcp_flows_active = 4,
-                       .udp_tx_sends = 6, .udp_tx_datagrams = 60};
+    mqvpn_stats_t a = {.struct_size = sizeof(a),
+                       .bytes_tx = 10,
+                       .bytes_rx = 20,
+                       .dgram_lost = 1,
+                       .srtt_ms = 30,
+                       .tcp_flows_active = 2,
+                       .udp_tx_sends = 5,
+                       .udp_tx_datagrams = 50};
+    mqvpn_stats_t b = {.struct_size = sizeof(b),
+                       .bytes_tx = 1,
+                       .bytes_rx = 2,
+                       .dgram_lost = 3,
+                       .srtt_ms = 40,
+                       .tcp_flows_active = 4,
+                       .udp_tx_sends = 6,
+                       .udp_tx_datagrams = 60};
     mt_ctrl_stats_accumulate(&a, &b);
     assert(a.struct_size == sizeof(a));
     assert(a.bytes_tx == 11 && a.bytes_rx == 22 && a.dgram_lost == 4);
