@@ -37,6 +37,7 @@
 #                 (sanitizer build) the time to the pause ranged from 3 s to 94 s.
 #
 # MQVPN_E2E_SKIP_PHASES="2 4" skips scenarios by number.
+# MQVPN_E2E_WORKERS=4 runs every scenario against a multi-worker server.
 #
 # Scenario 4's load is tunable; the defaults are the target (see S4_* below):
 #   S4_PPS (20000)  S4_SECS (10)  S4_SIZE (100)  S4_DELAY_FAST_MS (5)
@@ -193,6 +194,9 @@ setup_tunnel() {
         apply_path_netem 1 "$netem_b" || return 1
     fi
     printf '%s\n' "$sbody" >"$sini"
+    if [[ "${MQVPN_E2E_WORKERS:-1}" -gt 1 ]]; then
+        printf '[Advanced]\nWorkers = %s\n' "$MQVPN_E2E_WORKERS" >>"$sini"
+    fi
     printf '%s\n' "$cbody" >"$cini"
 
     local s6=()
