@@ -35,7 +35,12 @@ mt_route_quic_classify(const uint8_t *pkt, size_t len, int n_workers,
     }
 
     if (len < 1 + MQVPN_MT_CID_LEN) return -1;
-    return mqvpn_server_cid_decode(pkt + 1, MQVPN_MT_CID_LEN, n_workers, cid_key);
+    int wid = mqvpn_server_cid_decode(pkt + 1, MQVPN_MT_CID_LEN, n_workers, cid_key);
+    if (wid >= 0) return wid;
+
+    if (out_client_dcid) *out_client_dcid = pkt + 1;
+    if (out_client_dcid_len) *out_client_dcid_len = MQVPN_MT_CID_LEN;
+    return -3;
 }
 
 int
@@ -45,7 +50,7 @@ mt_route_quic_packet(const uint8_t *pkt, size_t len, int n_workers,
     const uint8_t *dcid = NULL;
     size_t dcid_len = 0;
     int wid = mt_route_quic_classify(pkt, len, n_workers, cid_key, &dcid, &dcid_len);
-    if (wid == -2) {
+    if (wid == -2 || wid == -3) {
         return mqvpn_server_cid_hash_client(dcid, dcid_len, cid_key, n_workers);
     }
     return wid;

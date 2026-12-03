@@ -25,9 +25,14 @@
  *       stable keyed hash of DCID % n_workers so Initial + 0-RTT stay on the
  *       same worker.
  *   - Short Header:
+ *     - Shorter than 1 + 8 bytes -> -1.
  *     - If 8-byte DCID passes server CID MAC validation -> owning worker_id.
- *     - Otherwise (unknown/foreign CID or Stateless Reset) -> -1 (never
- *       broadcast to all workers).
+ *     - Otherwise (a CID from a previous server process, whose cid_key was
+ *       different, or garbage) -> keyed hash of the DCID % n_workers, one
+ *       worker, never all of them. That worker's engine does not know the
+ *       connection and answers with a Stateless Reset, so a client whose
+ *       server restarted reconnects at once, as with the single-thread
+ *       server, instead of waiting for its idle timeout.
  */
 int mt_route_quic_packet(const uint8_t *pkt, size_t len, int n_workers,
                          const uint8_t cid_key[MQVPN_MT_CID_KEY_LEN]);
@@ -37,7 +42,9 @@ int mt_route_quic_packet(const uint8_t *pkt, size_t len, int n_workers,
  * and *out_client_dcid_len and returns -2 so the dispatcher can apply a
  * balanced (e.g. round-robin + sticky cache) worker assignment.
  * Returns worker_id [0, n_workers) for server-issued CIDs, -2 for valid
- * client-selected Long Header DCIDs, or -1 to drop. */
+ * client-selected Long Header DCIDs, -3 for a full-length Short Header whose
+ * CID fails validation (*out_client_dcid is then that 8-byte CID), or -1 to
+ * drop. */
 int mt_route_quic_classify(const uint8_t *pkt, size_t len, int n_workers,
                            const uint8_t cid_key[MQVPN_MT_CID_KEY_LEN],
                            const uint8_t **out_client_dcid, size_t *out_client_dcid_len);

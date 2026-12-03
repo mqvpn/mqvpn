@@ -64,13 +64,30 @@ test_route_quic(void)
         assert(mt_route_quic_packet(pkt, sizeof(pkt), n_workers, key) == wid);
     }
 
-    /* 2. Short Header truncated or invalid tag (Stateless Reset-like) */
+    /* 2. Short Header truncated -> drop. A full-length Short Header whose CID
+     * fails validation (issued by a previous server process, so under another
+     * cid_key) goes to one worker chosen by a keyed hash of the CID, so that
+     * worker answers with a Stateless Reset as the single-thread server does. */
     uint8_t short_trunc[8] = {0x40, 1, 2, 3, 4, 5, 6, 7};
     assert(mt_route_quic_packet(short_trunc, sizeof(short_trunc), n_workers, key) == -1);
-    uint8_t reset_like[24];
-    memset(reset_like, 0x5a, sizeof(reset_like));
-    reset_like[0] = 0x40;
-    assert(mt_route_quic_packet(reset_like, sizeof(reset_like), n_workers, key) == -1);
+    uint8_t stale[24];
+    memset(stale, 0x5a, sizeof(stale));
+    stale[0] = 0x40;
+    int w_stale = mt_route_quic_packet(stale, sizeof(stale), n_workers, key);
+    assert(w_stale >= 0 && w_stale < n_workers);
+    assert(w_stale ==
+           mqvpn_server_cid_hash_client(stale + 1, MQVPN_MT_CID_LEN, key, n_workers));
+    const uint8_t *stale_cid = NULL;
+    size_t stale_cid_len = 0;
+    assert(mt_route_quic_classify(stale, sizeof(stale), n_workers, key, &stale_cid,
+                                  &stale_cid_len) == -3);
+    assert(stale_cid == stale + 1 && stale_cid_len == MQVPN_MT_CID_LEN);
+    uint8_t old_key[MQVPN_MT_CID_KEY_LEN];
+    memset(old_key, 0x77, sizeof(old_key));
+    uint8_t restarted[32] = {0x40};
+    mqvpn_server_cid_encode(restarted + 1, 1, old_key, rnd);
+    int w_restarted = mt_route_quic_packet(restarted, sizeof(restarted), n_workers, key);
+    assert(w_restarted >= 0 && w_restarted < n_workers);
 
     /* 3. Long Header Version Negotiation (version == 0) -> drop */
     uint8_t vn[20] = {0x80, 0, 0, 0, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8};

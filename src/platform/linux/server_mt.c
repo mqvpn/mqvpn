@@ -780,6 +780,12 @@ mt_disp_on_udp_read(evutil_socket_t fd, short what, void *arg)
             if (wid == -2) {
                 wid =
                     mt_disp_assign_client_dcid(mt, client_dcid, client_dcid_len, recv_ts);
+            } else if (wid == -3) {
+                /* Unknown short-header CID (e.g. issued before a restart): one
+                 * worker answers with a Stateless Reset. A stateless hash, not
+                 * the Initial table, so these never displace real Initials. */
+                wid = mqvpn_server_cid_hash_client(client_dcid, client_dcid_len,
+                                                   mt->cid_key, mt->n_workers);
             }
             if (wid >= 0 && wid < mt->n_workers) {
                 if (mt_spsc_ring_push(&mt->workers[wid].udp_rx_ring, base + off, slen,
