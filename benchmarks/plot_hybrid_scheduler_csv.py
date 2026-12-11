@@ -57,7 +57,7 @@ def make(sched):
                 mean.append(np.mean(v)); lo.append(min(v)); hi.append(max(v))
         mean, lo, hi = map(np.array, (mean, lo, hi))
         bars = ax.bar(xs, mean, w, label=label, color=color, alpha=0.85, zorder=3,
-                      yerr=np.vstack([mean - lo, hi - mean]),
+                      yerr=np.clip(np.vstack([mean - lo, hi - mean]), 0, None),
                       error_kw=dict(ecolor="#222", elinewidth=1.0, capsize=3, zorder=4))
         ax.bar_label(bars, labels=[f"{m:.0f}" for m in mean], padding=3, fontsize=8)
 
