@@ -1,0 +1,18 @@
+Benchmark environment — netns benchmarks re-measured on mqvpn v0.23.0
+date: 2026-12-11
+source commit (binary built from): 104b81521c05e5cf257ee486af67fbb24ca83995 (v0.23.0-5-g104b8152)
+  bench script changes on top of it do not touch src/
+binary: mqvpn 0.23.0
+  CMAKE_BUILD_TYPE:STRING=Release
+  CMAKE_C_COMPILER:FILEPATH=/usr/bin/cc
+  CMAKE_C_FLAGS:STRING=
+  compiler: cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+  xquic: b1fbf64, BoringSSL Release (build.sh)
+cpu: AMD Ryzen 9 5950X 16-Core Processor, 32 threads
+kernel: 7.0.0-44-generic
+container: mqvpn-e2e:deps (Ubuntu 24.04), --privileged, own network namespace
+iperf3: iperf 3.16 (cJSON 1.7.15)
+hybrid symmetric:  NETEM="delay 25ms rate 100mbit limit 2000" on both paths (script default)
+hybrid asymmetric: NETEM="delay 10ms rate 300mbit limit 2000" NETEM_HI="delay 30ms rate 80mbit limit 2000"
+hybrid sweep: SCHEDULERS=wlb PVALUES="1 2 4 8 16 32 64" REPEAT=3 DURATION=15
+failover / aggregate / udp sweep: script defaults (path A 300 Mbit / 10 ms, path B 80 Mbit / 30 ms)
