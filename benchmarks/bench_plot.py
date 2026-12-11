@@ -46,6 +46,7 @@ def plot_failover(data, output_path):
     fault_inject = data['fault_inject_sec']
     fault_recover = data['fault_recover_sec']
     pre_fault_avg = data.get('pre_fault_avg_mbps', 0)
+    fault_path = data.get('fault_path') or 'A'
 
     # --- Compute failover & recovery metrics ---
     # Failover: check for zero-throughput intervals after fault inject
@@ -70,11 +71,11 @@ def plot_failover(data, output_path):
 
     # Fault injection / recovery vertical lines
     ax.axvline(x=fault_inject, color=COLOR_RED, linestyle='--', linewidth=1.5,
-               alpha=0.8, label=f'Path A down (t={fault_inject}s)')
+               alpha=0.8, label=f'Path {fault_path} down (t={fault_inject}s)')
     ax.axvline(x=fault_recover, color=COLOR_RED, linestyle=':', linewidth=1.5,
-               alpha=0.8, label=f'Path A restored (t={fault_recover}s)')
+               alpha=0.8, label=f'Path {fault_path} restored (t={fault_recover}s)')
 
-    # Degraded band (path A down, traffic on path B only)
+    # Degraded band (one path down, traffic on the other only)
     ax.axvspan(fault_inject, fault_recover, alpha=0.08, color=COLOR_ORANGE,
                label='Degraded (single path)')
 
