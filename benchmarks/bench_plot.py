@@ -209,6 +209,19 @@ def pair_label(data):
     return f'2×{one(a)}' if one(a) == one(b) else f'{one(a)} + {one(b)}'
 
 
+ERROR_KW = dict(ecolor='#222', elinewidth=1.0, capsize=3)
+
+
+def run_spread(results, key):
+    """Whiskers of a bar series, lowest to highest run. None for one run a point."""
+    runs = [r.get(f'{key}_runs') for r in results]
+    if not all(runs):
+        return None
+    means = [r[f'{key}_mbps'] for r in results]
+    return [[m - min(v) for m, v in zip(means, runs)],
+            [max(v) - m for m, v in zip(means, runs)]]
+
+
 def plot_aggregate_compare(datasets, output_path):
     """Plot comparison of multiple aggregate results (e.g. WLB vs MinRTT)."""
     plt.style.use('default')
@@ -228,12 +241,14 @@ def plot_aggregate_compare(datasets, output_path):
     # Single-path baseline (from last dataset)
     single = [r['single_path_mbps'] for r in datasets[-1]['results']]
     offset = -(n_datasets) / 2 * bar_width
+    spread = run_spread(datasets[-1]['results'], 'single_path')
     bars_s = ax.bar([p + offset for p in x_pos], single, bar_width,
-                    label='Single-path', color=COLOR_GRAY, alpha=0.7)
-    for bar in bars_s:
+                    label='Single-path', color=COLOR_GRAY, alpha=0.7,
+                    yerr=spread, error_kw=ERROR_KW)
+    for bar, top in zip(bars_s, spread[1] if spread else [0] * len(single)):
         height = bar.get_height()
         if height > 0:
-            ax.text(bar.get_x() + bar.get_width() / 2, height + 2,
+            ax.text(bar.get_x() + bar.get_width() / 2, height + top + 2,
                     f'{height:.0f}', ha='center', va='bottom',
                     fontsize=7, color='black')
 
@@ -243,12 +258,14 @@ def plot_aggregate_compare(datasets, output_path):
         multi = [r['multipath_mbps'] for r in data['results']]
         offset = (-(n_datasets) / 2 + (i + 1)) * bar_width
         color = multipath_colors[i % len(multipath_colors)]
+        spread = run_spread(data['results'], 'multipath')
         bars = ax.bar([p + offset for p in x_pos], multi, bar_width,
-                      label=f'Multipath ({sched})', color=color, alpha=0.85)
-        for bar in bars:
+                      label=f'Multipath ({sched})', color=color, alpha=0.85,
+                      yerr=spread, error_kw=ERROR_KW)
+        for bar, top in zip(bars, spread[1] if spread else [0] * len(multi)):
             height = bar.get_height()
             if height > 0:
-                ax.text(bar.get_x() + bar.get_width() / 2, height + 2,
+                ax.text(bar.get_x() + bar.get_width() / 2, height + top + 2,
                         f'{height:.0f}', ha='center', va='bottom',
                         fontsize=7, color='black')
 

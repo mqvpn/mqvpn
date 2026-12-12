@@ -12,7 +12,9 @@
 #   -s  Scheduler: wlb or minrtt (default: wlb)
 #   -p  Comma-separated parallel stream counts (default: 1,2,4,8,16,32,64)
 #       Example: -p 64  or  -p 1,4,16,64
-# Env: NETEM_A / NETEM_B  tc netem of path A / path B. Default: the asymmetric
+# Env: REPEAT  runs per stream count (default: 3); the result holds their mean
+#      and each run.
+#      NETEM_A / NETEM_B  tc netem of path A / path B. Default: the asymmetric
 #      pair. The symmetric pair of bench_hybrid_scheduler.sh:
 #      NETEM_A="delay 25ms rate 100mbit limit 2000" NETEM_B="$NETEM_A"
 
@@ -22,6 +24,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/bench_env_setup.sh"
 
 IPERF_DURATION=10
+REPEAT="${REPEAT:-3}"
 NETEM_A="${NETEM_A:-delay 10ms rate 300mbit}"
 NETEM_B="${NETEM_B:-delay 30ms rate 80mbit}"
 STREAM_COUNTS=(1 2 4 8 16 32 64)
@@ -46,7 +49,7 @@ echo "================================================================"
 echo "  mqvpn Bandwidth Aggregation Benchmark (netns)"
 echo "  Binary:    $MQVPN"
 echo "  Scheduler: $BENCH_SCHEDULER"
-echo "  Streams:   ${STREAM_COUNTS[*]}"
+echo "  Streams:   ${STREAM_COUNTS[*]} (${REPEAT} runs each)"
 echo "  Date:      $(date '+%Y-%m-%d %H:%M')"
 echo "================================================================"
 
@@ -59,7 +62,12 @@ bench_start_vpn_server
 # Store results as lines of "streams single_mbps multi_mbps"
 RESULTS_TMP="$(mktemp)"
 
+RUNS=()
 for N in "${STREAM_COUNTS[@]}"; do
+    for _ in $(seq 1 "$REPEAT"); do RUNS+=("$N"); done
+done
+
+for N in "${RUNS[@]}"; do
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "  Streams: $N"
@@ -156,16 +164,20 @@ def path(netem):
 
 path_a = path('${NETEM_A}')
 path_b = path('${NETEM_B}')
-results = []
+runs = {}
 with open('${RESULTS_TMP}') as f:
     for line in f:
         parts = line.strip().split()
         if len(parts) == 3:
-            results.append({
-                'streams': int(parts[0]),
-                'single_path_mbps': float(parts[1]),
-                'multipath_mbps': float(parts[2])
-            })
+            single, multi = runs.setdefault(int(parts[0]), ([], []))
+            single.append(float(parts[1]))
+            multi.append(float(parts[2]))
+
+mean = lambda v: round(sum(v) / len(v), 1)
+results = [{'streams': n,
+            'single_path_mbps': mean(single), 'multipath_mbps': mean(multi),
+            'single_path_runs': single, 'multipath_runs': multi}
+           for n, (single, multi) in runs.items()]
 
 output = {
     'test': 'aggregate',
