@@ -48,10 +48,10 @@ WLB keeps each TCP flow on one path and spreads the flows across paths in propor
 
 | Streams | Single-path (Mbps) | MinRTT (Mbps) | WLB (Mbps) | WLB vs MinRTT | WLB % of Max |
 |:---:|:---:|:---:|:---:|:---:|:---:|
-| 1 | 256 | 91 | 37 | -60% | 10% |
+| 1 | 256 | 91 | 36 | -60% | 10% |
 | 2 | 259 | 261 | 164 | -37% | 43% |
 | 4 | 263 | 271 | 295 | **+9%** | 78% |
-| 8 | 263 | 257 | 317 | **+23%** | 83% |
+| 8 | 263 | 257 | 316 | **+23%** | 83% |
 | 16 | 263 | 264 | 317 | **+20%** | 83% |
 | 32 | 262 | 263 | **323** | **+23%** | **85%** |
 | 64 | 261 | 262 | 320 | **+22%** | 84% |
@@ -61,7 +61,7 @@ Single-path is Path A alone, as measured in the MinRTT run. The WLB run's single
 - WLB peak: **323 Mbps** at 32 streams — 85% of theoretical max (380 Mbps)
 - MinRTT peak: **271 Mbps** at 4 streams — 71% of theoretical max
 - From 4 streams up, WLB carries 9–23% more than MinRTT. MinRTT stays at the single-path level (257–271 Mbps against 256–263 Mbps), so Path B adds little to it.
-- With one or two streams, multipath is below single-path. With WLB one stream reaches 37 Mbps and two streams reach 164 Mbps. MinRTT reaches 91 Mbps with one stream. For few flows, the hybrid TCP lane lets a single flow use both paths: 349 Mbps at `-P 1` on the same pair (see [Hybrid TCP-lane](../README.md#hybrid-tcp-lane) in the README).
+- With one or two streams, multipath is below single-path. With WLB one stream reaches 36 Mbps and two streams reach 164 Mbps. MinRTT reaches 91 Mbps with one stream. For few flows, the hybrid TCP lane lets a single flow use both paths: 349 Mbps at `-P 1` on the same pair (see [Hybrid TCP-lane](../README.md#hybrid-tcp-lane) in the README).
 
 ## 3. UDP Rate Sweep — Loss & Jitter under Increasing Load
 
