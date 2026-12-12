@@ -16,3 +16,20 @@ hybrid symmetric:  NETEM="delay 25ms rate 100mbit limit 2000" on both paths (scr
 hybrid asymmetric: NETEM="delay 10ms rate 300mbit limit 2000" NETEM_HI="delay 30ms rate 80mbit limit 2000"
 hybrid sweep: SCHEDULERS=wlb PVALUES="1 2 4 8 16 32 64" REPEAT=3 DURATION=15
 failover / aggregate / udp sweep: script defaults (path A 300 Mbit / 10 ms, path B 80 Mbit / 30 ms)
+
+Benchmark environment — netns benchmarks re-measured on main with the WLB path-return fix
+date: 2026-12-12
+source (binary built from): mqvpn main f32bf2ae (v0.23.0-10-gf32bf2ae), xquic 94eca5ae (mqvpn/xquic#164)
+  built from 86d78691, the branch commit that #616 squash-merged as f32bf2ae; the two trees are identical
+  bench scripts as in the measurement above (benchmarks/ is unchanged on main since)
+binary: mqvpn 0.23.0
+  CMAKE_BUILD_TYPE:STRING=Release
+  CMAKE_C_COMPILER:FILEPATH=/usr/bin/cc
+  CMAKE_C_FLAGS:STRING=
+  compiler: cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+  xquic: 94eca5a, BoringSSL Release (build.sh)
+cpu: AMD Ryzen 9 5950X 16-Core Processor, 32 threads
+kernel: 7.0.0-44-generic
+container: mqvpn-e2e:deps (Ubuntu 24.04), --privileged, own network namespace
+iperf3: iperf 3.16 (cJSON 1.7.15)
+conditions and sweeps: the same as in the measurement above
