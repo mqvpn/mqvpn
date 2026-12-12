@@ -33,3 +33,10 @@ kernel: 7.0.0-44-generic
 container: mqvpn-e2e:deps (Ubuntu 24.04), --privileged, own network namespace
 iperf3: iperf 3.16 (cJSON 1.7.15)
 conditions and sweeps: the same as in the measurement above
+
+Addition — aggregate sweep on the symmetric pair (same day, same binary, same container)
+date: 2026-12-12, 22:09-22:19 JST, load 0.8-1.4
+binary: the one of the measurement above (md5 17b45490aa72...)
+bench scripts: bench_aggregate.sh at 855d48e6 (path pair from NETEM_A / NETEM_B)
+aggregate symmetric: NETEM_A="delay 25ms rate 100mbit limit 2000" NETEM_B="delay 25ms rate 100mbit limit 2000", -s wlb then -s minrtt
+results: aggregate_netns_20261212_131428.json (wlb), aggregate_netns_20261212_131904.json (minrtt)
