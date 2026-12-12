@@ -202,6 +202,13 @@ def plot_aggregate(data, output_path):
     print(f'  Saved: {output_path}')
 
 
+def pair_label(data):
+    """The two paths of an aggregate result, e.g. '2×100 Mbit / 25 ms'."""
+    a, b = data['netem']['path_a'], data['netem']['path_b']
+    one = lambda p: f"{p['rate_mbit']} Mbit / {p['one_way_delay_ms']} ms"
+    return f'2×{one(a)}' if one(a) == one(b) else f'{one(a)} + {one(b)}'
+
+
 def plot_aggregate_compare(datasets, output_path):
     """Plot comparison of multiple aggregate results (e.g. WLB vs MinRTT)."""
     plt.style.use('default')
@@ -256,8 +263,8 @@ def plot_aggregate_compare(datasets, output_path):
     sched_names = [d.get('scheduler', '?') for d in reversed(datasets)]
     ax.set_xlabel('iperf3 Parallel Streams (-P)', fontsize=12, color='black')
     ax.set_ylabel('Throughput (Mbps)', fontsize=12, color='black')
-    ax.set_title(f'Bandwidth Aggregation — {" vs ".join(sched_names)} ({env})',
-                 fontsize=14, color='black')
+    ax.set_title(f'Bandwidth Aggregation — {" vs ".join(sched_names)}, '
+                 f'{pair_label(base)} ({env})', fontsize=13, color='black')
     ax.set_xticks(x_pos)
     ax.set_xticklabels([str(s) for s in streams])
     ax.tick_params(colors='black')
@@ -438,8 +445,9 @@ def main():
             os.makedirs(DOCS_DIR, exist_ok=True)
             env = datasets[0].get('env', 'unknown')
             sched_names = [d.get('scheduler', 'unknown') for d in reversed(datasets)]
+            sym = '_sym' if pair_label(datasets[0]).startswith('2×') else ''
             output_path = os.path.join(DOCS_DIR,
-                f'aggregate_compare_{"_vs_".join(sched_names)}_{env}.png')
+                f'aggregate_compare_{"_vs_".join(sched_names)}_{env}{sym}.png')
             print(f'Comparing: {" vs ".join(sched_names)}')
             plot_aggregate_compare(datasets, output_path)
             return

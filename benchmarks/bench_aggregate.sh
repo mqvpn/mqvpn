@@ -12,6 +12,9 @@
 #   -s  Scheduler: wlb or minrtt (default: wlb)
 #   -p  Comma-separated parallel stream counts (default: 1,2,4,8,16,32,64)
 #       Example: -p 64  or  -p 1,4,16,64
+# Env: NETEM_A / NETEM_B  tc netem of path A / path B. Default: the asymmetric
+#      pair. The symmetric pair of bench_hybrid_scheduler.sh:
+#      NETEM_A="delay 25ms rate 100mbit limit 2000" NETEM_B="$NETEM_A"
 
 set -e
 
@@ -19,6 +22,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/bench_env_setup.sh"
 
 IPERF_DURATION=10
+NETEM_A="${NETEM_A:-delay 10ms rate 300mbit}"
+NETEM_B="${NETEM_B:-delay 30ms rate 80mbit}"
 STREAM_COUNTS=(1 2 4 8 16 32 64)
 IPERF_SERVER_PID=""
 
@@ -47,7 +52,7 @@ echo "================================================================"
 
 # --- Setup ---
 bench_setup_netns
-bench_apply_netem
+bench_apply_netem "$NETEM_A" "$NETEM_B"
 bench_start_vpn_server
 
 # --- Collect results ---
@@ -142,8 +147,15 @@ TIMESTAMP="$(date -Iseconds)"
 OUTPUT_FILE="${RESULTS_DIR}/aggregate_netns_$(date +%Y%m%d_%H%M%S).json"
 
 python3 -c "
-import json
+import json, re
 
+def path(netem):
+    delay = int(re.search(r'delay (\d+)ms', netem).group(1))
+    rate = int(re.search(r'rate (\d+)mbit', netem).group(1))
+    return {'one_way_delay_ms': delay, 'rtt_ms': 2 * delay, 'rate_mbit': rate, 'netem': netem}
+
+path_a = path('${NETEM_A}')
+path_b = path('${NETEM_B}')
 results = []
 with open('${RESULTS_TMP}') as f:
     for line in f:
@@ -160,11 +172,8 @@ output = {
     'env': 'netns',
     'scheduler': '${BENCH_SCHEDULER}',
     'timestamp': '${TIMESTAMP}',
-    'netem': {
-        'path_a': {'one_way_delay_ms': 10, 'rtt_ms': 20, 'rate_mbit': 300},
-        'path_b': {'one_way_delay_ms': 30, 'rtt_ms': 60, 'rate_mbit': 80}
-    },
-    'theoretical_max_mbps': 380,
+    'netem': {'path_a': path_a, 'path_b': path_b},
+    'theoretical_max_mbps': path_a['rate_mbit'] + path_b['rate_mbit'],
     'results': results
 }
 
