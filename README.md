@@ -712,8 +712,8 @@ Asymmetric dual-path (300M/10ms + 80M/30ms) via network namespaces, measured on 
 | Test | Result |
 |------|--------|
 | Failover | **0 downtime** |
-| Bandwidth aggregation (WLB, 32 streams) | **323 Mbps** (85% of 380 Mbps theoretical) |
-| WLB vs MinRTT (4 or more streams) | WLB **+9% to +23%** |
+| Bandwidth aggregation (WLB, 16 streams) | **325 Mbps** (86% of 380 Mbps theoretical) |
+| WLB vs MinRTT (8 or more streams) | WLB **+20% to +23%** |
 
 ### Hybrid TCP-lane
 
