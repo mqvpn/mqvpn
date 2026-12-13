@@ -13,7 +13,7 @@ android {
     // a specific NDK via ndk.dir (e.g. the F-Droid buildserver). Keep in
     // sync with the app and sdk-core modules' ndkVersion and with `ndk:` in
     // fdroiddata's metadata/org.mqvpn.app.yml (named after the application ID).
-    ndkVersion = "28.2.13676358"
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         minSdk = 26

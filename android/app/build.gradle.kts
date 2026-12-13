@@ -18,7 +18,7 @@ android {
     // NDK. Without a pin it looks for its bundled default, and where that is
     // not installed (CI installs only the pinned one) it packages them
     // unstripped. Keep in sync with sdk-native's ndkVersion.
-    ndkVersion = "28.2.13676358"
+    ndkVersion = "30.0.16248370"
 
     // AGP embeds a Google-signed "dependency metadata" block in the APK
     // signing block by default. It is not reproducible and F-Droid rejects

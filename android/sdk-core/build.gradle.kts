@@ -10,7 +10,7 @@ android {
     // The instrumented-test APK packages libmqvpn_jni.so, and AGP strips it
     // with this module's NDK (see the app module). Keep in sync with
     // sdk-native's ndkVersion.
-    ndkVersion = "28.2.13676358"
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         minSdk = 26
