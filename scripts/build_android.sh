@@ -76,9 +76,13 @@ for ABI in $ABIS; do
     if [[ ! -f "${BSSL_BUILD}/libssl.a" ]] && [[ ! -f "${BSSL_BUILD}/ssl/libssl.a" ]]; then
         echo "  [1/3] Building BoringSSL..."
         mkdir -p "$BSSL_BUILD"
+        # CMAKE_ASM_FLAGS too: BoringSSL's assembly is compiled as ASM, which
+        # the C and C++ flags do not reach, and its debug info would keep the
+        # build directory.
         cmake -S "$BORINGSSL_DIR" -B "$BSSL_BUILD" \
             -DCMAKE_C_FLAGS="-ffile-prefix-map=$PROJECT_ROOT=/mqvpn" \
             -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$PROJECT_ROOT=/mqvpn" \
+            -DCMAKE_ASM_FLAGS="-ffile-prefix-map=$PROJECT_ROOT=/mqvpn" \
             -DCMAKE_TOOLCHAIN_FILE="$NDK_CMAKE" \
             -DANDROID_ABI="$ABI" \
             -DANDROID_NATIVE_API_LEVEL="$API_LEVEL" \
