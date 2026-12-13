@@ -4,6 +4,8 @@
 package com.mqvpn.sdk.core
 
 import com.mqvpn.sdk.core.model.MqvpnConfig
+import com.mqvpn.sdk.core.model.Negotiated
+import com.mqvpn.sdk.core.model.Negotiation
 import com.mqvpn.sdk.core.model.ReorderStats
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -34,6 +36,7 @@ class MqvpnTunnelTest {
         assertTrue(t.getPaths().isEmpty())
         assertEquals(0L, t.getStats().bytesTx)
         assertEquals(MqvpnTunnel.Interest(0, false, false), t.getInterest())
+        assertEquals(Negotiated(null, null), t.getNegotiated())
         // With reorder enabled getReorderStats() passes its own short-circuit
         // and reaches the handle-0 check: an empty ReorderStats, no JNI.
         val reorder = TestReflection.createDummyTunnel(reorderEnabled = true)
@@ -72,5 +75,34 @@ class MqvpnTunnelTest {
         t.destroy()
         t.destroy()
         assertEquals(0L, t.clientHandle)
+    }
+
+    @Test
+    fun `decodeReorderStats marshals the 12 residence buckets from indices 7 to 18`() {
+        val a = LongArray(19) { it.toLong() }
+        val s = decodeReorderStats(a)
+        assertEquals(0L, s.delivered)
+        assertEquals(6L, s.bufferedP99Ms)
+        assertEquals((7L..18L).toList(), s.residenceBuckets)
+    }
+
+    @Test
+    fun `decodeReorderStats of a stale 7-entry array is the empty default`() {
+        assertEquals(ReorderStats(), decodeReorderStats(LongArray(7) { 1L }))
+    }
+
+    @Test
+    fun `decodeNegotiated of an invalid result is unknown for both`() {
+        assertEquals(Negotiated(null, null), decodeNegotiated(intArrayOf(0, 0, 0)))
+        assertEquals(Negotiated(null, null), decodeNegotiated(intArrayOf(1, 1)))
+    }
+
+    @Test
+    fun `decodeNegotiated maps mqvpn_neg_t in the order valid, reorder, hybrid`() {
+        assertEquals(
+            Negotiated(Negotiation.REFUSED, Negotiation.ON),
+            decodeNegotiated(intArrayOf(1, 2, 1)),
+        )
+        assertEquals(Negotiated(Negotiation.ON, null), decodeNegotiated(intArrayOf(1, 1, 3)))
     }
 }

@@ -6,15 +6,15 @@
  * linux/killswitch.c (iptables).
  *
  * Blocks all outbound traffic outside the VPN tunnel via a pf anchor
- * ("com.apple/250.mqvpn") loaded through `pfctl -a <anchor> -f -`. Rule
- * semantics (allow tun / allow lo / allow UDP-to-server / drop rest, with
- * the two-axis IPv4/IPv6 family gating) are copied EXACTLY from
- * linux/killswitch.c:48-113 — this is a syntax port, not a policy change.
- * In particular the KNOWN gap is inherited as-is: a v4-only tunnel with no
- * v6 config does NOT block native v6 traffic (no utun-inet6 pass rule is
- * ever emitted in that case, so nothing here stops v6 from routing around
- * the tunnel via the host's normal v6 route). Do not fix this unilaterally
- * in a Darwin-only slice — it's a cross-platform follow-up.
+ * ("com.apple/250.mqvpn") loaded through `pfctl -a <anchor> -f -`. The
+ * policy is the one linux/killswitch.c installs, in both inet and inet6:
+ * allow lo0, the tunnel, UDP to the server (the server's address family
+ * only) and, in inet6, the ICMPv6 the link needs; drop the rest. IPv6 is
+ * blocked whether or not the tunnel carries it, so a host with native IPv6
+ * cannot route around an IPv4-only tunnel.
+ *
+ * The inet6 rules (the block on an IPv4-only tunnel, and the ICMPv6 passes)
+ * are NOT yet verified on real macOS; the items below predate them.
  *
  * VERIFIED on real macOS 26.5 (arm64) — three items, each also flagged at
  * its exact use site below:
@@ -41,7 +41,7 @@
  * — fail-closed by design, the same as Linux's iptables rules surviving a
  * crash. kill_switch_flush_stale_anchor() below is the self-recovery path;
  * it is wired into the startup stale-recovery block in
- * darwin_platform_run_client, not called from
+ * client_session_start (platform_darwin.c), not called from
  * setup_killswitch() — see kill_switch_flush_stale_anchor()'s doc comment
  * for why it cannot live inside setup_killswitch().
  */
@@ -58,6 +58,13 @@
 #include <sys/wait.h>
 
 #define MQVPN_PF_ANCHOR "com.apple/250.mqvpn"
+
+/* Without neighbour discovery the host cannot reach its IPv6 router or an
+ * on-link server at all: router solicitation, neighbour solicitation and
+ * advertisement, and the MLD reports a snooping switch needs before it
+ * delivers solicitations to us (RFC 4890 section 4.4.1). The same types as
+ * linux/killswitch.c. */
+static const int KS_ICMP6_LINK[] = {133, 135, 136, 131, 143};
 
 /* ------------------------------------------------------------------ */
 /* exec helpers — twins of routing.c's run_route_cmd / dns.c's         */
@@ -232,41 +239,22 @@ run_pfctl_capture(const char *const argv[], char *out, size_t outlen)
 /* rule text builder                                                    */
 /* ------------------------------------------------------------------ */
 
-/* Builds the pf ruleset text for the anchor, replicating
- * linux/killswitch.c's iptables OUTPUT chain family gating exactly (see
- * the file header). pf's `quick` keyword makes each anchor a first-match-
- * wins list, so every "pass" line for a family MUST precede that family's
- * trailing "block" line; the relative order *among* the pass lines is
- * otherwise inert (lo0/tun/server-udp match disjoint traffic), so this
- * builder always emits them as: lo0 pass, [tun pass], [server pass],
- * block — same shape for both inet and inet6.
+/* Builds the pf ruleset text for the anchor. pf's `quick` keyword makes
+ * the anchor a first-match-wins list, so every "pass" line for a family
+ * precedes that family's trailing "block" line; the pass lines match
+ * disjoint traffic, so their relative order does not matter.
  *
- * inet (v4) is unconditional: lo0 pass, tun pass, [server pass iff the
- * server is v4], block.
- *
- * inet6 is emitted only when `is_v6` (server is v6) or `has_v6` (tunnel
- * carries v6) — this single guarded block is algebraically equivalent to
- * the Linux code's two separately-triggered branches (verified case by
- * case against killswitch.c:70-112; see the gating truth table in the
- * task report / commit message):
- *   - the tun pass line is gated on `has_v6` alone (Linux's
- *     "IPv6 data plane TUN rule" block, killswitch.c:97-101);
- *   - the server pass line is gated on `is_v6` alone (Linux's
- *     `else { ip6tables ... }` branch, killswitch.c:79-94);
- *   - lo0 pass + block are gated on `is_v6 || has_v6`: Linux emits them
- *     unconditionally inside the is_v6 branch (killswitch.c:84-90), and
- *     AGAIN inside the has_v6 branch but only `if (!is_v6)`
- *     (killswitch.c:102-111) — so across all four (is_v6, has_v6)
- *     combinations they appear exactly once whenever is_v6 OR has_v6 is
- *     true, and never when both are false.
+ * Both families are always emitted: lo0 pass, tun pass, server pass, block.
+ * The server pass appears only in the server's family, and the inet6 tun
+ * pass only when the tunnel carries IPv6 (`has_v6`). inet6 also passes the
+ * ICMPv6 in KS_ICMP6_LINK.
  *
  * Uses a plain host match ("to <ip>") rather than Linux's explicit
  * "<ip>/<prefix>" CIDR for the server exception — pf's `to <addr>` with no
- * mask already matches that single host only (default /32 or /128), so
- * this is a syntax simplification, not a policy change.
+ * mask already matches that single host only (default /32 or /128).
  *
- * Returns 0 on success, -1 if `buf` was too small (defensive; ~1024 bytes
- * is generous for the <= 8 lines this ever produces).
+ * Returns 0 on success, -1 if `buf` was too small (defensive; the longest
+ * ruleset is about 600 bytes).
  */
 static int
 build_pf_rules(const platform_ctx_t *p, char *buf, size_t buflen)
@@ -278,7 +266,7 @@ build_pf_rules(const platform_ctx_t *p, char *buf, size_t buflen)
     /* Fail closed on an empty server IP: pf accepts "pass out ... to
      * port = N" with no host and matches ANY destination — emitting that
      * would silently turn the server exception into a full UDP bypass.
-     * darwin_platform_run_client fills server_ip_str right after address
+     * client_session_start (platform_darwin.c) fills server_ip_str right after address
      * resolution, so this only fires if a future caller reorders that. */
     if (p->server_ip_str[0] == '\0') {
         LOG_ERR("kill switch: server IP string is empty; refusing to emit a "
@@ -300,14 +288,15 @@ build_pf_rules(const platform_ctx_t *p, char *buf, size_t buflen)
                p->server_port);
     APPEND("block drop out quick inet\n");
 
-    if (is_v6 || p->has_v6) {
-        APPEND("pass out quick on lo0 inet6\n");
-        if (p->has_v6) APPEND("pass out quick on %s inet6\n", p->tun.name);
-        if (is_v6)
-            APPEND("pass out quick inet6 proto udp to %s port = %d\n", p->server_ip_str,
-                   p->server_port);
-        APPEND("block drop out quick inet6\n");
-    }
+    APPEND("pass out quick on lo0 inet6\n");
+    if (p->has_v6) APPEND("pass out quick on %s inet6\n", p->tun.name);
+    if (is_v6)
+        APPEND("pass out quick inet6 proto udp to %s port = %d\n", p->server_ip_str,
+               p->server_port);
+    for (size_t i = 0; i < sizeof(KS_ICMP6_LINK) / sizeof(*KS_ICMP6_LINK); i++)
+        APPEND("pass out quick inet6 proto ipv6-icmp all icmp6-type %d\n",
+               KS_ICMP6_LINK[i]);
+    APPEND("block drop out quick inet6\n");
 
 #undef APPEND
     return 0;
@@ -320,12 +309,27 @@ build_pf_rules(const platform_ctx_t *p, char *buf, size_t buflen)
 int
 setup_killswitch(platform_ctx_t *p)
 {
-    if (!p->killswitch_enabled || p->killswitch_active) return 0;
+    if (!p->killswitch_enabled) return 0;
 
     char rules[1024];
     if (build_pf_rules(p, rules, sizeof(rules)) < 0) {
         LOG_WRN("failed to build pf kill switch rule text");
         return -1;
+    }
+
+    /* Still loaded from before a reconnect (see cb_state_changed in
+     * platform_darwin.c): the new tunnel can have another utun name, so
+     * replace the rules. `-f -` swaps the anchor's ruleset in one step, and
+     * pf stays enabled under the token already held. */
+    if (p->killswitch_active) {
+        const char *reload_argv[] = {"pfctl", "-a", MQVPN_PF_ANCHOR, "-f", "-", NULL};
+        if (run_pfctl_stdin(reload_argv, rules) < 0) {
+            LOG_WRN("failed to reload pf kill switch rules into anchor %s",
+                    MQVPN_PF_ANCHOR);
+            return -1;
+        }
+        LOG_INF("kill switch rules reloaded for %s", p->tun.name);
+        return 0;
     }
 
     /* `-f -` is a single atomic ruleset replace on the pfctl side (unlike
@@ -338,7 +342,7 @@ setup_killswitch(platform_ctx_t *p)
      * loaded anchor. "active=0 but rules loaded" would be unrecoverable
      * until the next startup flush (cleanup_killswitch early-returns on
      * !killswitch_active), so take the conservative Linux-canon shape
-     * (killswitch.c:57-60) on load failure too: mark active and unwind.
+     * (Linux's setup_killswitch()) on load failure too: mark active and unwind.
      * One extra flush of an empty/absent anchor is harmless. */
     p->ks_pf_token[0] = '\0'; /* before the failure path below can reach cleanup */
     const char *load_argv[] = {"pfctl", "-a", MQVPN_PF_ANCHOR, "-f", "-", NULL};
@@ -357,7 +361,7 @@ setup_killswitch(platform_ctx_t *p)
      * the anchor flush and leave the block-everything rules resident (and
      * live, if pf happens to already be enabled by another holder), with
      * no later call site left to remove them. Exactly the pattern Linux's
-     * setup_killswitch uses on its own first failure (killswitch.c:57-60). */
+     * setup_killswitch uses on its own first failure (linux/killswitch.c). */
     char cap[256];
     const char *enable_argv[] = {"pfctl", "-E", NULL};
     if (run_pfctl_capture(enable_argv, cap, sizeof(cap)) < 0) {
@@ -458,7 +462,7 @@ kill_switch_flush_stale_anchor(void)
 {
     /* Unconditional flush, independent of any platform_ctx_t state — see
      * the file header's crash-residue note. This is deliberately a startup
-     * step (darwin_platform_run_client's stale-recovery block) and NOT
+     * step (client_session_start's stale-recovery block) and NOT
      * part of setup_killswitch(), for two reasons:
      *   (a) setup_killswitch only runs once the tunnel is up, but a stale
      *       blocking anchor can prevent the connection from ever reaching

@@ -19,6 +19,8 @@
 #include "mqvpn_bind_posix.h"
 #include "platform/path_readd.h"
 #include "log.h"
+#include "session_ctl.h"
+#include "compat/socket_compat.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,12 +78,7 @@ static void
 fatal_stop(platform_ctx_t *p)
 {
     p->fatal_error = PLATFORM_FATAL_PATH_RELEASE;
-    p->shutting_down = 1;
-    mqvpn_client_disconnect(p->client);
-    /* disconnect() fires no CLOSED transition from IDLE or CLOSED, and that
-     * transition is what normally breaks the loop — break it here, as the
-     * signal handler does. */
-    event_base_loopbreak(p->eb);
+    session_ctl_request_exit(p->sctl); /* closes the session and breaks the loop */
 }
 
 /* Give a library-owned transport back: close the slot's socket, then report
@@ -272,24 +269,47 @@ netmon_try_reactivate_by_ifname(platform_ctx_t *p, const char *ifname)
     }
 }
 
+/* A path socket, with DF set when PMTUD is on: without it a fragmented
+ * probe could be acknowledged and raise the size beyond what the path
+ * carries, so a socket that cannot have it is closed again. -1 and *step
+ * on failure, errno set. */
+static int
+path_socket_open(platform_ctx_t *p, sa_family_t af, int *step)
+{
+    int fd = platform_path_socket_open(af, step);
+    if (fd >= 0 && p->pmtud && mqvpn_socket_set_dontfrag(fd, af) < 0) {
+        int e = errno;
+        close(fd);
+        errno = e;
+        *step = PLATFORM_PATH_STEP_DONTFRAG;
+        return -1;
+    }
+    return fd;
+}
+
 /* The startup slots: one per configured interface, or one "any" slot when
  * none is configured, each with its socket (readd_open_socket() below is the
  * re-add sibling). The "path_mgr:" lines keep the label of the module these
  * slots replaced: log wording is a compatibility surface. */
 int
-platform_paths_open(platform_ctx_t *p, int n_ifaces, const char *const *ifaces)
+platform_paths_open(platform_ctx_t *p, int n_ifaces, const char *const *ifaces,
+                    const int *backup)
 {
     int want = n_ifaces > 0 ? n_ifaces : 1;
     for (int i = 0; i < want; i++) {
         const char *iface = n_ifaces > 0 ? ifaces[i] : NULL;
         platform_path_t *s = platform_path_append(p, iface);
+        if (s) s->backup = n_ifaces > 0 && backup && backup[i];
         if (!s) {
             LOG_ERR("path_mgr: max paths (%d) reached", MQVPN_MAX_PATHS);
         } else {
             int step = 0;
-            s->fd = platform_path_socket_open(p->server_addr.ss_family, &step);
+            s->fd = path_socket_open(p, p->server_addr.ss_family, &step);
             if (s->fd < 0) {
-                if (step == PLATFORM_PATH_STEP_SOCKET)
+                if (step == PLATFORM_PATH_STEP_DONTFRAG)
+                    LOG_ERR("path_mgr: cannot set DF, which PMTUD needs: %s",
+                            strerror(errno));
+                else if (step == PLATFORM_PATH_STEP_SOCKET)
                     LOG_ERR("path_mgr: socket: %s", strerror(errno));
                 else if (step == PLATFORM_PATH_STEP_NONBLOCK)
                     LOG_ERR("path_mgr: set_nonblock: %s", strerror(errno));
@@ -320,9 +340,12 @@ readd_open_socket(platform_ctx_t *p, platform_path_t *s, const char *ifname)
 {
     sa_family_t af = p->server_addr.ss_family;
     int step = 0;
-    int fd = platform_path_socket_open(af, &step);
+    int fd = path_socket_open(p, af, &step);
     if (fd < 0) {
-        if (step == PLATFORM_PATH_STEP_SOCKET)
+        if (step == PLATFORM_PATH_STEP_DONTFRAG)
+            LOG_WRN("%s: cannot set DF for re-add %s, which PMTUD needs: %s",
+                    netmon_log_tag, ifname, strerror(errno));
+        else if (step == PLATFORM_PATH_STEP_SOCKET)
             LOG_WRN("%s: socket() for re-add %s: %s", netmon_log_tag, ifname,
                     strerror(errno));
         else if (step == PLATFORM_PATH_STEP_NONBLOCK)
@@ -397,9 +420,8 @@ recovery_rollback(platform_ctx_t *p, platform_path_t *s, mqvpn_add_path_outcome_
         return;
     }
 
-    /* Transient failure (most commonly -XQC_EMP_NO_AVAIL_PATH_ID during
-     * WiFi reassoc CID-lag burst). Bump the consecutive-failure counter so
-     * the 3s recovery timer eventually gives up and waits for reconnect. */
+    /* Transient failure. Bump the consecutive-failure counter so the 3s
+     * recovery timer eventually gives up and waits for reconnect. */
     s->recover_failures++;
     if (s->recover_failures >= PATH_RECOVER_FAILURE_LIMIT) {
         LOG_WRN("%s: path %s recovery abandoned after %d consecutive "
@@ -533,17 +555,16 @@ netmon_on_addr_removed(platform_ctx_t *p, const char *ifname, sa_family_t af)
  * Spec sec 3.4 "Stateless Platforms" compliance: this handler holds NO
  * lifecycle state — it queries the library via mqvpn_client_get_paths()
  * each tick and acts on the public path list. A slot's recover_failures is pure
- * backpressure to bound the busy-loop on transient xquic errors during a
- * WiFi reassoc CID-lag burst — not a state mirror.
+ * backpressure to bound the busy-loop on transient xquic errors — not a
+ * state mirror.
  *
  * Why this timer is necessary: on carrier loss/restore the kernel emits
  * a single link event with the running flag toggled — IP/admin state
  * don't change, so no address event follows. If the one-shot
  * netmon_try_readd_removed_path() driven by that single event fails
- * synchronously (e.g. xqc_conn_create_path returns
- * -XQC_EMP_NO_AVAIL_PATH_ID because the server hasn't replenished CIDs
- * yet, or the previous CLOSED_DROPPED slot hasn't drained xquic-side
- * fields), there is no further event to retry on. The library's
+ * synchronously (e.g. the interface has no route to the server yet, or
+ * the previous CLOSED_DROPPED slot hasn't drained xquic-side fields),
+ * there is no further event to retry on. The library's
  * tick_drive_retry_timer only services CREATE_WAIT/DEGRADED, not
  * CLOSED_DROPPED — so a platform-side periodic poll is the only way
  * to recover.

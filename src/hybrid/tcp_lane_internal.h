@@ -97,10 +97,10 @@ typedef enum {
  * a lwIP-invoked callback frame (accept/recv/sent) can reach — the
  * ERR_ABRT plumbing. lwIP's callback contract (vendored tcp_in.c): a
  * callback that tcp_abort()s its own pcb MUST return ERR_ABRT; on any other
- * return the core keeps dereferencing the freed pcb (tcp_in.c:474
- * TCP_EVENT_SENT and :507 TCP_EVENT_RECV only `goto aborted` on ERR_ABRT —
+ * return the core keeps dereferencing the freed pcb (tcp_input()'s
+ * TCP_EVENT_SENT and TCP_EVENT_RECV only `goto aborted` on ERR_ABRT —
  * on ERR_OK they continue into refused_data/TF_GOT_FIN/tcp_output(pcb);
- * TCP_EVENT_ACCEPT in tcp_process SYN_RCVD, tcp_in.c:962, proceeds to
+ * TCP_EVENT_ACCEPT in tcp_process SYN_RCVD, tcp_in.c, proceeds to
  * tcp_receive(pcb) on ERR_OK). Conversely, returning ERR_ABRT WITHOUT
  * having aborted leaks/stalls the pcb (tcp.c's tcp_abort doc: "never return
  * ERR_ABRT otherwise"), so GONE (pcb gracefully tcp_close()d — which does
@@ -213,6 +213,9 @@ typedef struct mqvpn_tcp_flow {
     mqvpn_tcp_lane_t *lane;
 
     struct mqvpn_tcp_flow *next; /* hash chain */
+    /* The lane's list of flows bound to an H3 stream (f->stream != NULL),
+     * which find_flow_by_stream walks instead of the whole table. */
+    struct mqvpn_tcp_flow *bound_prev, *bound_next;
 } mqvpn_tcp_flow_t;
 
 /* ─── Compile-time test-double hooks ───

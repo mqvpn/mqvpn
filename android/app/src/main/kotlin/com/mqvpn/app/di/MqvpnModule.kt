@@ -10,8 +10,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.mqvpn.app.data.LinkParser
 import com.mqvpn.app.data.SettingsRepository
 import com.mqvpn.sdk.core.MqvpnManager
+import com.mqvpn.sdk.core.MqvpnSdk
+import com.mqvpn.sdk.network.TransportAvailability
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -26,6 +29,15 @@ object MqvpnModule {
     @Singleton
     fun provideMqvpnManager(@ApplicationContext context: Context): MqvpnManager {
         return MqvpnManager(context)
+    }
+
+    @Provides
+    fun provideLinkParser(): LinkParser = LinkParser(MqvpnSdk::parseLink)
+
+    @Provides
+    @Singleton
+    fun provideTransportAvailability(@ApplicationContext context: Context): TransportAvailability {
+        return TransportAvailability(context)
     }
 
     @Provides

@@ -61,16 +61,6 @@ path_fsm_fire_path_event(struct mqvpn_client_s *c, const path_entry_t *p)
     oracle_obs.fires++;
 }
 
-void
-client_notify_xqc_path_state(struct mqvpn_client_s *c, const path_entry_t *p,
-                             int app_status)
-{
-    (void)c;
-    (void)p;
-    oracle_obs.notifies++;
-    oracle_obs.notify_status = app_status;
-}
-
 /* ─── Nondeterminism ─── */
 
 int nondet_int(void);
@@ -208,7 +198,7 @@ run_one(run_t *r, int ev, int ctx, int prefix)
     const int abs_defined =
         oracle_abs_post(&r->post, r->pre.xqc_path_id, r->new_id, &r->abs_post);
     assert(abs_defined);
-    assert(r->obs.fires <= 1 && r->obs.notifies <= 1);
+    assert(r->obs.fires <= 1);
     assert(oracle_conc_rule(&r->post));
     /* The whole invariant on every post-state, STABLE_TICK's included
      * (path_fsm_tick_confirm_stable does not check it itself), status among
@@ -226,6 +216,7 @@ run_one(run_t *r, int ev, int ctx, int prefix)
                (r->post.state != r->pre.state ? r->clock : r->pre.state_entered_at_us));
         assert(r->post.last_residence_warn_at_us ==
                oracle_expected_residence_warn(&r->pre, &r->post));
+        assert(r->post.fail == oracle_expected_fail(&r->pre, &r->post));
     }
 }
 
@@ -255,8 +246,6 @@ harness(void)
     /* The theorem: same abstract pre-state -> same abstract result. */
     assert(oracle_slot_eq(&r1.abs_post, &r2.abs_post));
     assert(r1.obs.fires == r2.obs.fires);
-    assert(r1.obs.notifies == r2.obs.notifies);
-    assert(r1.obs.notifies == 0 || r1.obs.notify_status == r2.obs.notify_status);
 
     /* Update classes, under Dom item 8 only. */
     if (oracle_no_collision(&r1.pre, r1.now) && oracle_no_collision(&r2.pre, r2.now)) {
@@ -285,9 +274,9 @@ harness_null_ctx(void)
 
     /* Field by field (a struct memcmp would also compare padding): the
      * lifecycle and bookkeeping fields, ops and ctx here, the rest through the
-     * frame — together the 22 fields path_entry_t has today. The size pin in
+     * frame — together the 26 fields path_entry_t has today. The size pin in
      * oracle_abs.h catches only a new field that grows the struct; one of 4
-     * bytes or less placed in one of its three padding holes keeps the size
+     * bytes or less placed in one of its four padding holes keeps the size
      * and must be classified by hand (see the pin's comment). */
     assert(p.state == before.state && p.status == before.status &&
            p.transport_attached == before.transport_attached &&
@@ -299,7 +288,8 @@ harness_null_ctx(void)
            p.path_stable_since_us == before.path_stable_since_us &&
            p.state_entered_at_us == before.state_entered_at_us &&
            p.last_residence_warn_at_us == before.last_residence_warn_at_us &&
-           p.transport_ctx == before.transport_ctx && oracle_ops_eq(&p.ops, &before.ops));
+           p.fail == before.fail && p.transport_ctx == before.transport_ctx &&
+           oracle_ops_eq(&p.ops, &before.ops));
     assert(oracle_frame_eq(&before, &p));
-    assert(oracle_obs.fires == 0 && oracle_obs.notifies == 0);
+    assert(oracle_obs.fires == 0);
 }

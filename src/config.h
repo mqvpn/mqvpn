@@ -15,12 +15,16 @@
 #include <stddef.h> /* size_t */
 
 #include "libmqvpn.h"          /* for MQVPN_MAX_PATHS, MQVPN_MAX_USERS */
+#include "mqvpn_pin.h"         /* MQVPN_PIN_STR_LEN */
 #include "reorder.h"           /* for embedded mqvpn_reorder_config_t (§16.1 INI) */
 #include "hybrid/classifier.h" /* for embedded mqvpn_hybrid_config_t ([Hybrid]) */
 
 #define MQVPN_CONFIG_MAX_PATHS 8
 #define MQVPN_CONFIG_MAX_DNS   4
 #define MQVPN_CONFIG_MAX_USERS 64
+/* A Windows adapter alias is at most 256 UTF-16 units, at most 768 UTF-8
+ * bytes. Other platforms cut to IFNAMSIZ at their own boundary. */
+#define MQVPN_CONFIG_IFNAME_MAX 1024
 _Static_assert(MQVPN_CONFIG_MAX_PATHS == MQVPN_MAX_PATHS,
                "Config path cap must equal library cap (libmqvpn.h)");
 _Static_assert(MQVPN_CONFIG_MAX_USERS == MQVPN_MAX_USERS,
@@ -28,7 +32,7 @@ _Static_assert(MQVPN_CONFIG_MAX_USERS == MQVPN_MAX_USERS,
 
 typedef struct mqvpn_file_config_s {
     /* [Interface] — common */
-    char tun_name[32];
+    char tun_name[MQVPN_CONFIG_IFNAME_MAX];
     char log_level[16];
 
     /* [Interface] — server */
@@ -44,6 +48,7 @@ typedef struct mqvpn_file_config_s {
     char server_addr[280]; /* "host:port" */
     char tls_server_name[256];
     int insecure;
+    char server_pin[MQVPN_PIN_STR_LEN + 1]; /* "" = no pin */
 
     /* [Auth] — client */
     char auth_key[256];
@@ -56,14 +61,23 @@ typedef struct mqvpn_file_config_s {
     char server_auth_key[256];
     char user_names[MQVPN_CONFIG_MAX_USERS][64];
     char user_keys[MQVPN_CONFIG_MAX_USERS][256];
+    char user_ips[MQVPN_CONFIG_MAX_USERS][16]; /* "" = from the pool */
     int n_users;
     int max_clients;
 
     /* [Control] — server */
     char control_listen[280]; /* "addr:port" — empty string when control API disabled */
 
+    /* [ClientManagement] — client; Enabled defaults to off */
+    int client_mgmt_enabled;
+    int client_mgmt_persistent; /* stay resident without a session; needs Enabled */
+    char client_mgmt_endpoint[280];
+    int client_mgmt_socket_mode;       /* permission bits; default 0660 */
+    char client_mgmt_socket_group[33]; /* 32-char group name + NUL */
+
     /* [Multipath] */
-    char paths[MQVPN_CONFIG_MAX_PATHS][32];
+    char paths[MQVPN_CONFIG_MAX_PATHS][MQVPN_CONFIG_IFNAME_MAX];
+    int path_backup[MQVPN_CONFIG_MAX_PATHS]; /* 1 = BackupPath / backup_paths */
     int n_paths;
     char scheduler[16];
     int allow_client_scheduler;   /* server */
@@ -75,11 +89,19 @@ typedef struct mqvpn_file_config_s {
     int reinjection_hard_deadline_ms;        /* deadline mode only; [1,60000] */
     int reinjection_deadline_lower_bound_ms; /* deadline mode only; [1,60000] */
     int redundant;                           /* client: send UDP on every path */
+    int redundant_dedup;                     /* both: drop duplicate copies (default 1) */
     char redundant_ports[256];               /* "4200,9000"; empty = all UDP */
     int redundant_ports_err;                 /* 1 = RedundantPorts invalid */
 
     /* draft-21 §4.6 initial Maximum Path Identifier TP, 0 = use xquic default 8 */
     unsigned long long init_max_path_id;
+
+    /* [Multipath] Bbr2FastConvergence / Bbr2RttvarCompensation — xquic's two
+     * BBRv2 extensions that mqvpn has always enabled. 1 (default) = enabled,
+     * unchanged; 0 = standard BBRv2 behaviour for that aspect. Ignored
+     * unless CC is bbr2. */
+    int bbr2_fast_convergence;
+    int bbr2_rttvar_compensation;
 
     /* [Interface] — client reconnection */
     int reconnect;          /* 1=auto-reconnect (default), 0=exit on disconnect */
@@ -89,6 +111,7 @@ typedef struct mqvpn_file_config_s {
 
     int tun_mtu;  /* [Interface] MTU — 0=auto, >0=cap (floor 1280) */
     int path_mtu; /* [Interface] PathMTU — 0=default packet size */
+    int pmtud;    /* [Interface] PMTUD — discover the path MTU, PathMTU is the cap */
 
     /* [Reorder] / repeated [ReorderRule] — flow-aware reorder shim (§16.1).
      * Seeded with mqvpn_reorder_config_default() in mqvpn_config_defaults(). */
@@ -135,6 +158,14 @@ int mqvpn_config_load(mqvpn_file_config_t *cfg, const char *path);
 
 /* Parse JSON text into CLI cfg. Returns 0 on success, -1 on error. */
 int mqvpn_config_load_json_filecfg(mqvpn_file_config_t *cfg, const char *json_text);
+
+/* 1 if Windows can take name as the TUN name: netsh gets it inside double
+ * quotes, so a name with '"' is refused. */
+int mqvpn_config_win_tun_name_ok(const char *name);
+
+/* 1 if addr is an IPv4 or IPv6 address. DNS servers reach root's commands and
+ * files (resolv.conf, netsh), so a client refuses anything else. */
+int mqvpn_config_dns_server_ok(const char *addr);
 
 /* Parse HOST:PORT / [HOST]:PORT without truncation; port must be 1..65535. */
 int mqvpn_parse_host_port(const char *str, char *host, size_t host_len, int *port);

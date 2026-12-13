@@ -50,6 +50,33 @@
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 
+/* C values the Kotlin side writes as plain numbers. If one fails, change the
+ * named Kotlin file in the same commit. */
+_Static_assert(MQVPN_STATE_CONNECTING == 1 && MQVPN_STATE_AUTHENTICATING == 2 &&
+                   MQVPN_STATE_RECONNECTING == 5 && MQVPN_STATE_CLOSED == 6,
+               "client states: MqvpnTunnel.kt, MqvpnVpnService.kt");
+_Static_assert(MQVPN_ERR_ENGINE == -3 && MQVPN_ERR_TLS == -4 && MQVPN_ERR_AUTH == -5 &&
+                   MQVPN_ERR_PROTOCOL == -6 && MQVPN_ERR_CLOSED == -10 &&
+                   MQVPN_ERR_ABI_MISMATCH == -11 && MQVPN_ERR_TIMEOUT == -12 &&
+                   MQVPN_ERR_INVALID_STATE == -13,
+               "error codes: MqvpnError.kt, MqvpnTunnel.kt, MqvpnVpnService.kt");
+_Static_assert(MQVPN_PATH_PENDING == 0 && MQVPN_PATH_ACTIVE == 1 &&
+                   MQVPN_PATH_DEGRADED == 2 && MQVPN_PATH_STANDBY == 3 &&
+                   MQVPN_PATH_CLOSED == 4,
+               "path status: app EventLog.kt, Derive.kt");
+_Static_assert(MQVPN_SCHED_MINRTT == 0 && MQVPN_SCHED_WLB == 1 &&
+                   MQVPN_SCHED_BACKUP_FEC == 2 && MQVPN_SCHED_WLB_UDP_PIN == 3,
+               "MqvpnConfig.Scheduler");
+_Static_assert(MQVPN_CC_BBR2 == 0 && MQVPN_CC_BBR == 1 && MQVPN_CC_CUBIC == 2,
+               "MqvpnConfig.CongestionControl");
+_Static_assert(MQVPN_LOG_DEBUG == 0 && MQVPN_LOG_INFO == 1 && MQVPN_LOG_WARN == 2 &&
+                   MQVPN_LOG_ERROR == 3,
+               "MqvpnConfig.LogLevel");
+_Static_assert(MQVPN_RPROF_CELLULAR_BOND == 3 && MQVPN_RPROF_FIBER_LTE == 4,
+               "MqvpnConfig.ReorderProfile");
+_Static_assert(MQVPN_NEG_OFF == 0 && MQVPN_NEG_ON == 1 && MQVPN_NEG_REFUSED == 2,
+               "negotiation: Negotiated.kt, ProviderMessage.swift");
+
 /* Android transport policy. Pushed to BOTH the core (mqvpn_config_set_udp_gso
  * in clientNew) and the bind (reactorAddPath), the way the Linux platform
  * pushes its parsed UdpGso to both, so core batching and bind GSO can never
@@ -666,6 +693,20 @@ JNI_FN(configSetAuthKey)(JNIEnv *env, jobject thiz, jlong cfg, jstring key)
     return rc;
 }
 
+/* configSetServerPin(cfg, pin) → int */
+JNIEXPORT jint JNICALL
+JNI_FN(configSetServerPin)(JNIEnv *env, jobject thiz, jlong cfg, jstring pin)
+{
+    (void)thiz;
+    if (!cfg || !pin) return MQVPN_ERR_INVALID_ARG;
+    const char *p = (*env)->GetStringUTFChars(env, pin, NULL);
+    if (!p) return MQVPN_ERR_INVALID_ARG;
+
+    int rc = mqvpn_config_set_server_pin((mqvpn_config_t *)(intptr_t)cfg, p);
+    (*env)->ReleaseStringUTFChars(env, pin, p);
+    return rc;
+}
+
 /* configSetInsecure(cfg, insecure) → int */
 JNIEXPORT jint JNICALL
 JNI_FN(configSetInsecure)(JNIEnv *env, jobject thiz, jlong cfg, jboolean insecure)
@@ -781,6 +822,27 @@ JNI_FN(configSetKillswitchHint)(JNIEnv *env, jobject thiz, jlong cfg, jboolean e
     (void)thiz;
     return mqvpn_config_set_killswitch_hint((mqvpn_config_t *)(intptr_t)cfg,
                                             enable ? 1 : 0);
+}
+
+/* configSetPathMtu(cfg, mtu) → int */
+_Static_assert(MQVPN_MTU_MIN == 1280 && MQVPN_MTU_MAX == 9000,
+               "MqvpnTunnel.kt checks pathMtu against 1280..9000");
+JNIEXPORT jint JNICALL
+JNI_FN(configSetPathMtu)(JNIEnv *env, jobject thiz, jlong cfg, jint mtu)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_config_set_path_mtu((mqvpn_config_t *)(intptr_t)cfg, (int)mtu);
+}
+
+/* configSetPmtud(cfg, enable) → int. The reactor then sets DF on the path
+ * sockets (mqvpn_client_pmtud_enabled). */
+JNIEXPORT jint JNICALL
+JNI_FN(configSetPmtud)(JNIEnv *env, jobject thiz, jlong cfg, jboolean enable)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_config_set_pmtud((mqvpn_config_t *)(intptr_t)cfg, enable ? 1 : 0);
 }
 
 /* configSetReorderEnabled(cfg, mode) → int */
@@ -1142,12 +1204,12 @@ JNI_FN(reactorTakeBadFd)(JNIEnv *env, jobject thiz, jlong reactor)
         (mqvpn_android_reactor_t *)(intptr_t)reactor);
 }
 
-/* reactorAddPath(reactor, client, fd, iface) → long (path handle), -1 on
+/* reactorAddPath(reactor, client, fd, iface, flags) → long (path handle), -1 on
  * failure with the fd untouched (Kotlin closes it). The fd is BORROWED: the
  * bind ctx never closes it. */
 JNIEXPORT jlong JNICALL
 JNI_FN(reactorAddPath)(JNIEnv *env, jobject thiz, jlong reactor, jlong client, jint fd,
-                       jstring iface)
+                       jstring iface, jint flags)
 {
     (void)thiz;
     char name[16] = {0};
@@ -1160,7 +1222,7 @@ JNI_FN(reactorAddPath)(JNIEnv *env, jobject thiz, jlong reactor, jlong client, j
     }
     return (jlong)mqvpn_android_reactor_add_path(
         (mqvpn_android_reactor_t *)(intptr_t)reactor, (mqvpn_client_t *)(intptr_t)client,
-        (int)fd, name, ANDROID_UDP_GSO, ANDROID_UDP_GRO);
+        (int)fd, name, ANDROID_UDP_GSO, ANDROID_UDP_GRO, (uint32_t)flags);
 }
 
 /* reactorRemovePath(reactor, client, pathHandle) → int. Orderly removal:
@@ -1287,12 +1349,11 @@ JNIEXPORT jobjectArray JNICALL
 JNI_FN(getPaths)(JNIEnv *env, jobject thiz, jlong client)
 {
     (void)thiz;
-    enum { MAX_PATHS = 8 };
-    mqvpn_path_info_t paths[MAX_PATHS];
+    mqvpn_path_info_t paths[MQVPN_MAX_PATHS];
     int n_paths = 0;
 
     int rc = mqvpn_client_get_paths((const mqvpn_client_t *)(intptr_t)client, paths,
-                                    MAX_PATHS, &n_paths);
+                                    MQVPN_MAX_PATHS, &n_paths);
     if (rc != MQVPN_OK || n_paths <= 0) return NULL;
 
     /* Classes and boxing methods: looked up once per call. */
@@ -1344,6 +1405,61 @@ JNI_FN(getPaths)(JNIEnv *env, jobject thiz, jlong client)
 }
 
 /*
+ * linkParse(link) → Array<Any>?: [host(String), port(Integer), authKey(byte[]),
+ * pin(String, "" = none)]. NULL without a pending exception = not a valid link;
+ * NULL with one = allocation failure. The key leaves as raw bytes (the parser
+ * accepts bytes >= 0x80), never as a String. The link struct holds the key and
+ * is wiped on every exit.
+ */
+JNIEXPORT jobjectArray JNICALL
+JNI_FN(linkParse)(JNIEnv *env, jobject thiz, jstring link)
+{
+    (void)thiz;
+    if (!link) return NULL;
+    const char *s = (*env)->GetStringUTFChars(env, link, NULL);
+    if (!s) return NULL;
+
+    mqvpn_link_t l;
+    memset(&l, 0, sizeof(l));
+    l.struct_size = sizeof(l);
+    int rc = mqvpn_link_parse(s, &l);
+    (*env)->ReleaseStringUTFChars(env, link, s);
+
+    jobjectArray out = NULL;
+    if (rc != MQVPN_OK) goto done;
+
+    jclass objClass = (*env)->FindClass(env, "java/lang/Object");
+    if (!objClass) goto done;
+    jclass intCls = (*env)->FindClass(env, "java/lang/Integer");
+    if (!intCls) goto done;
+    jmethodID intOf =
+        (*env)->GetStaticMethodID(env, intCls, "valueOf", "(I)Ljava/lang/Integer;");
+    if (!intOf) goto done;
+
+    jobjectArray arr = (*env)->NewObjectArray(env, 4, objClass, NULL);
+    if (!arr) goto done;
+
+    jobject v = (*env)->NewStringUTF(env, l.host);
+    if (jni_store_element(env, arr, 0, v) < 0) goto done;
+    v = (*env)->CallStaticObjectMethod(env, intCls, intOf, (jint)l.port);
+    if (jni_store_element(env, arr, 1, v) < 0) goto done;
+
+    size_t klen = strlen(l.auth_key);
+    jbyteArray kb = (*env)->NewByteArray(env, (jsize)klen);
+    if (!kb) goto done;
+    (*env)->SetByteArrayRegion(env, kb, 0, (jsize)klen, (const jbyte *)l.auth_key);
+    if (jni_store_element(env, arr, 2, kb) < 0) goto done;
+
+    v = (*env)->NewStringUTF(env, l.pin);
+    if (jni_store_element(env, arr, 3, v) < 0) goto done;
+    out = arr;
+
+done:
+    memset(&l, 0, sizeof(l));
+    return out;
+}
+
+/*
  * getInterest(client) → IntArray: [nextTimerMs, tunReadable, isIdle]
  */
 JNIEXPORT jintArray JNICALL
@@ -1372,7 +1488,8 @@ JNI_FN(getInterest)(JNIEnv *env, jobject thiz, jlong client)
 /*
  * getReorderStats(client) → LongArray:
  * [deliveredCount, gapCount, gapFilledCount, gapTimeoutCount,
- *  ackDemoteCount, p50Ms, p99Ms]
+ *  ackDemoteCount, p50Ms, p99Ms,
+ *  residence_bucket[0..11]]   (19 entries; buckets at indices 7-18)
  */
 JNIEXPORT jlongArray JNICALL
 JNI_FN(getReorderStats)(JNIEnv *env, jobject thiz, jlong client)
@@ -1386,14 +1503,36 @@ JNI_FN(getReorderStats)(JNIEnv *env, jobject thiz, jlong client)
     double p50 = mqvpn_reorder_latency_buffered_percentile(&st, 0.50);
     double p99 = mqvpn_reorder_latency_buffered_percentile(&st, 0.99);
 
-    jlong values[7] = {
+    jlong values[19] = {
         (jlong)st.delivered_count,  (jlong)st.gap_count,
         (jlong)st.gap_filled_count, (jlong)st.gap_timeout_count,
         (jlong)st.ack_demote_count, (jlong)(p50 + 0.5),
         (jlong)(p99 + 0.5),
     };
-    jlongArray arr = (*env)->NewLongArray(env, 7);
-    if (arr) (*env)->SetLongArrayRegion(env, arr, 0, 7, values);
+    _Static_assert(MQVPN_REORDER_LAT_BUCKETS == 12,
+                   "bucket count changed: update this array and the Kotlin decoder");
+    for (int i = 0; i < 12; i++)
+        values[7 + i] = (jlong)st.residence_bucket[i];
+    jlongArray arr = (*env)->NewLongArray(env, 19);
+    if (arr) (*env)->SetLongArrayRegion(env, arr, 0, 19, values);
+    return arr;
+}
+
+/*
+ * getNegotiated(client) → IntArray: [valid, reorder, hybrid]
+ * (reorder and hybrid are mqvpn_neg_t values)
+ */
+JNIEXPORT jintArray JNICALL
+JNI_FN(getNegotiated)(JNIEnv *env, jobject thiz, jlong client)
+{
+    (void)thiz;
+    mqvpn_negotiated_t n;
+    if (mqvpn_client_get_negotiated((const mqvpn_client_t *)(intptr_t)client, &n) != 0)
+        return NULL;
+
+    jint values[3] = {n.valid, (jint)n.reorder, (jint)n.hybrid};
+    jintArray arr = (*env)->NewIntArray(env, 3);
+    if (arr) (*env)->SetIntArrayRegion(env, arr, 0, 3, values);
     return arr;
 }
 
@@ -1564,5 +1703,20 @@ JNI_TEST_FN(nativeFireUpcallsForTest)(JNIEnv *env, jobject thiz, jlong client)
     jni_reconnect_scheduled(9, ctx);
     jni_tunnel_closed(MQVPN_ERR_AUTH, ctx);
     return JNI_TRUE;
+}
+
+/* nativeConfigServerPin(cfg): the 32 pin bytes held by the config handle, or
+ * NULL when none is set. */
+JNIEXPORT jbyteArray JNICALL
+JNI_TEST_FN(nativeConfigServerPin)(JNIEnv *env, jobject thiz, jlong cfg)
+{
+    (void)thiz;
+    const mqvpn_config_t *c = (const mqvpn_config_t *)(intptr_t)cfg;
+    if (!c || !c->has_server_pin) return NULL;
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)sizeof(c->server_pin));
+    if (!out) return NULL;
+    (*env)->SetByteArrayRegion(env, out, 0, (jsize)sizeof(c->server_pin),
+                               (const jbyte *)c->server_pin);
+    return out;
 }
 #endif /* MQVPN_JNI_TEST_SEAMS */

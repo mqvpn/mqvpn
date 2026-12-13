@@ -9,6 +9,8 @@ import com.mqvpn.sdk.core.internal.TunnelCallbacks
 import com.mqvpn.sdk.core.internal.planReorder
 import com.mqvpn.sdk.core.internal.planRedundant
 import com.mqvpn.sdk.core.model.MqvpnConfig
+import com.mqvpn.sdk.core.model.Negotiated
+import com.mqvpn.sdk.core.model.Negotiation
 import com.mqvpn.sdk.core.model.PathInfo
 import com.mqvpn.sdk.core.model.ReorderStats
 import com.mqvpn.sdk.core.model.VpnStats
@@ -57,9 +59,16 @@ class MqvpnTunnel internal constructor(
 
     // --- Path management (through the reactor) ---
 
-    /** Path handle (>= 0) or -1; on -1 the caller still owns and closes [fd]. */
-    fun addPath(fd: Int, iface: String): Long =
-        live(-1L) { NativeBridge.reactorAddPath(reactorHandle, it, fd, iface) }
+    /**
+     * Path handle (>= 0) or -1; on -1 the caller still owns and closes [fd].
+     * [backup]: a backup path, idle under the failover scheduler while a
+     * path without the flag works.
+     */
+    fun addPath(fd: Int, iface: String, backup: Boolean = false): Long = live(-1L) {
+        NativeBridge.reactorAddPath(
+            reactorHandle, it, fd, iface, if (backup) NativeBridge.PATH_FLAG_BACKUP else 0,
+        )
+    }
 
     /** Orderly removal; the caller closes the fd afterwards, then calls [pathReleased]. */
     fun removePath(pathHandle: Long): Int =
@@ -89,8 +98,12 @@ class MqvpnTunnel internal constructor(
     fun getReorderStats(): ReorderStats {
         if (!reorderEnabled) return ReorderStats()
         val a = live(null) { NativeBridge.getReorderStats(it) } ?: return ReorderStats()
-        if (a.size < REORDER_STATS_FIELDS) return ReorderStats()
-        return ReorderStats(a[0], a[1], a[2], a[3], a[4], a[5], a[6])
+        return decodeReorderStats(a)
+    }
+
+    fun getNegotiated(): Negotiated {
+        val a = live(null) { NativeBridge.getNegotiated(it) } ?: return Negotiated()
+        return decodeNegotiated(a)
     }
 
     fun getStats(): VpnStats {
@@ -156,7 +169,7 @@ class MqvpnTunnel internal constructor(
 
     companion object {
         private const val TAG = "MqvpnTunnel"
-        private const val REORDER_STATS_FIELDS = 7
+        internal const val REORDER_STATS_FIELDS = 19
         const val ERR_AGAIN = -9
         /** MQVPN_ERR_INVALID_STATE: also what every call returns after [destroy]. */
         const val ERR_INVALID_STATE = -13
@@ -184,17 +197,28 @@ class MqvpnTunnel internal constructor(
             return rc
         }
 
-        /** [reactorHandle]: the executor's NativeReactorWaiter.reactorHandle. */
-        internal fun create(config: MqvpnConfig, callbacks: TunnelCallbacks, reactorHandle: Long): MqvpnTunnel {
+        /** Validates [config] and returns a filled native config handle the caller owns (configFree). Throws IllegalArgumentException. */
+        internal fun buildNativeConfig(config: MqvpnConfig): Long {
             // Also guards startTunnel callers that bypass MqvpnManager.connect() (restored-config
             // path); note the service executor only logs a throw here.
             config.hostIdentifierError()?.let { throw IllegalArgumentException(it) }
-            require(reactorHandle != 0L) { "reactor handle required" }
+            // the native setter refuses anything else, and a tunnel with the
+            // default size instead would not be what was asked for
+            require(config.pathMtu == 0 || config.pathMtu in 1280..9000) {
+                "pathMtu must be 0 or 1280-9000, not ${config.pathMtu}"
+            }
+            require(config.serverPin.isNullOrEmpty() || !config.insecure) {
+                "serverPin cannot be combined with insecure"
+            }
             val cfg = NativeBridge.configNew()
             NativeBridge.configSetServer(cfg, config.serverAddress, config.serverPort)
             config.tlsServerName?.let { NativeBridge.configSetTlsServerName(cfg, it) }
             NativeBridge.configSetAuthKey(cfg, config.authKey)
             NativeBridge.configSetInsecure(cfg, config.insecure)
+            if (!config.serverPin.isNullOrEmpty() && NativeBridge.configSetServerPin(cfg, config.serverPin) != 0) {
+                NativeBridge.configFree(cfg)
+                throw IllegalArgumentException("serverPin is not a valid pin")
+            }
             NativeBridge.configSetScheduler(cfg, config.scheduler.native)
             NativeBridge.configSetRequestServerScheduler(cfg, config.requestServerScheduler)
             NativeBridge.configSetCc(cfg, config.cc.native)
@@ -202,18 +226,38 @@ class MqvpnTunnel internal constructor(
             NativeBridge.configSetMultipath(cfg, config.multipathEnabled)
             NativeBridge.configSetReconnect(cfg, config.reconnect, config.reconnectIntervalSec)
             NativeBridge.configSetKillswitchHint(cfg, config.killSwitch)
+            NativeBridge.configSetPathMtu(cfg, config.pathMtu)
+            NativeBridge.configSetPmtud(cfg, config.pmtud)
             NativeBridge.configSetHybridEnabled(cfg, config.hybridEnabled)
             NativeBridge.configSetHybridTcpMode(cfg, config.hybridTcpMode.native)
             NativeBridge.configSetAndroidClock(cfg)
-            val plan = planReorder(config)
-            applyReorder(cfg, plan)
+            applyReorder(cfg, planReorder(config))
             applyRedundant(cfg, config)
+            return cfg
+        }
+
+        /** [reactorHandle]: the executor's NativeReactorWaiter.reactorHandle. */
+        internal fun create(config: MqvpnConfig, callbacks: TunnelCallbacks, reactorHandle: Long): MqvpnTunnel {
+            require(reactorHandle != 0L) { "reactor handle required" }
+            val cfg = buildNativeConfig(config)
             val handle = NativeBridge.clientNew(cfg, callbacks)
             if (handle == 0L) {
                 NativeBridge.configFree(cfg) // the config is ours until a client owns a copy
                 throw IllegalStateException("mqvpn_client_new failed")
             }
-            return MqvpnTunnel(handle, cfg, reactorHandle, plan.enabled)
+            return MqvpnTunnel(handle, cfg, reactorHandle, config.reorderEnabled)
         }
     }
+}
+
+/** Native layout: 0-6 counters and percentiles, 7-18 residence_bucket[0..11]. */
+internal fun decodeReorderStats(a: LongArray): ReorderStats {
+    if (a.size < MqvpnTunnel.REORDER_STATS_FIELDS) return ReorderStats()
+    return ReorderStats(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a.copyOfRange(7, 19).toList())
+}
+
+/** Native layout: [valid, reorder, hybrid]; the last two are mqvpn_neg_t values. */
+internal fun decodeNegotiated(raw: IntArray): Negotiated {
+    if (raw.size < 3 || raw[0] == 0) return Negotiated()
+    return Negotiated(Negotiation.entries.getOrNull(raw[1]), Negotiation.entries.getOrNull(raw[2]))
 }

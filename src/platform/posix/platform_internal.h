@@ -16,6 +16,8 @@
 #include "mqvpn_bind_posix.h"
 #include "tun.h"
 #include "dns.h"
+#include "stop_signals.h"
+#include "../common/mgmt_obs.h" /* relative: test targets do not list src/platform/common */
 
 #include <arpa/inet.h>
 #include <net/if.h>
@@ -23,6 +25,7 @@
 #include <event2/event.h>
 
 typedef struct platform_ctx platform_ctx_t;
+typedef struct session_ctl session_ctl_t; /* session_ctl.h */
 
 /* One platform path slot: the socket this platform owns for a configured
  * interface, the library incarnation registered on it, and the per-path
@@ -42,27 +45,33 @@ typedef struct platform_ctx platform_ctx_t;
 typedef struct platform_path {
     platform_ctx_t *p;          /* back pointer: the read event's arg is the slot */
     char iface[IFNAMSIZ];       /* configured name, "" = any; kept across drops */
+    int backup;                 /* MQVPN_PATH_FLAG_BACKUP; kept across drops */
     int fd;                     /* -1 = the platform holds no open socket */
     struct event *ev;           /* read event; non-NULL implies fd >= 0 */
     mqvpn_path_handle_t handle; /* last successfully registered incarnation */
     void *bind_ctx;             /* current transport ctx; NULL once finalised */
     /* Consecutive re-add failures. Pure backpressure, NOT a state mirror —
      * lifecycle state is queried via mqvpn_client_get_paths(). Bounds the
-     * busy-loop on transient xquic errors (e.g. -XQC_EMP_NO_AVAIL_PATH_ID
-     * during WiFi reassoc CID lag). Reset on success or Level-2 reconnect. */
+     * busy-loop on transient xquic errors. Reset on success or Level-2
+     * reconnect. */
     int recover_failures;
     int route_gate_blocked; /* consecutive route-gate blocks, warn debounce */
 } platform_path_t;
 
+struct mgmt_provider;
+
 struct platform_ctx {
     mqvpn_client_t *client;
+
+    /* Management endpoint: what the session reports that the client cannot
+     * be asked for. obs and sctl survive client_ctx_reset(). */
+    mgmt_obs_t obs;
+    session_ctl_t *sctl; /* always set while the loop can run */
 
     /* Event loop */
     struct event_base *eb;
     struct event *ev_tick;
     struct event *ev_tun;
-    struct event *ev_sigint;
-    struct event *ev_sigterm;
     struct event *ev_status;  /* periodic status log timer */
     struct event *ev_recover; /* periodic dropped-path re-add timer (3s) */
 
@@ -84,6 +93,7 @@ struct platform_ctx {
     int routing_configured;
     int routing6_configured;
     int manage_routes; /* 1=run setup_routes/cleanup_routes (default 1) */
+    int pmtud;         /* 1=PMTUD: path sockets send with DF set */
 #if defined(__linux__)
     /* [Advanced] UdpGro — effective RX GRO mode. Config-derived state kept
      * here (pattern: manage_routes above) so the netlink re-add path can
@@ -120,15 +130,21 @@ struct platform_ctx {
     int killswitch_active;
     int killswitch_enabled;
     char ks_comment[64];
+    /* Linux only: the chain holding the ACCEPT rules, whether ip6tables took
+     * its half, and the TUN name currently let through ("" = none). */
+    char ks_chain[32];
+    int ks_v6_active;
+    char ks_tun[IFNAMSIZ];
     char ks_pf_token[24]; /* Darwin pf enable token (pfctl -E); unused on Linux.
                            * Length vs. real token format: verify on macOS. */
 
     /* Shutdown */
     int shutting_down;
     /* Why the event loop was stopped on purpose, if it was (PLATFORM_FATAL_*
-     * below; 0 = normal). Read once after the loop returns, to exit non-zero
-     * and name the cause. Same name and meaning as platform_win_ctx_t's
-     * fatal_error. */
+     * below; 0 = normal). Per session: cleared with the rest of the session
+     * state. cb_tunnel_closed reads it to record a tunnel setup failure; after
+     * the loop returns it sets the exit code and names the cause.
+     * platform_win_ctx_t's fatal_error uses the same causes plus CLEANUP. */
     int fatal_error;
 
     /* Path recovery event source (per-OS: netlink on Linux, PF_ROUTE on Darwin) */
@@ -168,7 +184,8 @@ void platform_read_rx_stats(const platform_path_t *s, uint64_t *receives,
 /* netmon_common.c — the startup slots: one per configured interface
  * (n_ifaces 0 = one "any" slot), each with its socket, each logged. 0, or -1
  * (already logged; the caller exits through its cleanup). */
-int platform_paths_open(platform_ctx_t *p, int n_ifaces, const char *const *ifaces);
+int platform_paths_open(platform_ctx_t *p, int n_ifaces, const char *const *ifaces,
+                        const int *backup);
 
 /* path_table.c — slot mechanics (its header states what stays out) */
 
@@ -186,6 +203,7 @@ enum {
     PLATFORM_PATH_STEP_SOCKET = 1,
     PLATFORM_PATH_STEP_NONBLOCK,
     PLATFORM_PATH_STEP_BIND,
+    PLATFORM_PATH_STEP_DONTFRAG, /* PMTUD on, and DF could not be set */
 };
 
 /* A non-blocking UDP socket bound to the af wildcard (ephemeral port), or -1
@@ -214,6 +232,10 @@ void platform_path_close_socket(platform_path_t *s);
  * mqvpn_client_destroy() (the destroy-time flush still sends on the fds). */
 void platform_paths_close_all(platform_ctx_t *p);
 
+/* mgmt_provider_posix.c — fills *out so the management protocol core reads this
+ * client. p must outlive the management endpoint. */
+void mgmt_provider_posix_init(struct mgmt_provider *out, platform_ctx_t *p);
+
 /* routing.c */
 int setup_routes(platform_ctx_t *p);
 void cleanup_routes(platform_ctx_t *p);
@@ -227,6 +249,10 @@ int mqvpn_parse_route_get_output(const char *out, char *gateway, size_t gw_len,
 
 /* route_check.c (linux) / route_mon.c (darwin) */
 int iface_has_route_to_server(const char *ifname, const struct sockaddr_storage *server);
+
+/* route_check.c (linux): 1 if packets to dst are delivered to this host,
+ * 0 if not, -1 if it cannot tell. The server's egress_dst_is_local. */
+int route_dst_is_local(const struct sockaddr_storage *dst);
 
 /* darwin/routing.c — (re)installs ifname's RTF_IFSCOPE host route to the
  * server via that interface's own default gateway (follow-up #F1: without
@@ -252,10 +278,19 @@ int darwin_pin_socket_to_iface(int fd, const char *ifname, sa_family_t af);
 int setup_killswitch(platform_ctx_t *p);
 void cleanup_killswitch(platform_ctx_t *p);
 
+/* linux/killswitch.c — on Linux setup_killswitch() runs once before the
+ * first connect and cleanup_killswitch() once at exit; in between only the
+ * TUN's way through follows the TUN device. No-ops while the kill switch is
+ * off. Declarations are inert on macOS, which does not define them. */
+int killswitch_allow_tun(platform_ctx_t *p);
+void killswitch_disallow_tun(platform_ctx_t *p);
+/* linux/killswitch.c — removes the kill switch of a client that is gone. */
+void killswitch_remove_stale(void);
+
 /* darwin/killswitch.c — flushes the pf anchor unconditionally, independent
  * of any platform_ctx_t / killswitch_active state. Darwin-only: called from
- * the startup stale-recovery block (darwin_platform_run_client) to self-heal
- * a pf anchor left live by a prior crash — for why this is a startup step
+ * the startup stale-recovery block (client_session_start in platform_darwin.c) to
+ * self-heal a pf anchor left live by a prior crash — for why this is a startup step
  * rather than part of setup_killswitch(), see this function's doc comment
  * in darwin/killswitch.c. Declaration is inert on Linux (never called
  * there; linux/killswitch.c does not define it). */

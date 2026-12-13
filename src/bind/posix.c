@@ -11,6 +11,7 @@
 #include "bind/posix_offload.h"
 #include "mqvpn_internal.h" /* mqvpn_tx_batch_enabled — the single batching rule */
 #include "log.h"
+#include "compat/socket_compat.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -46,7 +47,9 @@ typedef struct {
     mqvpn_transport_stats_t tx;
     uint64_t rx_receives;
     uint64_t rx_datagrams;
-    int send_err_logged; /* one-shot guard for the single-datagram errno log */
+    uint64_t rx_queue_drops; /* summed from the kernel's 32-bit counter */
+    uint32_t rx_queue_last;  /* last value counted; stale values are skipped */
+    int send_errno_logged;   /* errno of the last hard send failure logged; 0 = none */
 } bind_common_t;
 
 typedef struct {
@@ -124,6 +127,22 @@ gro_seg_len_portable(size_t len, size_t seg, size_t off)
 #endif
 }
 
+/* dont_fragment: DF on @fd. Called after the allocation and before anything
+ * else touches the fd, so that any failure leaves the fd as it was. 0, or -1
+ * with errno set. */
+static int
+bind_apply_dontfrag(int fd, const mqvpn_bind_posix_opts_t *opts)
+{
+    if (opts->struct_size < offsetof(mqvpn_bind_posix_opts_t, dont_fragment) +
+                                sizeof(opts->dont_fragment) ||
+        !opts->dont_fragment)
+        return 0;
+    struct sockaddr_storage ss;
+    socklen_t ss_len = sizeof(ss);
+    if (getsockname(fd, (struct sockaddr *)&ss, &ss_len) < 0) return -1;
+    return mqvpn_socket_set_dontfrag(fd, ss.ss_family);
+}
+
 static void
 bind_common_init(bind_common_t *c, int fd, const mqvpn_bind_posix_opts_t *opts_in)
 {
@@ -137,6 +156,7 @@ bind_common_init(bind_common_t *c, int fd, const mqvpn_bind_posix_opts_t *opts_i
     if (OPT_HAS(udp_gro)) o.udp_gro = opts_in->udp_gro;
     if (OPT_HAS(socket_buf_bytes)) o.socket_buf_bytes = opts_in->socket_buf_bytes;
     if (OPT_HAS(tag)) memcpy(o.tag, opts_in->tag, sizeof(o.tag));
+    if (OPT_HAS(dont_fragment)) o.dont_fragment = opts_in->dont_fragment;
 #undef OPT_HAS
 
     c->fd = fd;
@@ -147,6 +167,8 @@ bind_common_init(bind_common_t *c, int fd, const mqvpn_bind_posix_opts_t *opts_i
 
     bind_apply_sockbuf(fd, o.socket_buf_bytes, label);
 #if defined(__linux__)
+    /* Best effort and silent: only the rx_queue_drops counter depends on it. */
+    (void)mqvpn_udp_rxq_ovfl_enable(fd);
     if (o.udp_gro) {
         if (mqvpn_udp_gro_enable(fd) == 0)
             c->gro_enabled = 1;
@@ -206,14 +228,18 @@ bind_send(bind_common_t *c, int *gso_disabled, int *warned, const mqvpn_datagram
             return 1;
         }
         if (errno == EAGAIN || errno == EWOULDBLOCK) return MQVPN_TX_WOULD_BLOCK;
+        /* too large for the interface with DF set (PMTUD): a lost packet */
+        if (errno == EMSGSIZE) return 1;
         /* Hard failure. The server logged this errno before the refactor
          * (its single-datagram helper owned a sendto()); the client did not,
          * because this arm carries every non-batched datagram and a dead
-         * interface would emit one line per packet. One-shot per ctx gives
-         * both sides the errno without the spam. */
-        if (!c->send_err_logged) {
-            int e = errno;
-            c->send_err_logged = 1;
+         * interface would emit one line per packet. Logging only an errno
+         * that differs from the last one logged on this socket (A, B, A logs
+         * three lines) gives both sides each change of reason without the
+         * spam. */
+        int e = errno;
+        if (e != c->send_errno_logged) {
+            c->send_errno_logged = e;
             char lbl1[32];
             LOG_ERR("bind-posix: send on %s: %s", bind_label(c, lbl1, sizeof(lbl1)),
                     strerror(e));
@@ -247,13 +273,19 @@ bind_send(bind_common_t *c, int *gso_disabled, int *warned, const mqvpn_datagram
     c->tx.tx_datagrams += tx.datagrams;
     if (r > 0) return (int)r;
     if (r == MQVPN_SEND_EAGAIN) return MQVPN_TX_WOULD_BLOCK;
-    /* The errno home for a hard batch failure: xquic's own |error send mmsg|
-     * log carries none, and MQVPN_TX_FAILED can escalate to a connection
-     * close. GSO-class errors are absorbed by the sticky fallback inside
-     * mqvpn_udp_send_batch, so this branch is rare — no spam guard needed. */
-    char errlbl[32];
-    LOG_ERR("bind-posix: batch send on %s: %s", bind_label(c, errlbl, sizeof(errlbl)),
-            strerror(send_errno));
+    /* The errno home for a hard batch failure: xquic's |error send mmsg| line
+     * carries none (and the client drops it), and MQVPN_TX_FAILED can
+     * escalate to a connection close. GSO-class errors are absorbed by the
+     * sticky fallback inside mqvpn_udp_send_batch, but a path whose interface
+     * is down fails here on every burst, so the same guard as the
+     * single-datagram arm applies: a line only when the errno differs from
+     * the last one logged on this socket. */
+    if (send_errno != c->send_errno_logged) {
+        c->send_errno_logged = send_errno;
+        char errlbl[32];
+        LOG_ERR("bind-posix: batch send on %s: %s", bind_label(c, errlbl, sizeof(errlbl)),
+                strerror(send_errno));
+    }
     return MQVPN_TX_FAILED;
 #else
     (void)gso_disabled;
@@ -265,6 +297,8 @@ bind_send(bind_common_t *c, int *gso_disabled, int *warned, const mqvpn_datagram
             r = sendto(c->fd, bufs[sent].data, bufs[sent].len, MSG_DONTWAIT, peer,
                        peer_len);
         } while (r < 0 && errno == EINTR);
+        /* too large for the interface with DF set (PMTUD): a lost packet */
+        if (r < 0 && errno == EMSGSIZE) continue;
         if (r < 0) break;
         c->tx.tx_sends++;
         c->tx.tx_datagrams++;
@@ -280,23 +314,38 @@ bind_send(bind_common_t *c, int *gso_disabled, int *warned, const mqvpn_datagram
 typedef void (*bind_deliver_fn)(void *arg, const uint8_t *pkt, size_t len,
                                 const struct sockaddr *peer, socklen_t peer_len);
 
-/* One receive; deliver == NULL drains without delivering. Returns 1/0/-1 per
- * the header contract and reports the delivered-datagram count for the
- * caller's budget accounting. Truncated aggregates are dropped (counted as
- * one unit of work, delivered 0) exactly as the platform loop did. */
+/* One receive into buf (BIND_POSIX_RX_BUF bytes); deliver == NULL drains
+ * without delivering. Returns 1/0/-1 per the header contract and reports the
+ * delivered-datagram count for the caller's budget accounting. Truncated
+ * aggregates are dropped (counted as one unit of work, delivered 0) exactly
+ * as the platform loop did. The caller owns buf so that a drain loop reserves
+ * the 64 KiB once, not once per receive (with -fstack-clash-protection each
+ * reservation writes to all 16 of its pages). */
 static int
-bind_recv_one(bind_common_t *c, bind_deliver_fn deliver, void *arg, unsigned *delivered)
+bind_recv_one(bind_common_t *c, uint8_t *buf, bind_deliver_fn deliver, void *arg,
+              unsigned *delivered)
 {
-    uint8_t buf[BIND_POSIX_RX_BUF];
     struct sockaddr_storage peer;
     socklen_t peer_len = sizeof(peer);
     size_t seg = 0;
     ssize_t n;
     *delivered = 0;
 #if defined(__linux__)
-    // codeql[cpp/uncontrolled-allocation-size] stack buffer bounded by sizeof(buf)
-    n = mqvpn_udp_recv_segmented(c->fd, buf, sizeof(buf), (struct sockaddr *)&peer,
-                                 &peer_len, &seg);
+    uint32_t drops = c->rx_queue_last;
+    // codeql[cpp/uncontrolled-allocation-size] caller buffer of BIND_POSIX_RX_BUF bytes
+    n = mqvpn_udp_recv_segmented(c->fd, buf, BIND_POSIX_RX_BUF, (struct sockaddr *)&peer,
+                                 &peer_len, &seg, &drops);
+    /* The kernel reports a wrapping 32-bit total; sum its forward steps. Since
+     * Linux 6.18 an older total can arrive after a newer one (each NUMA node
+     * reads it before taking the queue lock), so a backward step is skipped.
+     * The step is a signed 32-bit difference, which assumes fewer than 2^31
+     * drops between two datagrams read: a larger jump looks like a stale
+     * total, so it is skipped too and the baseline stays where it was. */
+    int32_t d = (int32_t)(drops - c->rx_queue_last);
+    if (d > 0) {
+        c->rx_queue_drops += (uint32_t)d;
+        c->rx_queue_last = drops;
+    }
     if (n == MQVPN_RECV_DROP) {
         char dlbl[32];
         LOG_DBG("bind-posix: truncated datagram dropped on %s",
@@ -305,8 +354,8 @@ bind_recv_one(bind_common_t *c, bind_deliver_fn deliver, void *arg, unsigned *de
     }
 #else
     do {
-        n = recvfrom(c->fd, buf, sizeof(buf), MSG_DONTWAIT, (struct sockaddr *)&peer,
-                     &peer_len);
+        n = recvfrom(c->fd, buf, BIND_POSIX_RX_BUF, MSG_DONTWAIT,
+                     (struct sockaddr *)&peer, &peer_len);
     } while (n < 0 && errno == EINTR);
 #endif
     if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
@@ -327,10 +376,11 @@ bind_recv_one(bind_common_t *c, bind_deliver_fn deliver, void *arg, unsigned *de
 static int
 bind_drain(bind_common_t *c, bind_deliver_fn deliver, void *arg, int budget)
 {
+    uint8_t buf[BIND_POSIX_RX_BUF];
     int receives = 0;
     while (budget > 0) {
         unsigned delivered = 0;
-        int r = bind_recv_one(c, deliver, arg, &delivered);
+        int r = bind_recv_one(c, buf, deliver, arg, &delivered);
         if (r < 0) return -1;
         if (r == 0) break;
         receives++;
@@ -384,6 +434,11 @@ mqvpn_bind_posix_path_new(int fd, const mqvpn_bind_posix_opts_t *opts, void **ou
     if (!bind_opts_valid(fd, opts, out_ctx)) return MQVPN_ERR_INVALID_ARG;
     bind_path_ctx_t *ctx = BIND_CALLOC(1, sizeof(*ctx));
     if (!ctx) return MQVPN_ERR_NO_MEMORY;
+    if (bind_apply_dontfrag(fd, opts) < 0) {
+        LOG_ERR("bind-posix: cannot set DF on fd %d: %s", fd, strerror(errno));
+        free(ctx);
+        return MQVPN_ERR_INVALID_STATE;
+    }
     bind_common_init(&ctx->c, fd, opts);
     *out_ctx = ctx;
     return MQVPN_OK;
@@ -433,6 +488,7 @@ bind_fill_stats(const bind_common_t *c, mqvpn_bind_posix_stats_t *out)
         .tx = c->tx,
         .rx_receives = c->rx_receives,
         .rx_datagrams = c->rx_datagrams,
+        .rx_queue_drops = c->rx_queue_drops,
     };
     size_t copy = out->struct_size < sizeof(full) ? out->struct_size : sizeof(full);
     memcpy(out, &full, copy);
@@ -452,8 +508,9 @@ mqvpn_bind_posix_path_recv_one(void *vctx, mqvpn_client_t *client,
     bind_path_ctx_t *ctx = (bind_path_ctx_t *)vctx;
     if (!ctx || !client) return -1;
     path_deliver_arg_t a = {client, handle};
+    uint8_t buf[BIND_POSIX_RX_BUF];
     unsigned delivered;
-    return bind_recv_one(&ctx->c, handle >= 0 ? path_deliver : NULL, &a, &delivered);
+    return bind_recv_one(&ctx->c, buf, handle >= 0 ? path_deliver : NULL, &a, &delivered);
 }
 
 int
@@ -606,6 +663,11 @@ mqvpn_bind_posix_server_new(int fd, const mqvpn_bind_posix_opts_t *opts, void **
     if (!bind_opts_valid(fd, opts, out_ctx)) return MQVPN_ERR_INVALID_ARG;
     bind_server_ctx_t *s = BIND_CALLOC(1, sizeof(*s));
     if (!s) return MQVPN_ERR_NO_MEMORY;
+    if (bind_apply_dontfrag(fd, opts) < 0) {
+        LOG_ERR("bind-posix: cannot set DF on fd %d: %s", fd, strerror(errno));
+        free(s);
+        return MQVPN_ERR_INVALID_STATE;
+    }
     bind_common_init(&s->c, fd, opts);
     *out_ctx = s;
     return MQVPN_OK;
@@ -660,8 +722,9 @@ mqvpn_bind_posix_server_recv_one(void *vctx, mqvpn_server_t *server)
 {
     bind_server_ctx_t *s = (bind_server_ctx_t *)vctx;
     if (!s || !server) return -1;
+    uint8_t buf[BIND_POSIX_RX_BUF];
     unsigned delivered;
-    return bind_recv_one(&s->c, server_deliver, server, &delivered);
+    return bind_recv_one(&s->c, buf, server_deliver, server, &delivered);
 }
 
 int
