@@ -70,6 +70,8 @@ Single-path is Path A alone, as measured in the MinRTT run. The WLB run's single
 - At 4 streams the two are close: 282 against 273 Mbps, and their runs overlap.
 - With one or two streams on this pair, WLB is below single-path: 40 Mbps with one stream, 179 Mbps with two (160–216). MinRTT with one stream reaches 116 Mbps (91–128). With hybrid mode a single stream uses both paths and reaches 349 Mbps on the same pair ([section 3](#hybrid-mode)).
 
+Why one stream lands on the slower path: iperf3 opens a control connection before the data stream, so the tunnel carries two TCP flows. WLB pins each new TCP flow to one path, and at the start of a session, before it has measured what the paths deliver, it hands new flows to the paths in turn. The control connection takes Path A, the data stream takes Path B (80 Mbit), and it stays there for the run.
+
 ### 2.2 Symmetric pair (2 × 100 Mbit / 25 ms)
 
 ![Bandwidth Aggregation Comparison, symmetric pair](aggregate_compare_minrtt_vs_wlb_netns_sym.png)
