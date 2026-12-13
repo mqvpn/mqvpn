@@ -169,9 +169,13 @@ with open('${RESULTS_TMP}') as f:
     for line in f:
         parts = line.strip().split()
         if len(parts) == 3:
+            single_mbps, multi_mbps = float(parts[1]), float(parts[2])
+            if single_mbps <= 0 or multi_mbps <= 0:
+                # a failed iperf3 run reads 0.0 and would pull the mean down unseen
+                raise SystemExit(f'ERROR: a run with {parts[0]} streams measured 0 Mbps; rerun the sweep')
             single, multi = runs.setdefault(int(parts[0]), ([], []))
-            single.append(float(parts[1]))
-            multi.append(float(parts[2]))
+            single.append(single_mbps)
+            multi.append(multi_mbps)
 
 mean = lambda v: round(sum(v) / len(v), 1)
 results = [{'streams': n,
@@ -201,19 +205,6 @@ for r in results:
 "
 
 rm -f "$RESULTS_TMP"
-
-# Sanity check: fail if all results are zero (iperf3 silently failed)
-ZERO_COUNT=$(python3 -c "
-import json
-with open('${OUTPUT_FILE}') as f:
-    data = json.load(f)
-zeros = sum(1 for r in data['results'] if r['single_path_mbps'] == 0.0 and r['multipath_mbps'] == 0.0)
-print(zeros)
-")
-if [ "$ZERO_COUNT" -eq "${#STREAM_COUNTS[@]}" ]; then
-    echo "ERROR: all benchmark results are 0.0 — iperf3 likely failed"
-    exit 1
-fi
 
 echo ""
 echo "================================================================"
