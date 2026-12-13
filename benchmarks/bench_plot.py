@@ -83,7 +83,7 @@ def plot_failover(data, output_path):
     if recovery_time is not None:
         recovery_end = fault_recover + recovery_time
         ax.axvspan(fault_recover, recovery_end, alpha=0.10, color='#22aa44',
-                   label=f'Recovery: {recovery_time:.0f}s')
+                   label=f'Recovery: {recovery_time:.1f}s')
 
     # Failover annotation
     if has_outage:
