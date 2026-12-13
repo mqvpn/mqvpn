@@ -44,17 +44,19 @@ own copy of mqvpn and creates the `mqvpn` group. It installs and starts
 `mqvpn` deb contained the unit; it no longer does.
 
 To set the service up by hand, use the mqvpn Linux release tarball. It
-contains mqvpn, the unit and `desktop.conf`; the unit runs mqvpn from
-`/usr/local/bin`. mqvpn needs libevent (`libevent-2.1-7t64`, or
+contains mqvpn, `mqvpnctl`, the unit and `desktop.conf`; the unit runs mqvpn
+from `/usr/local/bin`. mqvpn needs libevent (`libevent-2.1-7t64`, or
 `libevent-2.1-7` on older releases). Run these commands from the directory
 where you unpacked the tarball:
 
 ```bash
-sudo install -m 755 bin/mqvpn /usr/local/bin/mqvpn
+sudo install -m 755 bin/mqvpn bin/mqvpnctl /usr/local/bin/
 sudo install -m 644 systemd/mqvpn-desktop.service /etc/systemd/system/
 sudo install -D -m 644 share/mqvpn/desktop.conf /usr/local/share/mqvpn/desktop.conf
 sudo groupadd -f --system mqvpn
-sudo systemctl enable --now mqvpn-desktop
+sudo systemctl enable mqvpn-desktop
+# Use restart to replace any process left running after upgrading the mqvpn deb.
+sudo systemctl restart mqvpn-desktop
 sudo usermod -aG mqvpn "$USER"
 ```
 
@@ -62,6 +64,16 @@ sudo usermod -aG mqvpn "$USER"
   Until then the app and `mqvpnctl` get `permission denied`.
 - Do not run `mqvpn-client@...` units while the desktop service runs. With
   the default settings they use the same tunnel name, so one of them fails.
+
+To remove this setup, run the commands below. Do it before you install the
+mqvpn-desktop deb: a unit in `/etc/systemd/system` takes precedence over the
+one the deb installs. `mqvpn` and `mqvpnctl` stay in `/usr/local/bin`.
+
+```bash
+sudo systemctl disable --now mqvpn-desktop
+sudo rm /etc/systemd/system/mqvpn-desktop.service /usr/local/share/mqvpn/desktop.conf
+sudo systemctl daemon-reload
+```
 
 ## macOS
 

@@ -27,19 +27,29 @@ macOS と Windows では、ログが 1 MiB に達すると名前の末尾に `.1
 
 [mqvpn-desktop](https://github.com/mqvpn/mqvpn-desktop) の deb は mqvpn 本体を同梱し、`mqvpn` グループを作ります。`mqvpn-desktop.service` をインストールして起動し、コンピューターの起動時にも自動で起動するように設定します。0.23.0 までは `mqvpn` deb がこのユニットを含んでいましたが、いまは含みません。
 
-手で設定する場合は、mqvpn の Linux 用リリースアーカイブを使います。アーカイブには mqvpn 本体、このユニット、`desktop.conf` が入っており、ユニットは `/usr/local/bin` にある mqvpn を実行します。mqvpn の実行には libevent が必要です（`libevent-2.1-7t64`、古いリリースでは `libevent-2.1-7`）。アーカイブを展開したディレクトリで以下を実行します。
+手で設定する場合は、mqvpn の Linux 用リリースアーカイブを使います。アーカイブには mqvpn 本体、`mqvpnctl`、このユニット、`desktop.conf` が入っており、ユニットは `/usr/local/bin` にある mqvpn を実行します。mqvpn の実行には libevent が必要です（`libevent-2.1-7t64`、古いリリースでは `libevent-2.1-7`）。アーカイブを展開したディレクトリで以下を実行します。
 
 ```bash
-sudo install -m 755 bin/mqvpn /usr/local/bin/mqvpn
+sudo install -m 755 bin/mqvpn bin/mqvpnctl /usr/local/bin/
 sudo install -m 644 systemd/mqvpn-desktop.service /etc/systemd/system/
 sudo install -D -m 644 share/mqvpn/desktop.conf /usr/local/share/mqvpn/desktop.conf
 sudo groupadd -f --system mqvpn
-sudo systemctl enable --now mqvpn-desktop
+sudo systemctl enable mqvpn-desktop
+# mqvpn deb の更新後も動いているプロセスを起動し直すため、restart を使います
+sudo systemctl restart mqvpn-desktop
 sudo usermod -aG mqvpn "$USER"
 ```
 
 - `mqvpn` グループに追加されたら、一度サインアウトしてサインインし直してください。それまではアプリも `mqvpnctl` も `permission denied` になります。
 - デスクトップ用サービスの実行中は、`mqvpn-client@...` ユニットを動かさないでください。既定の設定では同じトンネル名を使うため、どちらかが失敗します。
+
+この設定を取り除くには、以下を実行します。mqvpn-desktop の deb を入れる場合は、その前に取り除いてください。`/etc/systemd/system` にあるユニットは、deb がインストールするユニットより優先されます。`mqvpn` と `mqvpnctl` は `/usr/local/bin` に残ります。
+
+```bash
+sudo systemctl disable --now mqvpn-desktop
+sudo rm /etc/systemd/system/mqvpn-desktop.service /usr/local/share/mqvpn/desktop.conf
+sudo systemctl daemon-reload
+```
 
 ## macOS
 
