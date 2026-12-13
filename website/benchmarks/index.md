@@ -75,7 +75,7 @@ const latestAggregate = computed(() => {
 
 ## Hybrid TCP-lane aggregation (v0.23.0)
 
-<p class="section-desc">Symmetric 2×100 Mbit / 25 ms, TCP uplink, <code>iperf3 -P {1,2,4,8,16,32,64}</code>, 3 reps. Measured on <code>main</code> at <code>f32bf2ae</code> (v0.23.0 plus 10 commits).</p>
+<p class="section-desc">Symmetric 2×100 Mbit / 25 ms, TCP uplink, <code>iperf3 -P {1,2,4,8,16,32,64}</code>, 3 reps. Measured on <code>main</code> at <code>f32bf2ae</code>.</p>
 
 The hybrid TCP **stream lane** terminates TCP at the client and relays it in-order over a QUIC STREAM, so even a single flow aggregates both paths — reaching **~183 Mbps** (over 91 % of the 200 Mbps aggregate) at every stream count. Raw multipath (datagram tunneling) averages 90 Mbps with one stream, about the single-path rate, and 164–176 Mbps from two streams up, remaining below hybrid's 182–183 Mbps.
 

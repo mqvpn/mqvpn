@@ -707,7 +707,7 @@ print(ctrl(9090, {"cmd": "get_stats"}))    # {'ok': True, 'n_clients': 1, ...}
 
 ## Benchmarks
 
-Asymmetric dual-path (300M/10ms + 80M/30ms) via network namespaces, measured on `main` at `f32bf2ae` (v0.23.0 plus 10 commits). Full report: [`docs/benchmarks_netns.md`](docs/benchmarks_netns.md)
+Asymmetric dual-path (300M/10ms + 80M/30ms) via network namespaces, measured on `main` at `f32bf2ae`. Full report: [`docs/benchmarks_netns.md`](docs/benchmarks_netns.md)
 
 | Test | Result |
 |------|--------|

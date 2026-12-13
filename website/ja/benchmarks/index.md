@@ -72,7 +72,7 @@ const latestAggregate = computed(() => {
 
 ## ハイブリッド TCP レーン集約（v0.23.0）
 
-<p class="section-desc">対称 2×100 Mbit / 25 ms、TCP 上り、<code>iperf3 -P {1,2,4,8,16,32,64}</code>、3 回。<code>main</code> の <code>f32bf2ae</code>（v0.23.0 から 10 コミット後）で計測。</p>
+<p class="section-desc">対称 2×100 Mbit / 25 ms、TCP 上り、<code>iperf3 -P {1,2,4,8,16,32,64}</code>、3 回。<code>main</code> の <code>f32bf2ae</code> で計測。</p>
 
 ハイブリッドの TCP **ストリームレーン**はクライアント側で TCP を終端し、順序保証つきの QUIC STREAM で中継します。そのため単一フローでも両パスを集約でき、全ストリーム数で **~183 Mbps**（200 Mbps 集約上限の 91 % 超）に到達します。一方、生のマルチパス（データグラムトンネリング）は、単一ストリームでは平均 90 Mbps と単一パスと同じ水準です。2 ストリーム以上では平均 164–176 Mbps に達しますが、ハイブリッドの 182–183 Mbps は下回ります。
 

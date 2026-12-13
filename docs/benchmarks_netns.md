@@ -8,7 +8,7 @@ Asymmetric dual-path environment emulated with Linux network namespaces and tc n
 | Path B (secondary) | 80 Mbit | 30ms |
 | **Combined theoretical max** | **380 Mbps** | — |
 
-Measured on 2026-12-12 with `main` at `f32bf2ae` (v0.23.0 plus 10 commits). Build, machine and commands are under [Test Conditions](#test-conditions).
+Measured on 2026-12-12 with `main` at `f32bf2ae`. Build, machine and commands are under [Test Conditions](#test-conditions).
 
 ## 1. Failover — Zero Downtime on Either Path Failure
 
@@ -199,7 +199,7 @@ WLB is built for aggregate TCP throughput — it distributes flows in proportion
 | Environment | Linux network namespace (netns) |
 | Path emulation | tc netem |
 | Congestion control | BBR2+ |
-| mqvpn | `main` at `f32bf2ae` (v0.23.0 plus 10 commits), xquic `94eca5ae` |
+| mqvpn | `main` at `f32bf2ae`, xquic `94eca5ae` |
 | Build | `./build.sh` (Release), cc (Ubuntu 13.3.0) 13.3.0, no extra C flags |
 | Date | 2026-12-12 |
 | Machine | AMD Ryzen 9 5950X (32 threads), Linux 7.0.0-44-generic |
