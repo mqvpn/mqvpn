@@ -73,7 +73,7 @@ const latestAggregate = computed(() => {
 
 </ClientOnly>
 
-## Hybrid TCP-lane aggregation
+## Hybrid TCP-lane aggregation (v0.23.0)
 
 <p class="section-desc">Symmetric 2×100 Mbit / 25 ms, TCP uplink, <code>iperf3 -P {1,2,4,8,16,32,64}</code>, 3 reps. Measured on <code>main</code> at <code>f32bf2ae</code> (v0.23.0 plus 10 commits).</p>
 

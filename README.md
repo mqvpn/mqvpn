@@ -715,7 +715,7 @@ Asymmetric dual-path (300M/10ms + 80M/30ms) via network namespaces, measured on 
 | Bandwidth aggregation (WLB, 16 streams) | **325 Mbps** (86% of 380 Mbps theoretical) |
 | WLB vs MinRTT (8 or more streams) | WLB **+20% to +23%** |
 
-### Hybrid TCP-lane
+### Hybrid TCP-lane (v0.23.0)
 
 Symmetric 2×100 Mbit / 25 ms, TCP uplink, `iperf3 -P {1,2,4,8,16,32,64}`, 3 reps, measured on the same build. The hybrid TCP **stream lane** terminates TCP at the client and relays it in-order over a QUIC STREAM, so even a single flow aggregates both paths — where a single flow over raw multipath (datagram tunneling) gets no more than the single-path rate (90 Mbps). Hybrid ON reaches **~183 Mbps** (over 91 % of the 200 Mbps aggregate) at *every* stream count:
 

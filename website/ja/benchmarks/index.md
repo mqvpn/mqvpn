@@ -70,7 +70,7 @@ const latestAggregate = computed(() => {
 
 </ClientOnly>
 
-## ハイブリッド TCP レーン集約
+## ハイブリッド TCP レーン集約（v0.23.0）
 
 <p class="section-desc">対称 2×100 Mbit / 25 ms、TCP 上り、<code>iperf3 -P {1,2,4,8,16,32,64}</code>、3 回。<code>main</code> の <code>f32bf2ae</code>（v0.23.0 から 10 コミット後）で計測。</p>
 
