@@ -46,7 +46,7 @@ How much more the tunnel carries over two paths than over one, by number of para
 
 The tables give the mean of the three runs, with the lowest and highest run in brackets. In the charts the bars are the means and the whiskers span the lowest to the highest run.
 
-WLB keeps each TCP flow on one path and spreads the flows across paths in proportion to capacity. MinRTT prefers the lowest-latency path for every packet.
+WLB pins each TCP flow to one path and shares the flows out across the paths by weight; a packet goes another way only while its flow's path cannot send. MinRTT prefers the lowest-latency path for every packet.
 
 ### 2.1 Asymmetric pair (300 Mbit / 10 ms + 80 Mbit / 30 ms)
 
@@ -70,7 +70,7 @@ Single-path is Path A alone, as measured in the MinRTT run. The WLB run's single
 - At 4 streams the two are close: 282 against 273 Mbps, and their runs overlap.
 - With one or two streams on this pair, WLB is below single-path: 40 Mbps with one stream, 179 Mbps with two (160–216). MinRTT with one stream reaches 116 Mbps (91–128). With hybrid mode a single stream uses both paths and reaches 349 Mbps on the same pair ([section 3](#hybrid-mode)).
 
-Why one stream lands on the slower path: iperf3 opens a control connection before the data stream, so the tunnel carries two TCP flows. WLB pins each new TCP flow to one path, and at the start of a session, before it has measured what the paths deliver, it hands new flows to the paths in turn. The control connection takes Path A, the data stream takes Path B (80 Mbit), and it stays there for the run.
+Why one stream lands on the slower path: iperf3 opens a control connection before the data stream, so the tunnel carries two TCP flows. A path that has carried little traffic so far keeps a minimum weight, and at the start of a session that is enough for the first two flows to go one to each path: the control connection to Path A, the data stream to Path B (80 Mbit). The pin holds for the run.
 
 ### 2.2 Symmetric pair (2 × 100 Mbit / 25 ms)
 
@@ -91,7 +91,7 @@ The same sweep on two equal paths. The theoretical max is 200 Mbps.
 Single-path is Path A alone, as measured in the MinRTT run. The WLB run's single-path means differ by at most 0.9 Mbps.
 
 - From 2 streams up, WLB carries 163–172 Mbps, 81–86% of the theoretical max, about twice the single-path rate (84–86 Mbps). Its runs stay within 152–174 Mbps.
-- One WLB stream stays on one path. Two of the three runs reach the single-path rate (88 against 84 Mbps); one run reached 48 Mbps. With hybrid mode one stream reaches 183 Mbps ([section 3](#hybrid-mode)).
+- One WLB stream is pinned to one path. Two of the three runs reach the single-path rate (88 against 84 Mbps); one run reached 48 Mbps. With hybrid mode one stream reaches 183 Mbps ([section 3](#hybrid-mode)).
 - MinRTT is uneven from run to run: at 8 and 16 streams single runs range from 106 to 172 Mbps. From 2 streams up its means are below WLB, at 4 streams by 1% only (163 against 164 Mbps). With one stream its runs range from 48 to 100 Mbps.
 
 <a id="hybrid-mode"></a>
@@ -185,7 +185,7 @@ WLB jitter is higher here too: 14.6 ms at 1 Mbps, below 2 ms from 20 Mbps up. Mi
 | | WLB | MinRTT |
 |---|---|---|
 | **Strength** | Highest aggregate TCP throughput from 8 flows up on both pairs; less UDP loss past single-path capacity | Low UDP jitter (below 0.2 ms) |
-| **Weakness** | UDP jitter of 2–18 ms (delay gap → reordering); on the asymmetric pair one or two TCP flows fall below single-path, unless hybrid mode is on ([section 3](#hybrid-mode)) | TCP at the single-path level on the asymmetric pair, uneven from run to run on the symmetric one; high UDP loss above 300 Mbps |
+| **Weakness** | UDP jitter of 0.3–18 ms (delay gap → reordering); on the asymmetric pair one or two TCP flows fall below single-path, unless hybrid mode is on ([section 3](#hybrid-mode)) | On the asymmetric pair, TCP is below single-path with one stream and near single-path from 2 streams up; uneven from run to run on the symmetric pair; high UDP loss above 300 Mbps |
 | **Best for** | Bulk transfers, many parallel flows | VoIP, gaming, real-time streams |
 
 WLB is built for aggregate TCP throughput — it distributes flows in proportion to path capacity. For UDP, the delay difference between the paths (10ms vs 30ms) reorders packets, which shows up as jitter. This is a design trade-off, not a bug: TCP absorbs reordering in its receive buffer, UDP does not.
