@@ -3804,6 +3804,72 @@ TEST(client_forgets_a_refusal_when_no_path_waits)
     status_churn_teardown(&f);
 }
 
+/* Past the cap, a refused path on its retry timer, as a path whose creation
+ * failed otherwise would be: its retries are refused too, and the one 15 s
+ * after the first refusal makes the client reconnect. */
+TEST(client_reconnects_when_a_retrying_path_runs_out_of_path_ids)
+{
+    status_churn_t f;
+    status_churn_setup(&f, 128);
+
+    int cycles = 0;
+    for (; cycles < 200; cycles++) {
+        status_churn_remove_path(&f);
+        status_churn_open_path(&f, 1);
+        if (!status_churn_pump_until_active(&f, 2, 2000)) break;
+    }
+    ASSERT_EQ(cycles, 127);
+    ASSERT_EQ(
+        mqvpn_client_apply_path_activation_failure(f.cli, f.ph[1], mqvpn_clock_us()), 0);
+
+    for (int elapsed = 0; elapsed < 30000 && g_cli_tunnel_ready_called < 2; elapsed += 20)
+        status_churn_pump(&f, 20);
+    ASSERT_EQ(g_path_ids_left_log, 1);
+    ASSERT_EQ(g_cli_tunnel_ready_called, 2);
+    mqvpn_client_set_tun_active(f.cli, 1, -1);
+    ASSERT_EQ(status_churn_pump_until_active(&f, 2, 15000), 1);
+
+    status_churn_teardown(&f);
+}
+
+/* Past the cap, a refusal 15 s after the first one marks the connection, and
+ * the path is removed before the client ticks again: no refused path waits
+ * any more, so the watchdog closes nothing. */
+TEST(client_keeps_connection_when_the_refused_path_goes_before_the_watchdog)
+{
+    status_churn_t f;
+    status_churn_setup(&f, 128);
+
+    int cycles = 0;
+    for (; cycles < 200; cycles++) {
+        status_churn_remove_path(&f);
+        status_churn_open_path(&f, 1);
+        if (!status_churn_pump_until_active(&f, 2, 2000)) break;
+    }
+    ASSERT_EQ(cycles, 127);
+    /* The refused path waits on its retry timer, its first retry pushed a
+     * minute out, so nothing tries it before the reactivation below. */
+    uint64_t refused_us = mqvpn_clock_us();
+    ASSERT_EQ(
+        mqvpn_client_apply_path_activation_failure(f.cli, f.ph[1], refused_us + 60000000),
+        0);
+    while (mqvpn_clock_us() - refused_us < 16000000)
+        status_churn_pump(&f, 100);
+    ASSERT_EQ(g_path_ids_left_log, 0);
+
+    ASSERT_EQ(mqvpn_client_reactivate_path(f.cli, f.ph[1]), MQVPN_ERR_ENGINE);
+    status_churn_remove_path(&f);
+
+    uint64_t removed_us = mqvpn_clock_us();
+    while (mqvpn_clock_us() - removed_us < 3000000)
+        status_churn_pump(&f, 100);
+    ASSERT_EQ(g_path_ids_left_log, 0);
+    ASSERT_EQ(g_cli_tunnel_ready_called, 1);
+    ASSERT_EQ(count_active_paths(f.cli), 1);
+
+    status_churn_teardown(&f);
+}
+
 TEST(server_max_clients_config)
 {
     mqvpn_config_t *cfg = mqvpn_config_new();
@@ -4408,6 +4474,8 @@ main(void)
     run_client_keeps_connection_while_path_ids_are_granted();
     run_client_keeps_connection_while_a_grant_is_late();
     run_client_forgets_a_refusal_when_no_path_waits();
+    run_client_reconnects_when_a_retrying_path_runs_out_of_path_ids();
+    run_client_keeps_connection_when_the_refused_path_goes_before_the_watchdog();
 
     run_server_new_rejects_fixed_ip_outside_pool();
     run_fixed_ip_assigned();
