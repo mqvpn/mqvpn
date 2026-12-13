@@ -1271,8 +1271,14 @@ svr_create_udp_socket(const char *addr, int port, struct sockaddr_storage *out_a
 
     memset(out_addr, 0, sizeof(*out_addr));
     if (af == AF_INET6) {
-        int v6only = 1;
-        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+        /* [::] also takes IPv4 clients, as IPv4-mapped addresses, so one
+         * server serves both families; a specific IPv6 address stays IPv6 only */
+        int v6only = !IN6_IS_ADDR_UNSPECIFIED(&addr6);
+        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) < 0) {
+            LOG_ERR("IPV6_V6ONLY: %s", strerror(errno));
+            close(fd);
+            return -1;
+        }
         struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)out_addr;
         sin6->sin6_family = AF_INET6;
         sin6->sin6_port = htons((uint16_t)port);

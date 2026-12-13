@@ -191,7 +191,7 @@ sudo mqvpn --config /etc/mqvpn/server.json
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `Listen` | Listen address (`HOST:PORT`, server only) | `0.0.0.0:443` |
+| `Listen` | Listen address (`HOST:PORT`, server only). `[::]:PORT` takes both IPv4 and IPv6 clients; a specific IPv6 address takes IPv6 clients only | `0.0.0.0:443` |
 | `Subnet` | Client IPv4 pool (server only) | `10.0.0.0/24` |
 | `Subnet6` | Client IPv6 pool (server only). Each client gets the same position in it as in `Subnet`, so it must have room for as many addresses: a prefix length of `/120` or shorter for a `/24`. | — |
 | `TunName` | TUN device name. On Windows a name containing `"` is refused | `mqvpn0` |
