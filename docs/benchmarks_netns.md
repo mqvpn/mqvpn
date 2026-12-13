@@ -1,6 +1,6 @@
 # mqvpn Benchmark Report (netns)
 
-Asymmetric dual-path environment emulated with Linux network namespaces and tc netem. Section 2.2 repeats the aggregation test on a symmetric pair (2 × 100 Mbit / 25 ms).
+Asymmetric dual-path environment emulated with Linux network namespaces and tc netem. Sections 2.2 and 3.2 use a symmetric pair instead (2 × 100 Mbit / 25 ms).
 
 | Path | Rate | Delay |
 |------|:---:|:---:|
@@ -68,7 +68,7 @@ Single-path is Path A alone, as measured in the MinRTT run. The WLB run's single
 - MinRTT peak: **273 Mbps** at 4 streams — 72% of theoretical max
 - From 8 streams up, WLB carries 20–23% more than MinRTT. MinRTT stays near the single-path level (262–273 Mbps from 2 streams up, against 256–263 Mbps), so Path B adds little to it.
 - At 4 streams the two are close: 282 against 273 Mbps, and their runs overlap.
-- With one or two streams on this pair, WLB is below single-path: 40 Mbps with one stream, 179 Mbps with two (160–216). MinRTT with one stream reaches 116 Mbps (91–128). For few flows, the hybrid TCP lane lets a single flow use both paths: 349 Mbps at `-P 1` on the same pair (see [Hybrid TCP-lane](../README.md#hybrid-tcp-lane) in the README).
+- With one or two streams on this pair, WLB is below single-path: 40 Mbps with one stream, 179 Mbps with two (160–216). MinRTT with one stream reaches 116 Mbps (91–128). With hybrid mode a single stream uses both paths and reaches 349 Mbps on the same pair ([section 3](#hybrid-mode)).
 
 ### 2.2 Symmetric pair (2 × 100 Mbit / 25 ms)
 
@@ -89,10 +89,47 @@ The same sweep on two equal paths. The theoretical max is 200 Mbps.
 Single-path is Path A alone, as measured in the MinRTT run. The WLB run's single-path means differ by at most 0.9 Mbps.
 
 - From 2 streams up, WLB carries 163–172 Mbps, 81–86% of the theoretical max, about twice the single-path rate (84–86 Mbps). Its runs stay within 152–174 Mbps.
-- One WLB stream stays on one path. Two of the three runs reach the single-path rate (88 against 84 Mbps); one run reached 48 Mbps.
+- One WLB stream stays on one path. Two of the three runs reach the single-path rate (88 against 84 Mbps); one run reached 48 Mbps. With hybrid mode one stream reaches 183 Mbps ([section 3](#hybrid-mode)).
 - MinRTT is uneven from run to run: at 8 and 16 streams single runs range from 106 to 172 Mbps. From 2 streams up its means are below WLB, at 4 streams by 1% only (163 against 164 Mbps). With one stream its runs range from 48 to 100 Mbps.
 
-## 3. UDP Rate Sweep — Loss & Jitter under Increasing Load
+<a id="hybrid-mode"></a>
+## 3. Hybrid Mode (TCP Boost) — One TCP Flow over Both Paths
+
+Hybrid mode (TCP boost in the apps) carries TCP over its own lane, so even a single TCP connection uses every path. It is off unless the `[Hybrid]` section of the config enables it.
+
+The sweep of section 2 is measured here in three arms: Path A only, both paths with hybrid mode off (the mode of section 2), and both paths with hybrid mode on. The scheduler is WLB. Each point is the mean of three runs, and the whiskers span the lowest to the highest run.
+
+### 3.1 Asymmetric pair (300 Mbit / 10 ms + 80 Mbit / 30 ms)
+
+![Hybrid mode, asymmetric pair](../bench_results/hybrid_mode/hybrid_mode_asym_wlb_1797075372.png)
+
+| Streams | 1 | 2 | 4 | 8 | 16 | 32 | 64 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Single-path (Mbps) | 265 | 265 | 265 | 265 | 266 | 266 | 265 |
+| Multipath, hybrid off (Mbps) | 61 | 218 | 299 | 323 | 328 | 330 | 331 |
+| Multipath, hybrid on (Mbps) | **349** | 347 | 347 | 347 | 347 | 347 | 347 |
+
+- With hybrid mode on, one stream reaches 349 Mbps, 92% of the theoretical max (380 Mbps). With hybrid mode off it reaches 61 Mbps, below Path A alone (265 Mbps).
+- Hybrid mode on carries 347–349 Mbps at every stream count.
+- Hybrid mode off passes the single path from 4 streams and levels off near 330 Mbps, 5–7% below hybrid mode on.
+
+### 3.2 Symmetric pair (2 × 100 Mbit / 25 ms)
+
+![Hybrid mode, symmetric pair](../bench_results/hybrid_mode/hybrid_mode_sym_wlb_1797073653.png)
+
+| Streams | 1 | 2 | 4 | 8 | 16 | 32 | 64 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Single-path (Mbps) | 90 | 90 | 88 | 89 | 88 | 88 | 88 |
+| Multipath, hybrid off (Mbps) | 90 | 165 | 176 | 175 | 171 | 164 | 167 |
+| Multipath, hybrid on (Mbps) | **183** | 183 | 183 | 183 | 183 | 182 | 183 |
+
+- With hybrid mode on, one stream reaches 183 Mbps, 92% of the theoretical max (200 Mbps). With hybrid mode off it reaches 90 Mbps, the single-path rate.
+- Hybrid mode on carries 182–183 Mbps at every stream count. Hybrid mode off carries 164–176 Mbps from 2 streams up.
+- In one of the 63 runs on this pair (hybrid mode off, one stream, second run) one path carried under 5% of the traffic, and the run reached 77 Mbps. It is counted in the mean.
+
+The hybrid-off arm is the same mode as the WLB column of section 2, measured by another script with longer runs (15 s after 3 s left out, against 10 s). Compare figures within a section, not between the two.
+
+## 4. UDP Rate Sweep — Loss & Jitter under Increasing Load
 
 UDP benchmarks sweep send rate to find the saturation point and compare loss/jitter behavior across schedulers.
 
@@ -100,7 +137,7 @@ UDP benchmarks sweep send rate to find the saturation point and compare loss/jit
 - **VoIP** (160B payload): rate sweep 1–200 Mbps
 - Duration: 15s per rate point
 
-### 3.1 Bulk (1100B) — Saturation Point Shift
+### 4.1 Bulk (1100B) — Saturation Point Shift
 
 ![1100B Loss](udp_sweep_netns_1100B_loss.png)
 ![1100B Jitter](udp_sweep_netns_1100B_jitter.png)
@@ -117,7 +154,7 @@ Single-path starts to lose packets between 250 and 300 Mbps, where Path A fills.
 
 **Jitter: WLB is far higher.** WLB jitter is 2–18 ms across the sweep, highest at the lowest rates (17.5 ms at 10 Mbps, 2–4 ms from 75 to 350 Mbps). MinRTT stays below 0.2 ms at every rate. WLB distributes packets across paths with different delays (10ms vs 30ms), and the resulting reordering shows up as jitter. MinRTT avoids this by keeping packets on the lowest-latency path while it has room.
 
-### 3.2 VoIP (160B) — Small Packets
+### 4.2 VoIP (160B) — Small Packets
 
 ![160B Loss](udp_sweep_netns_160B_loss.png)
 ![160B Jitter](udp_sweep_netns_160B_jitter.png)
@@ -141,12 +178,12 @@ A 160B stream therefore fills Path A at a lower payload rate than a 1100B stream
 
 WLB jitter is higher here too: 14.6 ms at 1 Mbps, below 2 ms from 20 Mbps up. MinRTT stays below 0.2 ms.
 
-### 3.3 Scheduler Trade-off Summary
+### 4.3 Scheduler Trade-off Summary
 
 | | WLB | MinRTT |
 |---|---|---|
 | **Strength** | Highest aggregate TCP throughput from 8 flows up on both pairs; less UDP loss past single-path capacity | Low UDP jitter (below 0.2 ms) |
-| **Weakness** | UDP jitter of 2–18 ms (delay gap → reordering); on the asymmetric pair one or two TCP flows fall below single-path | TCP at the single-path level on the asymmetric pair, uneven from run to run on the symmetric one; high UDP loss above 300 Mbps |
+| **Weakness** | UDP jitter of 2–18 ms (delay gap → reordering); on the asymmetric pair one or two TCP flows fall below single-path, unless hybrid mode is on ([section 3](#hybrid-mode)) | TCP at the single-path level on the asymmetric pair, uneven from run to run on the symmetric one; high UDP loss above 300 Mbps |
 | **Best for** | Bulk transfers, many parallel flows | VoIP, gaming, real-time streams |
 
 WLB is built for aggregate TCP throughput — it distributes flows in proportion to path capacity. For UDP, the delay difference between the paths (10ms vs 30ms) reorders packets, which shows up as jitter. This is a design trade-off, not a bug: TCP absorbs reordering in its receive buffer, UDP does not.
@@ -188,6 +225,18 @@ iperf3 -c <tunnel_ip> -t 10 -P <streams> --json
 - Each stream count measured three times (`REPEAT=3`, the script default), each time single-path (Path A only) and then multipath (Path A + B)
 - Asymmetric pair (script default): `delay 10ms rate 300mbit` on Path A, `delay 30ms rate 80mbit` on Path B
 - Symmetric pair: `NETEM_A="delay 25ms rate 100mbit limit 2000" NETEM_B="$NETEM_A"`, the pair of the symmetric hybrid run
+
+### Hybrid
+
+```
+iperf3 -c <tunnel_ip> -t 15 -O 3 -P <streams> --json
+```
+
+- `benchmarks/bench_hybrid_scheduler.sh`, scheduler WLB, streams 1, 2, 4, 8, 16, 32, 64, three runs per point
+- Three arms per point: single-path (Path A only), multipath with hybrid mode off, multipath with hybrid mode on
+- Asymmetric pair: `NETEM="delay 10ms rate 300mbit limit 2000" NETEM_HI="delay 30ms rate 80mbit limit 2000"`
+- Symmetric pair (script default): `delay 25ms rate 100mbit limit 2000` on both paths
+- Results: `bench_results/hybrid_mode/hybrid_mode_1797075372.csv` (asymmetric), `hybrid_mode_1797073653.csv` (symmetric)
 
 ### UDP Sweep
 
