@@ -2926,6 +2926,22 @@ client_path_is_backup(const mqvpn_client_t *c, const path_entry_t *p, int bootst
     return !bootstrap;
 }
 
+/* Whether a path that xquic refused for want of a path ID still waits for
+ * one: neither open since nor removed. */
+static int
+client_waits_for_path_id(const mqvpn_client_t *c, const cli_conn_t *conn)
+{
+    for (int i = 0; i < c->n_paths; i++) {
+        const path_entry_t *p = &c->paths[i];
+        if (!(conn->path_id_refused_mask & (1u << i))) continue;
+        if (p->xquic_path_live || !p->transport_attached) continue;
+        if (p->state == PATH_LC_PENDING || p->state == PATH_LC_CREATE_WAIT ||
+            p->state == PATH_LC_DEGRADED || p->state == PATH_LC_CLOSED_RECOVERABLE)
+            return 1;
+    }
+    return 0;
+}
+
 /* Call xqc_conn_create_path() for p. On OK, *out_path_id receives the new
  * xqc-side path_id; on fail it is 0. Every attempt goes through here, so it
  * also keeps the connection's path ID record for tick_path_id_watchdog. */
@@ -2943,6 +2959,13 @@ create_xquic_path(mqvpn_client_t *c, const path_entry_t *p, uint64_t *out_path_i
         c->conn->path_id_retried = 0;
         c->conn->path_ids_exhausted = 0;
     } else if (ret == -XQC_EMP_NO_AVAIL_PATH_ID) {
+        /* The refused paths of an earlier wait have all gone (a path removed
+         * and added back before the next tick): this refusal starts anew. */
+        if (!client_waits_for_path_id(c, c->conn)) {
+            c->conn->path_id_blocked_since_us = 0;
+            c->conn->path_id_retried = 0;
+            c->conn->path_ids_exhausted = 0;
+        }
         c->conn->path_id_refused_mask |= bit;
         /* Usually the server's grant is on its way. A grant takes two round
          * trips (MAX_PATH_ID, then the new path IDs' connection IDs both
@@ -3116,6 +3139,11 @@ cb_ready_to_create_path(const xqc_cid_t *cid, void *conn_user_data)
     mqvpn_client_t *c = conn->client;
 
     c->multipath_ready = 1;
+    /* A path ID is usable: whatever xquic refused before, the server has
+     * granted since (tick_path_id_watchdog). */
+    conn->path_id_blocked_since_us = 0;
+    conn->path_id_retried = 0;
+    conn->path_ids_exhausted = 0;
     if (!c->config.multipath || c->hold_extra_paths) return;
 
     if (activate_pending_paths(c) < 0) return; /* none left for the waiting paths */
@@ -5129,22 +5157,6 @@ mqvpn_client_get_path_fail(const mqvpn_client_t *c, mqvpn_path_handle_t h,
 
 /* ─── Tick: path ID watchdog ─── */
 
-/* Whether a path that xquic refused for want of a path ID still waits for
- * one: neither open since nor removed. */
-static int
-client_waits_for_path_id(const mqvpn_client_t *c, const cli_conn_t *conn)
-{
-    for (int i = 0; i < c->n_paths; i++) {
-        const path_entry_t *p = &c->paths[i];
-        if (!(conn->path_id_refused_mask & (1u << i))) continue;
-        if (p->xquic_path_live || !p->transport_attached) continue;
-        if (p->state == PATH_LC_PENDING || p->state == PATH_LC_CREATE_WAIT ||
-            p->state == PATH_LC_DEGRADED || p->state == PATH_LC_CLOSED_RECOVERABLE)
-            return 1;
-    }
-    return 0;
-}
-
 /* A server grants new path IDs only up to its lifetime cap for the
  * connection (an mqvpn server: max_path_id_grant_max_value = 128), and a
  * closed path keeps its ID until the connection ends, so every remove/add of
@@ -5157,9 +5169,9 @@ client_waits_for_path_id(const mqvpn_client_t *c, const cli_conn_t *conn)
  * (client_activate_path, reactivate_waiting_paths). So
  * PATH_ID_GRANT_TIMEOUT_US after the first refusal they are tried once more
  * here, as that callback would. A refusal that late (create_xquic_path marks
- * it) means the server will not grant on this connection. Once no refused
- * path waits any more, the refusals are forgotten and nothing is closed for
- * them; the next refusal starts the wait afresh. */
+ * it) means the server will not grant on this connection. The wait ends when
+ * a path ID becomes usable (cb_ready_to_create_path) or no refused path waits
+ * any more: then nothing is closed for it, and the next refusal starts anew. */
 static void
 tick_path_id_watchdog(mqvpn_client_t *c)
 {
@@ -5181,6 +5193,12 @@ tick_path_id_watchdog(mqvpn_client_t *c)
             reactivate_waiting_paths(c);
     }
     if (conn->path_ids_exhausted != 1) return;
+
+    /* xquic handles a grant's packets as they come in, but calls
+     * ready_to_create_path only from its main logic: let a grant that came
+     * after the refusal through before deciding. */
+    xqc_engine_main_logic(c->engine);
+    if (c->conn != conn || conn->path_ids_exhausted != 1) return;
 
     if (!c->config.reconnect_enable) {
         conn->path_ids_exhausted = 2;
