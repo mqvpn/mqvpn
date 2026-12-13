@@ -719,19 +719,15 @@ Asymmetric dual-path (300M/10ms + 80M/30ms) via network namespaces, measured on 
 
 Symmetric 2×100 Mbit / 25 ms, TCP uplink, `iperf3 -P {1,2,4,8,16,32,64}`, 3 reps, measured on the same build. The hybrid TCP **stream lane** terminates TCP at the client and relays it in-order over a QUIC STREAM, so even a single flow aggregates both paths — where a single flow over raw multipath (datagram tunneling) gets no more than the single-path rate (90 Mbps). Hybrid ON reaches **~183 Mbps** (over 91 % of the 200 Mbps aggregate) at *every* stream count:
 
-![Hybrid TCP lane, symmetric paths: single path, hybrid OFF and hybrid ON by stream count](bench_results/hybrid_mode/hybrid_mode_sym_wlb_1797073653.png)
-
 | WLB, streams (`-P`) | 1 | 2 | 4 | 8 | 16 | 32 | 64 |
 |---|---|---|---|---|---|---|---|
 | single path | 90 | 90 | 88 | 89 | 88 | 88 | 88 |
 | hybrid OFF (raw) | 90 | 165 | 176 | 175 | 171 | 164 | 167 |
 | hybrid ON (lane) | **183** | 183 | 183 | 183 | 183 | 182 | 183 |
 
-Bench: [`benchmarks/bench_hybrid_scheduler.sh`](benchmarks/bench_hybrid_scheduler.sh) · data: [`bench_results/hybrid_mode/`](bench_results/hybrid_mode/)
+Bench: [`benchmarks/bench_hybrid_scheduler.sh`](benchmarks/bench_hybrid_scheduler.sh) · data: [`bench_results/hybrid_mode/`](bench_results/hybrid_mode/) · charts: [`docs/benchmarks_netns.md`](docs/benchmarks_netns.md#hybrid-mode)
 
 **Asymmetric paths** — same bench on the asymmetric pair (A = 300 Mbit / 10 ms + B = 80 Mbit / 30 ms, 380 Mbps aggregate). Hybrid ON reaches **347–349 Mbps** (over 91 % of the aggregate) at every stream count, a single flow included. Raw multipath needs many parallel streams to get close: a single flow reaches 61 Mbps, below path A alone (265 Mbps); raw multipath passes the single path from 4 streams (299 Mbps) and levels off near 330 Mbps:
-
-![Hybrid TCP lane, asymmetric paths: single path, hybrid OFF and hybrid ON by stream count](bench_results/hybrid_mode/hybrid_mode_asym_wlb_1797075372.png)
 
 | WLB, streams (`-P`) | 1 | 2 | 4 | 8 | 16 | 32 | 64 |
 |---|---|---|---|---|---|---|---|
@@ -739,7 +735,7 @@ Bench: [`benchmarks/bench_hybrid_scheduler.sh`](benchmarks/bench_hybrid_schedule
 | hybrid OFF (raw) | 61 | 218 | 299 | 323 | 328 | 330 | 331 |
 | hybrid ON (lane) | **349** | 347 | 347 | 347 | 347 | 347 | 347 |
 
-Data: [`bench_results/hybrid_mode/`](bench_results/hybrid_mode/)
+Data: [`bench_results/hybrid_mode/`](bench_results/hybrid_mode/) · charts: [`docs/benchmarks_netns.md`](docs/benchmarks_netns.md#hybrid-mode)
 
 ### SRT live streaming
 
