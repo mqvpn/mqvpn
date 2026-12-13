@@ -3679,10 +3679,10 @@ status_churn_teardown(status_churn_t *f)
         if (f->cli_fd[k] >= 0) close(f->cli_fd[k]);
 }
 
-/* Past the server's cap: the client reconnects 15 s after the first refusal,
- * at the path's second retry, and the path joins the new connection. Both
- * ends start at 128 path IDs so the cap is reached without grant round
- * trips. */
+/* Past the server's cap: the path, tried once more 15 s after the first
+ * refusal, is refused again, the client reconnects, and the path joins the
+ * new connection. Both ends start at 128 path IDs so the cap is reached
+ * without grant round trips. */
 TEST(client_reconnects_when_path_ids_run_out)
 {
     status_churn_t f;
@@ -3699,9 +3699,9 @@ TEST(client_reconnects_when_path_ids_run_out)
     ASSERT_EQ(cycles, 127);
     ASSERT_EQ(g_cli_tunnel_ready_called, 1);
 
-    /* The retries are refused too, the client reconnects, and the tunnel
-     * comes up again; the platform then brings the TUN up as after any
-     * connect. */
+    /* No grant comes: the path is refused again 15 s later, the client
+     * reconnects, and the tunnel comes up again; the platform then brings
+     * the TUN up as after any connect. */
     for (int elapsed = 0; elapsed < 30000 && g_cli_tunnel_ready_called < 2; elapsed += 20)
         status_churn_pump(&f, 20);
     ASSERT_EQ(g_path_ids_left_log, 1);
@@ -3712,32 +3712,28 @@ TEST(client_reconnects_when_path_ids_run_out)
     status_churn_teardown(&f);
 }
 
-/* Not at the cap: a refusal only asks for a grant, the retry 5 s later uses
- * it, and the connection stays. Both ends start at the default 8 IDs. */
+/* Not at the cap: a refusal only asks for a grant, the path is created as
+ * soon as the grant makes a path ID usable, and the connection stays. Both
+ * ends start at the default 8 IDs, so from the 8th re-creation on the cycles
+ * below run on granted IDs. */
 TEST(client_keeps_connection_while_path_ids_are_granted)
 {
     status_churn_t f;
     status_churn_setup(&f, 0);
 
-    int cycles = 0;
-    for (; cycles < 20; cycles++) {
+    for (int cycle = 0; cycle < 20; cycle++) {
         status_churn_remove_path(&f);
         status_churn_open_path(&f, 1);
-        if (!status_churn_pump_until_active(&f, 2, 2000)) break;
+        ASSERT_EQ(status_churn_pump_until_active(&f, 2, 2000), 1);
     }
-    /* IDs 1..8 are available up front: the 8th re-creation needs a grant. */
-    ASSERT_EQ(cycles, 7);
-
-    ASSERT_EQ(status_churn_pump_until_active(&f, 2, 8000), 1);
     ASSERT_EQ(g_path_ids_left_log, 0);
     ASSERT_EQ(g_cli_tunnel_ready_called, 1);
 
     status_churn_teardown(&f);
 }
 
-/* A grant that loss or an outage holds up past the first retry (5 s after
- * the refusal): the second retry (15 s after) uses it, and the connection
- * stays. */
+/* A grant that loss or an outage holds up for seconds, but less than 15 s:
+ * the path is created when it comes, and the connection stays. */
 TEST(client_keeps_connection_while_a_grant_is_late)
 {
     status_churn_t f;
@@ -3752,8 +3748,8 @@ TEST(client_keeps_connection_while_a_grant_is_late)
     status_churn_remove_path(&f);
     status_churn_open_path(&f, 1);
 
-    /* The server does not run for 9 s: the PATHS_BLOCKED, and the one the
-     * retry 5 s later sends, wait in its socket. */
+    /* The server does not run for 9 s: the PATHS_BLOCKED waits in its
+     * socket. */
     uint64_t refused_us = mqvpn_clock_us();
     while (mqvpn_clock_us() - refused_us < 9000000) {
         drain_and_tick2(NULL, NULL, f.cli, f.cli_tctx, f.ph);
@@ -3766,10 +3762,44 @@ TEST(client_keeps_connection_while_a_grant_is_late)
     ASSERT_EQ(g_path_ids_left_log, 0);
     ASSERT_EQ(count_active_paths(f.cli), 1);
 
-    /* It runs again and grants; the next retry creates the path. */
+    /* It runs again and grants; the path is created. */
     ASSERT_EQ(status_churn_pump_until_active(&f, 2, 15000), 1);
     ASSERT_EQ(g_path_ids_left_log, 0);
     ASSERT_EQ(g_cli_tunnel_ready_called, 1);
+
+    status_churn_teardown(&f);
+}
+
+/* Past the cap, a refused path that goes away before the 15 s are up: no
+ * path waits for a path ID, so the connection stays, and when the network
+ * comes back its refusal starts a new wait instead of reconnecting at once. */
+TEST(client_forgets_a_refusal_when_no_path_waits)
+{
+    status_churn_t f;
+    status_churn_setup(&f, 128);
+
+    int cycles = 0;
+    for (; cycles < 200; cycles++) {
+        status_churn_remove_path(&f);
+        status_churn_open_path(&f, 1);
+        if (!status_churn_pump_until_active(&f, 2, 2000)) break;
+    }
+    ASSERT_EQ(cycles, 127);
+    status_churn_remove_path(&f);
+
+    uint64_t removed_us = mqvpn_clock_us();
+    while (mqvpn_clock_us() - removed_us < 16000000)
+        status_churn_pump(&f, 100);
+    ASSERT_EQ(g_path_ids_left_log, 0);
+    ASSERT_EQ(g_cli_tunnel_ready_called, 1);
+
+    status_churn_open_path(&f, 1);
+    uint64_t readded_us = mqvpn_clock_us();
+    while (mqvpn_clock_us() - readded_us < 3000000)
+        status_churn_pump(&f, 100);
+    ASSERT_EQ(g_path_ids_left_log, 0);
+    ASSERT_EQ(g_cli_tunnel_ready_called, 1);
+    ASSERT_EQ(count_active_paths(f.cli), 1);
 
     status_churn_teardown(&f);
 }
@@ -4377,6 +4407,7 @@ main(void)
     run_client_reconnects_when_path_ids_run_out();
     run_client_keeps_connection_while_path_ids_are_granted();
     run_client_keeps_connection_while_a_grant_is_late();
+    run_client_forgets_a_refusal_when_no_path_waits();
 
     run_server_new_rejects_fixed_ip_outside_pool();
     run_fixed_ip_assigned();

@@ -71,8 +71,8 @@
 #define HANDSHAKE_STALL_TIMEOUT_MS 5000
 /* How long path creation may keep failing for want of a path ID before the
  * client takes it that the server grants no more on this connection (see
- * create_xquic_path): the second retry of a new path (5 s, then 10 s later),
- * well within its retry budget (about two minutes). */
+ * tick_path_id_watchdog): as long as the second retry of a path on its retry
+ * timer (5 s, then 10 s later), well within its retry budget. */
 #define PATH_ID_GRANT_TIMEOUT_US (15ULL * 1000000)
 /* PATH_RECREATE_* and PATH_STABLE_THRESHOLD_US relocated to path_state_machine.h
  * for PR4 — shared with path_state_machine.c. */
@@ -193,9 +193,10 @@ struct cli_conn_s {
 
     /* Path IDs (draft-21 §3.2.1): when xqc_conn_create_path first failed
      * with -XQC_EMP_NO_AVAIL_PATH_ID since the last path it created (xquic
-     * then sends PATHS_BLOCKED), and whether the server has since let
-     * PATH_ID_GRANT_TIMEOUT_US pass without granting one: 0 no, 1 yes (for
-     * tick_path_id_watchdog), 2 reported with auto-reconnect off. */
+     * then sends PATHS_BLOCKED; 0 also once no path waits any more), and
+     * whether the server has since let PATH_ID_GRANT_TIMEOUT_US pass without
+     * granting one: 0 no, 1 yes (for tick_path_id_watchdog), 2 reported with
+     * auto-reconnect off. */
     uint64_t path_id_blocked_since_us;
     int path_ids_exhausted;
 
@@ -5123,26 +5124,45 @@ mqvpn_client_get_path_fail(const mqvpn_client_t *c, mqvpn_path_handle_t h,
  * closed path keeps its ID until the connection ends, so every remove/add of
  * a path (a WAN that failed and came back) uses one up. Past the cap a path
  * can no longer be added to this connection; reconnect so it can join a new
- * one (the slots are re-added as after any reconnect). */
+ * one (the slots are re-added as after any reconnect).
+ *
+ * A path that xquic refused for want of a path ID waits for the
+ * ready_to_create_path that a grant brings (client_activate_path,
+ * reactivate_waiting_paths); only a path on its retry timer tries again by
+ * itself. So PATH_ID_GRANT_TIMEOUT_US after the first refusal the waiting
+ * paths are tried once more, as that callback would: refused again,
+ * create_xquic_path marks the connection. If no path waited any more, the
+ * refusal is forgotten and the next one starts the wait afresh. */
 static void
 tick_path_id_watchdog(mqvpn_client_t *c)
 {
-    if (c->shutting_down || !c->engine || !c->conn || c->conn->path_ids_exhausted != 1)
-        return;
+    if (c->shutting_down || !c->engine || !c->conn) return;
+    cli_conn_t *conn = c->conn;
+
+    uint64_t since = conn->path_id_blocked_since_us;
+    if (conn->path_ids_exhausted == 0 && since != 0 &&
+        client_now_us(c) - since >= PATH_ID_GRANT_TIMEOUT_US) {
+        if (c->multipath_ready && c->config.multipath && !c->hold_extra_paths &&
+            activate_pending_paths(c) == 0)
+            reactivate_waiting_paths(c);
+        if (conn->path_ids_exhausted == 0 && conn->path_id_blocked_since_us == since)
+            conn->path_id_blocked_since_us = 0;
+    }
+    if (conn->path_ids_exhausted != 1) return;
 
     if (!c->config.reconnect_enable) {
-        c->conn->path_ids_exhausted = 2;
+        conn->path_ids_exhausted = 2;
         LOG_W(c, "no path ID left on this connection (PATHS_BLOCKED unanswered); "
                  "new paths cannot join until it is rebuilt");
         return;
     }
 
-    c->conn->path_ids_exhausted = 0;
+    conn->path_ids_exhausted = 0;
     LOG_W(c, "no path ID left on this connection (PATHS_BLOCKED unanswered); "
              "reconnecting so new paths can join");
     /* As in tick_handshake_watchdog: the main_logic call below drains the
      * close and fires cb_h3_conn_close, which arms the reconnect timer. */
-    xqc_h3_conn_close(c->engine, &c->conn->cid);
+    xqc_h3_conn_close(c->engine, &conn->cid);
 }
 
 /* ─── Tick ─── */
