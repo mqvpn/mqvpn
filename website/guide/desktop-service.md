@@ -51,7 +51,7 @@ where you unpacked the tarball:
 
 ```bash
 sudo install -m 755 bin/mqvpn bin/mqvpnctl /usr/local/bin/
-sudo install -m 644 systemd/mqvpn-desktop.service /etc/systemd/system/
+sudo install -m 644 systemd/mqvpn-desktop.service /lib/systemd/system/
 sudo install -D -m 644 share/mqvpn/desktop.conf /usr/local/share/mqvpn/desktop.conf
 sudo groupadd -f --system mqvpn
 sudo systemctl enable mqvpn-desktop
@@ -64,16 +64,6 @@ sudo usermod -aG mqvpn "$USER"
   Until then the app and `mqvpnctl` get `permission denied`.
 - Do not run `mqvpn-client@...` units while the desktop service runs. With
   the default settings they use the same tunnel name, so one of them fails.
-
-To remove this setup, run the commands below. Do it before you install the
-mqvpn-desktop deb: a unit in `/etc/systemd/system` takes precedence over the
-one the deb installs. `mqvpn` and `mqvpnctl` stay in `/usr/local/bin`.
-
-```bash
-sudo systemctl disable --now mqvpn-desktop
-sudo rm /etc/systemd/system/mqvpn-desktop.service /usr/local/share/mqvpn/desktop.conf
-sudo systemctl daemon-reload
-```
 
 ## macOS
 
