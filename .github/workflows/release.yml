@@ -1165,10 +1165,14 @@ jobs:
 
   publish-play:
     # Sends the bundle build-android signed to the internal testing track on
-    # Google Play, once publish-release has passed the reproducibility gate.
-    # Promoting it to production stays a manual step in the Play Console.
+    # Google Play. It waits for publish-release, whose reproducibility gate
+    # covers the APK; the bundle comes out of the same Gradle run and is not
+    # compared with anything. Promoting it to production stays a manual step
+    # in the Play Console.
     # Stable tags only: a -betaN tag sits on the same commit with the same
-    # versionCode, and Play accepts a versionCode once.
+    # versionCode, and Play accepts a versionCode once. For the same reason
+    # this job fails when a bundle with that versionCode was uploaded by hand,
+    # and when it is run again after a successful upload.
     if: >-
       startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
       && github.repository == 'mqvpn/mqvpn'
@@ -1220,7 +1224,8 @@ jobs:
           serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
           packageName: org.mqvpn.app
           releaseFiles: artifacts/mqvpn_*_android.aab
-          # The action's default track is production.
+          # The action's default track is production. Keep the service
+          # account limited to testing tracks in the Play Console.
           tracks: internal
           status: completed
           whatsNewDirectory: whatsnew
