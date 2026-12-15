@@ -17,9 +17,10 @@ import kotlin.coroutines.resumeWithException
  *   1. Drain the task queue — every enqueued API call, in order
  *   2. Call [tickFn] (clientTick)
  *   3. Call [interestFn] → [nextTimerMs, tunReadable, isIdle]; the loop
- *      uses nextTimerMs and isIdle (tunReadable is the caller's to act on)
- *   4. [Waiter.await] until nextTimerMs, I/O or a wake — path receive
- *      happens inside, on this thread
+ *      uses nextTimerMs and isIdle (the native reactor asks the library for
+ *      tunReadable itself, inside the wait)
+ *   4. [Waiter.await] until nextTimerMs, I/O or a wake — path receive and
+ *      the TUN read happen inside, on this thread
  *   5. Report every bad fd the waiter found to [onBadFd]
  *
  * Idle: the wait extends to at most 25 s (power saving).
