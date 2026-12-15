@@ -70,11 +70,10 @@ int mqvpn_android_reactor_wake(mqvpn_android_reactor_t *r);
  * dropped that packet), any other code does not (while the tunnel is down
  * the library refuses every packet, and the TUN is still emptied). The
  * caller ticks next, which sends what was accepted. A TUN that reports end
- * of file or a read error other
- * than EAGAIN / EINTR (the VPN was revoked, or the fd was closed behind the
- * platform) is given up: WARN, out of the poll set,
- * mqvpn_client_set_tun_active(client, 0), and tun_write() becomes a no-op
- * until the next set_tun().
+ * of file or a read error other than EAGAIN / EINTR (its interface was
+ * deleted, or the fd was closed behind the platform) is given up: WARN, out
+ * of the poll set, mqvpn_client_set_tun_active(client, 0), and tun_write()
+ * becomes a no-op until the next set_tun().
  * The eventfd never has priority over RX: returning early on a pending wake
  * would starve receive under sustained enqueue.
  * Returns the number of drains performed (>= 0; a TUN pass that read a packet
