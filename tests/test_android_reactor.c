@@ -866,13 +866,14 @@ test_tun_replace_and_lost(void)
     CHECK(close(a[0]) == 0); /* the platform closes what was replaced */
     CHECK(close(a[1]) == 0);
 
-    /* A refused fd changes nothing: B stays the TUN. */
+    /* A refused fd, or no client, changes nothing: B stays the TUN. */
     seam_reset();
     CHECK(mqvpn_android_reactor_set_tun(r, c, -1) == MQVPN_ERR_INVALID_ARG);
     int closed = dup(b[1]);
     CHECK(closed >= 0 && close(closed) == 0);
     CHECK(mqvpn_android_reactor_set_tun(r, c, closed) == MQVPN_ERR_INVALID_ARG);
     CHECK(sink_count("refused") == 2);
+    CHECK(mqvpn_android_reactor_set_tun(r, NULL, n[0]) == MQVPN_ERR_INVALID_ARG);
     tun_send(b[1], 0x1b, 22);
     CHECK(mqvpn_android_reactor_wait(r, c, 2000) == 1);
     CHECK(g_seam.fed == 1 && g_seam.fed_first[0] == 0x1b);

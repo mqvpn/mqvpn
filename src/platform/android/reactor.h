@@ -140,9 +140,9 @@ int mqvpn_android_reactor_path_released(mqvpn_android_reactor_t *r,
  * reconnect creates the next TUN while the previous one is still open, and
  * closes the previous one after this returns): fd becomes non-blocking, then
  * mqvpn_client_set_tun_active(client, 1, fd), whose code is returned.
- * MQVPN_ERR_INVALID_ARG if fd is negative or not open; the current TUN is
- * then kept. There is no call to take the TUN away: the session keeps it
- * until client_destroy(). */
+ * MQVPN_ERR_INVALID_ARG if client is NULL or fd is negative or not open; the
+ * current TUN is then kept. There is no call to take the TUN away: the
+ * session keeps it until client_destroy(). */
 int mqvpn_android_reactor_set_tun(mqvpn_android_reactor_t *r, mqvpn_client_t *client,
                                   int fd);
 

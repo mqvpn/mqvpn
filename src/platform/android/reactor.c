@@ -389,6 +389,7 @@ mqvpn_android_reactor_path_released(mqvpn_android_reactor_t *r, mqvpn_client_t *
 int
 mqvpn_android_reactor_set_tun(mqvpn_android_reactor_t *r, mqvpn_client_t *client, int fd)
 {
+    if (!client) return MQVPN_ERR_INVALID_ARG;
     int fl = fd >= 0 ? fcntl(fd, F_GETFL) : -1;
     if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) {
         LOG_ERR("android-reactor: tun: fd %d refused: %s", fd,
