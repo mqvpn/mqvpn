@@ -157,6 +157,10 @@ abstract class MqvpnVpnService : VpnService() {
      * Called from the executor thread (NOT the UI thread).
      * Called once per connection, and again on reconnect.
      *
+     * The SDK owns the returned descriptor: it switches it to non-blocking,
+     * reads and writes it on the executor thread, and closes it when done.
+     * Do not read, write or close it from the app.
+     *
      * @return ParcelFileDescriptor for the TUN device.
      * @throws Exception if TUN creation fails (triggers Error state).
      */
