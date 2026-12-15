@@ -125,10 +125,10 @@ internal class Session(
         return result
     }
 
-    /** [nextTimerMs, tunReadable, isIdle] for the poller, null before open(). */
+    /** [nextTimerMs, isIdle] for the poller, null before open(). */
     fun interest(): IntArray? = tunnel?.getInterest()?.let {
         val wait = statsSampler.capWait(it.nextTimerMs, SystemClock.elapsedRealtime())
-        intArrayOf(wait, if (it.tunReadable) 1 else 0, if (it.isIdle) 1 else 0)
+        intArrayOf(wait, if (it.isIdle) 1 else 0)
     }
 
     fun handleBadFd(handle: Long) {
