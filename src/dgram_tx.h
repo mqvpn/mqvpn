@@ -83,8 +83,9 @@ void mqvpn_dgram_tx_init(mqvpn_dgram_tx_t *tx, const mqvpn_dgram_tx_ops_t *ops,
                          mqvpn_reorder_mode_t reorder_mode);
 
 /* Frames pkt and sends it. stamp: the reorder header to carry (NULL: none),
- * committed once the send is accepted. redundant (needs redundant_tx): send
- * a copy on every usable path (with the dedup header while dedup_on). A packet xquic
+ * committed once the send is accepted. redundant (needs redundant_tx, and
+ * stamp NULL: a redundant packet is never stamped): send a copy on every
+ * usable path (with the dedup header while dedup_on). A packet xquic
  * cannot take waits in the queue. Returns MQVPN_OK; MQVPN_ERR_AGAIN when xquic cannot
  * take it and there is no queue (the packet is dropped, not counted); MQVPN_ERR_ENGINE,
  * MQVPN_ERR_NO_MEMORY or MQVPN_ERR_INVALID_ARG on failure. */
