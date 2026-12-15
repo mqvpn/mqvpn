@@ -925,25 +925,29 @@ mt_build_worker_lib_cfg(const mqvpn_server_cfg_t *cfg, mt_server_ctx_t *mt, int 
     if (cfg->cert_file && cfg->key_file)
         mqvpn_config_set_tls_cert(lib_cfg, cfg->cert_file, cfg->key_file);
     if (cfg->auth_key) mqvpn_config_set_auth_key(lib_cfg, cfg->auth_key);
+    /* Keep in step with linux_platform_run_server()'s lib_cfg. */
     for (int i = 0; i < cfg->n_users; i++) {
-        mqvpn_config_add_user(lib_cfg, cfg->users[i].name, cfg->users[i].key);
+        const mqvpn_user_spec_t *u = &cfg->users[i];
+        const char *uip = u->ip[0] ? u->ip : NULL;
+        if (mqvpn_config_add_user_ip(lib_cfg, u->name, u->key, uip) != MQVPN_OK) {
+            LOG_ERR("invalid user '%s' (fixed IP %s)", u->name, uip ? uip : "none");
+            mqvpn_config_free(lib_cfg);
+            return NULL;
+        }
     }
     mqvpn_config_set_max_clients(lib_cfg, cfg->max_clients);
-    mqvpn_scheduler_t lib_sched;
-    switch (cfg->scheduler) {
-    case 1: lib_sched = MQVPN_SCHED_WLB; break;
-    case 2: lib_sched = MQVPN_SCHED_BACKUP_FEC; break;
-    case 3: lib_sched = MQVPN_SCHED_WLB_UDP_PIN; break;
-    default: lib_sched = MQVPN_SCHED_MINRTT; break;
-    }
-    mqvpn_config_set_scheduler(lib_cfg, lib_sched);
+    /* main.c fills scheduler from the name table; the setter rejects others. */
+    mqvpn_config_set_scheduler(lib_cfg, (mqvpn_scheduler_t)cfg->scheduler);
     mqvpn_config_set_allow_client_scheduler(lib_cfg, cfg->allow_client_scheduler);
     mqvpn_config_set_cc(lib_cfg, (mqvpn_cc_t)cfg->cc);
     mqvpn_config_set_reinjection(lib_cfg, (mqvpn_reinjection_t)cfg->reinjection);
     mqvpn_config_set_reinjection_deadline_params(lib_cfg, cfg->reinj_srtt_factor_pct,
                                                  cfg->reinj_hard_deadline_ms,
                                                  cfg->reinj_deadline_lower_bound_ms);
+    mqvpn_config_set_redundant_dedup(lib_cfg, cfg->redundant_dedup);
     mqvpn_config_set_init_max_path_id(lib_cfg, cfg->init_max_path_id);
+    mqvpn_config_set_bbr2_fast_convergence(lib_cfg, cfg->bbr2_fast_convergence);
+    mqvpn_config_set_bbr2_rttvar_compensation(lib_cfg, cfg->bbr2_rttvar_compensation);
     mqvpn_config_set_tun_mtu(lib_cfg, cfg->tun_mtu);
     mqvpn_config_set_path_mtu(lib_cfg, cfg->path_mtu);
     mqvpn_config_set_pmtud(lib_cfg, cfg->pmtud);
