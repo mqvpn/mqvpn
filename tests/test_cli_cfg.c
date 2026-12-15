@@ -333,6 +333,24 @@ test_persistent_without_server(void)
     free(d);
 }
 
+/* A user of the config file reaches the server cfg whole. */
+static void
+test_file_user_reaches_server(void)
+{
+    mqvpn_file_config_t f;
+    base_config(&f);
+    snprintf(f.users[0].name, sizeof(f.users[0].name), "alice");
+    snprintf(f.users[0].key, sizeof(f.users[0].key), "ka");
+    snprintf(f.users[0].ip, sizeof(f.users[0].ip), "10.0.0.9");
+    f.n_users = 1;
+    char *d = run_mode(&f, "server");
+    if (!strstr(d, "\nusers=alice:ka:10.0.0.9,") || !strstr(d, "\nn_users=01000000\n")) {
+        fprintf(stderr, "FAIL file_user_reaches_server: cfg=\n%s\n", d);
+        g_fail++;
+    }
+    free(d);
+}
+
 /* Stores a valid value other than the current one into the field of row d. */
 static void
 set_other_value(mqvpn_file_config_t *f, const cfg_key_desc_t *d, const char *key)
@@ -753,6 +771,7 @@ main(void)
     free(base_server);
     test_persistent_requires_enabled();
     test_persistent_without_server();
+    test_file_user_reaches_server();
     test_from_json_minimal();
     test_from_json_non_default_names();
     test_from_json_failures();
