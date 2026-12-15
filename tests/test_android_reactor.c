@@ -259,7 +259,7 @@ tun_send(int dev, uint8_t tag, size_t len)
     CHECK(write(dev, buf, len) == (ssize_t)len);
 }
 
-/* Packets still queued for the reactor on its end of the pair. */
+/* Packets queued on fd, read off it. */
 static int
 tun_pending(int fd)
 {
@@ -919,10 +919,24 @@ test_tun_replace_and_lost(void)
     CHECK(sink_count("end of file; no longer read or written") == 1);
     CHECK(real_tun_readable(c) == 0);
     check_wait_times_out(r, c);
-    mqvpn_android_reactor_tun_write(r, out, sizeof(out)); /* nowhere, silently */
-    CHECK(sink_count("android-reactor: tun: write to fd") == 1);
     CHECK(fd_is_open(n[0])); /* given up, not closed */
     CHECK(close(n[0]) == 0);
+
+    /* Nor is a given-up TUN written. Here the device side stays open (a
+     * zero-length message reads as end of file), so a write would arrive. */
+    sink_reset();
+    int e[2];
+    tun_pair(e);
+    CHECK(mqvpn_android_reactor_set_tun(r, c, e[0]) == MQVPN_OK);
+    mqvpn_android_reactor_tun_write(r, out, sizeof(out));
+    CHECK(tun_pending(e[1]) == 1);
+    CHECK(write(e[1], out, 0) == 0);
+    CHECK(mqvpn_android_reactor_wait(r, c, 2000) == 0);
+    CHECK(sink_count("end of file; no longer read or written") == 1);
+    mqvpn_android_reactor_tun_write(r, out, sizeof(out));
+    CHECK(tun_pending(e[1]) == 0);
+    CHECK(close(e[0]) == 0);
+    CHECK(close(e[1]) == 0);
 
     /* A TUN closed behind the reactor (POLLNVAL) is given up the same way. */
     sink_reset();
