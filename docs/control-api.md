@@ -24,8 +24,9 @@ Prometheus exporter.
   and merges the answers: `get_status` and `get_all_fec_stats` list the
   clients of all workers, `get_stats` and `get_reorder_stats` add up their
   counters (`uptime_sec` is the server's), and `add_user` / `remove_user`
-  change every worker's user table. `udp_rx_*` come from the one thread that
-  receives for all workers.
+  change every worker's user table; `add_user` with `ip` is refused (a
+  multi-worker server has no fixed addresses). `udp_rx_*` come from the one
+  thread that receives for all workers.
 
 ---
 

@@ -413,6 +413,13 @@ static int
 mt_ctrl_add_user(void *ctx, const char *name, const char *key, const char *ip)
 {
     mt_server_ctx_t *mt = ctx;
+    if (ip) {
+        /* see linux_platform_run_server_mt(): no fixed addresses here */
+        LOG_ERR("control API: add_user '%s' with a fixed IP is not supported with "
+                "Workers > 1",
+                name);
+        return MQVPN_ERR_INVALID_ARG;
+    }
     int rcs[MT_MAX_WORKERS];
     for (int i = 0; i < mt->n_workers; i++) {
         mt_user_op_t op = {
@@ -1024,6 +1031,17 @@ linux_platform_run_server_mt(const mqvpn_server_cfg_t *cfg)
                 "Enabled = true",
                 cfg->workers);
         return 1;
+    }
+    /* TUN packets go to the worker that owns the destination's pool shard, but
+     * a fixed address is claimed by whichever worker took the connection:
+     * its download traffic would go to the wrong worker. */
+    for (int i = 0; i < cfg->n_users; i++) {
+        if (cfg->users[i].ip[0]) {
+            LOG_ERR("multi-worker server (Workers=%d) cannot be combined with a fixed "
+                    "user IP (user '%s')",
+                    cfg->workers, cfg->users[i].name);
+            return 1;
+        }
     }
     mt_server_ctx_t *mt = calloc(1, sizeof(*mt));
     if (!mt) {
