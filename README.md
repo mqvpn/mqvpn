@@ -922,7 +922,7 @@ mqvpn [--config PATH] --mode client|server [options]
 - [x] Performance: GSO/GRO, sendmmsg, TUN offload
 - [x] Android: read the TUN in native code, as the UDP sockets already are
 - [ ] Site router use (the client as the gateway for a whole LAN): fixes from a production deployment ([#434](https://github.com/mqvpn/mqvpn/issues/434)), LAN prefixes routed behind a client without NAT ([#327](https://github.com/mqvpn/mqvpn/issues/327))
-- [ ] Dropping duplicate packets at the tunnel ([#519](https://github.com/mqvpn/mqvpn/issues/519))
+- [x] Dropping duplicate packets at the tunnel ([#519](https://github.com/mqvpn/mqvpn/issues/519))
 - [ ] Hole punching for a server behind NAT ([#516](https://github.com/mqvpn/mqvpn/issues/516))
 - [ ] HTTP/2 over TCP fallback where UDP is blocked ([#374](https://github.com/mqvpn/mqvpn/issues/374))
 - [ ] Link-layer and L4S ECN hints to cut latency spikes ([#535](https://github.com/mqvpn/mqvpn/issues/535))
