@@ -10,12 +10,19 @@ set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     # Each client takes its routes down and restores DNS as it stops.
     deb-systemd-invoke stop 'mqvpn-client@*.service' >/dev/null || true
-    # Disable the instances that the admin enabled, so that no enablement
-    # symlink is left pointing at the removed template. deb-systemd-helper
-    # disables only the units that it enabled itself.
-    for link in /etc/systemd/system/*.wants/mqvpn-client@?*.service; do
+    # Disable the instances that the admin enabled, also at runtime or with
+    # Requires=, so that no enablement symlink is left pointing at the
+    # removed template. deb-systemd-helper disables only the units that it
+    # enabled itself.
+    for link in /etc/systemd/system/*.wants/mqvpn-client@?*.service \
+        /etc/systemd/system/*.requires/mqvpn-client@?*.service; do
         [ -e "$link" ] || [ -L "$link" ] || continue
         systemctl disable "$(basename "$link")" >/dev/null 2>&1 || true
+    done
+    for link in /run/systemd/system/*.wants/mqvpn-client@?*.service \
+        /run/systemd/system/*.requires/mqvpn-client@?*.service; do
+        [ -e "$link" ] || [ -L "$link" ] || continue
+        systemctl disable --runtime "$(basename "$link")" >/dev/null 2>&1 || true
     done
 fi
 
