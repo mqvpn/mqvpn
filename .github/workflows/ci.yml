@@ -970,6 +970,17 @@ jobs:
       - name: Docker image test
         run: scripts/ci_e2e/run_docker_image_test.sh mqvpn:ci
 
+  # Runs install.sh --uninstall on the runner itself, against mqvpn-client@
+  # instances that run a sleep, so keep it in its own job. It needs no build.
+  install-script-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: install.sh --uninstall with client instances
+        run: sudo scripts/ci_e2e/run_install_script_uninstall_test.sh
+
   darwin:
     name: darwin build (core libs + platform TUs + CLI, unit tests)
     # Full Darwin build: mqvpn_lib, a real libmqvpn.dylib linked against
