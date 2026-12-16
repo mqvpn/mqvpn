@@ -13,22 +13,19 @@ if [ "$1" = remove ]; then
         deb-systemd-invoke stop 'mqvpn-client@*.service' >/dev/null || true
     fi
     # Remove the links that enable instances of the template that this
-    # package removes, however the admin made them (systemctl enable, also
-    # with --runtime, or add-requires), so that none is left pointing at it.
-    # The links themselves, as deb-systemd-helper handles them, and only
-    # those to this template: systemctl disable leaves the links of a masked
-    # instance, and would also disable a unit file of the admin's own that
-    # has an instance name. The postrm reloads systemd.
+    # package removes (systemctl enable, also with --runtime): those in a
+    # .wants directory that resolve to the template. The links themselves,
+    # as deb-systemd-helper handles them, and only those to this template:
+    # systemctl disable leaves the links of a masked instance, and would also
+    # disable a unit file of the admin's own that has an instance name. A
+    # .requires link stays, so that a unit that requires the VPN keeps
+    # failing to start without it. The postrm reloads systemd.
     for link in /etc/systemd/system/*.wants/mqvpn-client@?*.service \
-        /etc/systemd/system/*.requires/mqvpn-client@?*.service \
-        /run/systemd/system/*.wants/mqvpn-client@?*.service \
-        /run/systemd/system/*.requires/mqvpn-client@?*.service; do
+        /run/systemd/system/*.wants/mqvpn-client@?*.service; do
         [ -L "$link" ] || continue
-        case "$(readlink "$link")" in
-        /usr/lib/systemd/system/mqvpn-client@.service | /lib/systemd/system/mqvpn-client@.service)
+        if [ "$(readlink -f "$link")" = /usr/lib/systemd/system/mqvpn-client@.service ]; then
             rm -f "$link" || echo "mqvpn: could not remove $link" >&2
-            ;;
-        esac
+        fi
     done
 fi
 

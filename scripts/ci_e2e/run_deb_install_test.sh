@@ -29,10 +29,12 @@ CRT=/etc/mqvpn/server.crt
 KEY=/etc/mqvpn/server.key
 UNIT=mqvpn-server.service
 CLIENT=mqvpn-client@ci.service
-# Two more instances, enabled and masked at runtime and linked with Requires=,
-# and a unit file of the admin's own with an instance name; none started.
+# More instances, none started: one enabled and masked at runtime, one linked
+# with Requires=, one enabled with a relative link, and a unit file of the
+# admin's own with an instance name.
 CLIENT_RT=mqvpn-client@ci-runtime.service
 CLIENT_RQ=mqvpn-client@ci-requires.service
+CLIENT_REL=mqvpn-client@ci-relative.service
 CLIENT_OWN=mqvpn-client@ci-own.service
 TEMPLATE=/usr/lib/systemd/system/mqvpn-client@.service
 WORK=$(mktemp -d)
@@ -70,7 +72,8 @@ cleanup() {
     systemctl unmask --runtime "$CLIENT_RT" >/dev/null 2>&1 || true
     systemctl disable --runtime "$CLIENT_RT" >/dev/null 2>&1 || true
     systemctl disable "$CLIENT_RQ" "$CLIENT_OWN" >/dev/null 2>&1 || true
-    rm -f "/etc/systemd/system/$CLIENT_OWN"
+    rm -f "/etc/systemd/system/$CLIENT_OWN" "/etc/systemd/system/multi-user.target.requires/$CLIENT_RQ" \
+        "/etc/systemd/system/multi-user.target.wants/$CLIENT_REL"
     rm -rf "/run/systemd/system/$CLIENT.d"
 }
 trap cleanup EXIT
@@ -103,22 +106,23 @@ is_enabled() { [ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" = enabled ]; }
 client_active() { systemctl --quiet is-active "$CLIENT"; }
 client_inactive() { ! client_active; }
 client_enabled() { [ "$(systemctl is-enabled "$CLIENT" 2>/dev/null)" = enabled ]; }
-# The enablement symlinks to the client template, persistent and runtime.
+# The symlinks to the client template in the .wants and .requires
+# directories, persistent and runtime.
 template_links() {
     local link
     for link in /etc/systemd/system/*.wants/mqvpn-client@* /etc/systemd/system/*.requires/mqvpn-client@* \
         /run/systemd/system/*.wants/mqvpn-client@* /run/systemd/system/*.requires/mqvpn-client@*; do
-        if [ "$(readlink "$link")" = "$TEMPLATE" ]; then echo "$link"; fi
+        if [ -L "$link" ] && [ "$(readlink -f "$link")" = "$TEMPLATE" ]; then echo "$link"; fi
     done
 }
 own_enabled() { [ -L "/etc/systemd/system/multi-user.target.wants/$CLIENT_OWN" ]; }
-# After the removal: no link to the template, and the admin's own unit still
-# enabled. Says what is wrong.
+# After the removal: of the links to the template, only the Requires= one,
+# and the admin's own unit still enabled. Says what is wrong.
 links_after_removal() {
     local links rc=0
     links=$(template_links)
-    if [ -n "$links" ]; then
-        echo "left behind: ${links//$'\n'/ }"
+    if [ "$links" != "/etc/systemd/system/multi-user.target.requires/$CLIENT_RQ" ]; then
+        echo "links to the template: ${links//$'\n'/ } (expected only the Requires= link of $CLIENT_RQ)"
         rc=1
     fi
     if ! own_enabled; then
@@ -431,20 +435,22 @@ systemctl enable --runtime "$CLIENT_RT" >/dev/null 2>&1 || fail "19: systemctl e
 systemctl mask --runtime "$CLIENT_RT" >/dev/null 2>&1 || fail "19: systemctl mask --runtime $CLIENT_RT"
 systemctl add-requires multi-user.target "$CLIENT_RQ" >/dev/null 2>&1 \
     || fail "19: systemctl add-requires multi-user.target $CLIENT_RQ"
+ln -s "../../../..$TEMPLATE" "/etc/systemd/system/multi-user.target.wants/$CLIENT_REL"
 printf '%s\n' '[Service]' 'ExecStart=/bin/sleep infinity' '[Install]' 'WantedBy=multi-user.target' \
     > "/etc/systemd/system/$CLIENT_OWN"
 systemctl daemon-reload
 systemctl enable "$CLIENT_OWN" >/dev/null 2>&1 || fail "19: systemctl enable $CLIENT_OWN"
-check "19: $CLIENT, $CLIENT_RT and $CLIENT_RQ have one enablement symlink each to the template" \
-    test "$(template_links | wc -l)" -eq 3
+check "19: $CLIENT, $CLIENT_RT, $CLIENT_RQ and $CLIENT_REL have one symlink each to the template" \
+    test "$(template_links | wc -l)" -eq 4
 check "19: $CLIENT_OWN is enabled" own_enabled
 apt_run remove mqvpn || fail "apt-get remove mqvpn"
 check "19: the removal stopped $CLIENT" client_inactive
-check "19: the removal left no enablement symlink to the template and kept $CLIENT_OWN enabled" \
+check "19: the removal left only the Requires= link to the template and kept $CLIENT_OWN enabled" \
     links_after_removal
 systemctl unmask --runtime "$CLIENT_RT" >/dev/null 2>&1 || true
 systemctl disable "$CLIENT_OWN" >/dev/null 2>&1 || true
-rm -f "/etc/systemd/system/$CLIENT_OWN"
+rm -f "/etc/systemd/system/$CLIENT_OWN" "/etc/systemd/system/multi-user.target.requires/$CLIENT_RQ" \
+    "/etc/systemd/system/multi-user.target.wants/$CLIENT_REL"
 rm -rf "/run/systemd/system/$CLIENT.d"
 systemctl daemon-reload
 purge_all
