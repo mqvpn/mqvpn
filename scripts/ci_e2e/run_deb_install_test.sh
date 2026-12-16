@@ -451,6 +451,21 @@ systemctl unmask --runtime "$CLIENT_RT" >/dev/null 2>&1 || true
 systemctl disable "$CLIENT_OWN" >/dev/null 2>&1 || true
 rm -f "/etc/systemd/system/$CLIENT_OWN" "/etc/systemd/system/multi-user.target.requires/$CLIENT_RQ" \
     "/etc/systemd/system/multi-user.target.wants/$CLIENT_REL"
+systemctl daemon-reload
+purge_all
+
+phase "19b: apt-get remove mqvpn under a policy-rc.d that returns 101 keeps a running client enabled"
+apt_run install "$RT" || fail "apt-get install mqvpn"
+systemctl daemon-reload
+systemctl enable --now "$CLIENT" >/dev/null 2>&1 || fail "19b: systemctl enable --now $CLIENT"
+printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
+chmod 755 /usr/sbin/policy-rc.d
+apt_run remove mqvpn || fail "apt-get remove mqvpn under policy-rc.d"
+rm -f /usr/sbin/policy-rc.d
+check "19b: $CLIENT still runs" client_active
+check "19b: $CLIENT keeps its enablement symlink" test -L "/etc/systemd/system/multi-user.target.wants/$CLIENT"
+systemctl stop "$CLIENT" >/dev/null 2>&1 || true
+rm -f "/etc/systemd/system/multi-user.target.wants/$CLIENT"
 rm -rf "/run/systemd/system/$CLIENT.d"
 systemctl daemon-reload
 purge_all
