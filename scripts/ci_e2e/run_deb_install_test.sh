@@ -6,8 +6,9 @@
 #
 # Run only on a disposable host with systemd (a CI runner): the test installs
 # and purges packages, starts mqvpn-server on UDP 10443, changes iptables and
-# sysctls, and adds a dummy interface. The numbers in the phase names are the
-# assertion numbers of the packaging plan.
+# sysctls, adds a dummy interface, and enables an mqvpn-client@ci instance
+# that runs a sleep. The numbers in the phase names are the assertion numbers
+# of the packaging plan.
 #
 # Usage: sudo scripts/ci_e2e/run_deb_install_test.sh DEB_DIR OLD_MQVPN_DEB
 #   DEB_DIR        the three debs of this build
@@ -27,6 +28,7 @@ CONF=/etc/mqvpn/server.conf
 CRT=/etc/mqvpn/server.crt
 KEY=/etc/mqvpn/server.key
 UNIT=mqvpn-server.service
+CLIENT=mqvpn-client@ci.service
 WORK=$(mktemp -d)
 LOG=$WORK/apt.log
 # Not under /tmp: the unit has PrivateTmp=true and would not see it.
@@ -58,6 +60,8 @@ cleanup() {
     ip link del mqvpnci0 2>/dev/null || true
     ip addr del 10.0.0.1/24 dev lo 2>/dev/null || true
     rm -rf "$WORK" "$CERT_DIR"
+    systemctl disable --now "$CLIENT" >/dev/null 2>&1 || true
+    rm -rf "/run/systemd/system/$CLIENT.d"
 }
 trap cleanup EXIT
 
@@ -86,6 +90,11 @@ wait_active() {
 }
 is_inactive() { ! systemctl --quiet is-active "$UNIT"; }
 is_enabled() { [ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" = enabled ]; }
+client_active() { systemctl --quiet is-active "$CLIENT"; }
+client_inactive() { ! client_active; }
+client_enabled() { [ "$(systemctl is-enabled "$CLIENT" 2>/dev/null)" = enabled ]; }
+client_unlinked() { ! ls /etc/systemd/system/*.wants/"$CLIENT" >/dev/null 2>&1; }
+client_pid() { systemctl show -p MainPID --value "$CLIENT"; }
 mode_is() { [ "$(stat -c %a "$1")" = "$2" ]; }
 conf_has() { grep -qxF "$1" "$CONF"; }
 auth_key() { sed -n '/^\[Auth\]/,/^\[/ s/^Key = //p' "$CONF"; }
@@ -367,6 +376,30 @@ check "17.5: libmqvpn.a is gone" test ! -e /usr/lib/libmqvpn.a
 check "17.5: the first install of mqvpn-server starts the server" wait_active
 purge_all
 rm -f "$CONF" "$CRT" "$KEY"
+
+# ── 19: removing mqvpn stops and disables the client instances ──────────────
+
+phase "19: a reinstall (prerm upgrade) leaves a client instance running; apt-get remove mqvpn stops and disables it"
+apt_run install "$RT" || fail "apt-get install mqvpn"
+# A stand-in for a connected client: the instance runs a sleep, so the test
+# needs no server, client configuration or TUN device.
+mkdir -p "/run/systemd/system/$CLIENT.d"
+printf '%s\n' '[Service]' 'ExecStartPre=' 'ExecStart=' 'ExecStart=/bin/sleep infinity' 'ReadWritePaths=' \
+    > "/run/systemd/system/$CLIENT.d/ci.conf"
+systemctl daemon-reload
+systemctl enable --now "$CLIENT" >/dev/null 2>&1 || fail "19: systemctl enable --now $CLIENT"
+check "19: $CLIENT is enabled" client_enabled
+check "19: $CLIENT is active" client_active
+CLIENT_PID=$(client_pid)
+apt_run install --reinstall "$RT" || fail "19: apt-get install --reinstall mqvpn"
+check "19: the reinstall left $CLIENT running" test "$(client_pid)" = "$CLIENT_PID"
+check "19: the reinstall left $CLIENT enabled" client_enabled
+apt_run remove mqvpn || fail "apt-get remove mqvpn"
+check "19: the removal stopped $CLIENT" client_inactive
+check "19: the removal left no enablement symlink of $CLIENT" client_unlinked
+rm -rf "/run/systemd/system/$CLIENT.d"
+systemctl daemon-reload
+purge_all
 
 echo ""
 echo "=== run_deb_install_test: PASS ==="
