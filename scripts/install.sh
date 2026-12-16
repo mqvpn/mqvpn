@@ -114,20 +114,29 @@ done
 
 # --- Uninstall ---
 do_uninstall() {
-    local template link
+    local template link running unit
     info "Stopping mqvpn-server..."
     systemctl stop mqvpn-server 2>/dev/null || true
     systemctl disable mqvpn-server 2>/dev/null || true
 
-    # Each client takes its routes down and restores DNS as it stops. Then
-    # remove the links that enable instances of the template removed below
-    # (systemctl enable, also with --runtime): those in a .wants directory
-    # that resolve to it. systemctl disable would leave the links of a masked
-    # instance, and would also disable a unit file of the admin's own that
-    # has an instance name. A .requires link stays, so that a unit that
-    # requires the VPN keeps failing to start without it.
+    # Each client takes its routes down and restores DNS as it stops; one
+    # that cannot exits with an error, which leaves its unit failed: say so,
+    # since its files are about to go. Then remove the links that enable
+    # instances of the template removed below (systemctl enable, also with
+    # --runtime): those in a .wants directory that resolve to it. systemctl
+    # disable would leave the links of a masked instance, and would also
+    # disable a unit file of the admin's own that has an instance name. A
+    # .requires link stays, so that a unit that requires the VPN keeps
+    # failing to start without it.
     info "Stopping the mqvpn-client@ instances..."
+    running=$(systemctl list-units --plain --no-legend --state=active 'mqvpn-client@*.service' 2>/dev/null \
+        | cut -d ' ' -f 1) || running=""
     systemctl stop 'mqvpn-client@*.service' 2>/dev/null || true
+    for unit in $running; do
+        if systemctl --quiet is-failed "$unit"; then
+            warn "$unit failed as it stopped, so its cleanup may be incomplete: see journalctl -u $unit"
+        fi
+    done
     template=$(readlink -f /lib/systemd/system/mqvpn-client@.service)
     for link in /etc/systemd/system/*.wants/mqvpn-client@?*.service \
         /run/systemd/system/*.wants/mqvpn-client@?*.service; do

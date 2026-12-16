@@ -25,6 +25,10 @@ CLIENT_RT=mqvpn-client@ci-runtime.service
 CLIENT_RQ=mqvpn-client@ci-requires.service
 CLIENT_REL=mqvpn-client@ci-relative.service
 CLIENT_OWN=mqvpn-client@ci-own.service
+# Started, and exits with an error when stopped, as a client does whose
+# cleanup fails.
+CLIENT_FAIL=mqvpn-client@ci-fail.service
+OUT=$(mktemp)
 MADE_ETC=0
 
 pass() { echo "OK: $1"; }
@@ -45,7 +49,8 @@ cleanup() {
     systemctl unmask --runtime "$CLIENT_RT" >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/*.wants/mqvpn-client@ci* /etc/systemd/system/*.requires/mqvpn-client@ci* \
         /run/systemd/system/*.wants/mqvpn-client@ci* "/etc/systemd/system/$CLIENT_OWN" "$TEMPLATE"
-    rm -rf "/run/systemd/system/$CLIENT.d"
+    rm -rf "/run/systemd/system/$CLIENT.d" "/run/systemd/system/$CLIENT_FAIL.d" "$OUT"
+    systemctl reset-failed "$CLIENT_FAIL" >/dev/null 2>&1 || true
     if [ "$MADE_ETC" = 1 ]; then rm -rf /etc/mqvpn; fi
     systemctl daemon-reload || true
 }
@@ -59,6 +64,8 @@ client_active() { systemctl --quiet is-active "$CLIENT"; }
 client_inactive() { ! client_active; }
 client_enabled() { [ "$(systemctl is-enabled "$CLIENT" 2>/dev/null)" = enabled ]; }
 own_enabled() { [ -L "/etc/systemd/system/multi-user.target.wants/$CLIENT_OWN" ]; }
+out_has() { grep -qF "$1" "$OUT"; }
+out_lacks() { ! out_has "$1"; }
 # The symlinks to the client template in the .wants and .requires
 # directories, persistent and runtime.
 template_links() {
@@ -108,15 +115,31 @@ systemctl add-requires multi-user.target "$CLIENT_RQ" >/dev/null 2>&1 \
     || fail "systemctl add-requires multi-user.target $CLIENT_RQ"
 ln -s "../../../..$TEMPLATE" "/etc/systemd/system/multi-user.target.wants/$CLIENT_REL"
 systemctl enable "$CLIENT_OWN" >/dev/null 2>&1 || fail "systemctl enable $CLIENT_OWN"
+mkdir -p "/run/systemd/system/$CLIENT_FAIL.d"
+cat > "/run/systemd/system/$CLIENT_FAIL.d/ci.conf" <<'EOF'
+[Service]
+ExecStartPre=
+ExecStart=
+ExecStart=/bin/sh -c 'trap "exit 1" TERM; sleep infinity & wait'
+ReadWritePaths=
+EOF
+systemctl daemon-reload
+systemctl start "$CLIENT_FAIL" >/dev/null 2>&1 || fail "systemctl start $CLIENT_FAIL"
+check "$CLIENT_FAIL is active" systemctl --quiet is-active "$CLIENT_FAIL"
 check "$CLIENT is enabled" client_enabled
 check "$CLIENT is active" client_active
 check "$CLIENT, $CLIENT_RT, $CLIENT_RQ and $CLIENT_REL have one symlink each to the template" \
     test "$(template_links | wc -l)" -eq 4
 check "$CLIENT_OWN is enabled" own_enabled
 
-bash "$ROOT/scripts/install.sh" --uninstall || fail "install.sh --uninstall exited with $?"
+rc=0
+bash "$ROOT/scripts/install.sh" --uninstall > "$OUT" 2>&1 || rc=$?
+cat "$OUT"
+[ "$rc" -eq 0 ] || fail "install.sh --uninstall exited with $rc"
 check "the uninstall removed the template" test ! -e "$TEMPLATE"
 check "the uninstall stopped $CLIENT" client_inactive
+check "the uninstall said that $CLIENT_FAIL failed as it stopped" out_has "$CLIENT_FAIL failed as it stopped"
+check "the uninstall said nothing about $CLIENT" out_lacks "$CLIENT failed"
 check "the uninstall left only the Requires= link to the template and kept $CLIENT_OWN enabled" \
     links_after_uninstall
 
