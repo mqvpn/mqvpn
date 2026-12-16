@@ -5,9 +5,9 @@
 
 #include "addr_pool.h"
 #include "server_cid.h"
-#include "platform/linux/server_mt_ring.h"
-#include "platform/linux/server_mt_route.h"
-#include "platform/linux/server_mt_ctrl.h"
+#include "platform/linux/mt/server_mt_ring.h"
+#include "platform/linux/mt/server_mt_route.h"
+#include "platform/linux/mt/server_mt_ctrl.h"
 
 #include <arpa/inet.h>
 #include <assert.h>

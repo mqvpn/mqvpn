@@ -1606,6 +1606,23 @@ test_phase_j_fixed_ip() {
     # Step 1: fresh netns, alice reserved, bob dynamic.
     bench_cleanup
     bench_setup_netns
+    if [[ "${MQVPN_E2E_WORKERS:-1}" -gt 1 ]]; then
+        # A fixed address can belong to another worker's TUN shard.
+        if start_server_with_flags "$server_log" --auth-key "$_BENCH_PSK" \
+            --control-port "$CTRL_PORT" --user alice:secret_a:10.0.0.50 \
+            >"${LOG_DIR}/phase_j_refusal.log" 2>&1; then
+            echo "  J: multi-worker server accepted a fixed IP at startup"
+            return 1
+        fi
+        _phase_j_log_has "$server_log" 'cannot be combined with a fixed user IP' \
+            "J multi-worker startup refusal" || return 1
+        start_server_with_flags "$server_log" --auth-key "$_BENCH_PSK" \
+            --control-port "$CTRL_PORT" || return 1
+        _phase_j_add_user false '{"cmd":"add_user","name":"alice","key":"secret_a","ip":"10.0.0.50"}' || return 1
+        _phase_j_add_user true '{"cmd":"add_user","name":"alice","key":"secret_a"}' || return 1
+        return 0
+    fi
+
     start_server_with_flags "$server_log" \
         --auth-key "$_BENCH_PSK" --control-port "$CTRL_PORT" \
         --user alice:secret_a:10.0.0.50 --user bob:secret_b \

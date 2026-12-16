@@ -5,9 +5,9 @@
  * server_mt_ctrl.h — merge rules for the control API in multi-worker mode.
  *
  * Every worker runs its own mqvpn_server_t with its own user table and
- * clients, so the control backend in server_mt.c asks each worker in turn and
+ * clients, so the control backend in control.c asks each worker in turn and
  * combines the answers with these helpers. They are pure functions, kept out
- * of server_mt.c so they can be unit-tested without xquic.
+ * of control.c so they can be unit-tested without xquic.
  */
 
 #ifndef MQVPN_SERVER_MT_CTRL_H

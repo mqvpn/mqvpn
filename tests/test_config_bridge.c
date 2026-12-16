@@ -2,19 +2,22 @@
 // Copyright (c) 2026 mp0rta and mqvpn contributors
 
 /*
- * test_config_bridge.c — parity test for the shared CLI→library config
- * bridge (mqvpn_platform_apply_client_config, src/platform/
- * client_config_bridge.c).
+ * test_config_bridge.c — parity tests for the shared CLI→library config
+ * bridges: mqvpn_platform_apply_client_config (src/platform/
+ * client_config_bridge.c) and the Linux server bridge (src/platform/linux/
+ * server_config_bridge.c).
  *
- * Pins the forwarding of every common field, so a knob added to
- * mqvpn_client_cfg_t but not to the bridge fails here instead of being
- * dropped silently. Reads the built config through mqvpn_internal.h.
+ * Pins the forwarding of every common field, so a knob added to a CLI config
+ * but not to its bridge fails here instead of being dropped silently. Reads
+ * the built config through mqvpn_internal.h.
  */
 #include "libmqvpn.h"
 #include "mqvpn_internal.h"
 #include "vpn_client.h"
+#include "platform/linux/server_config_bridge.h"
 #include "mqvpn_config_rules.h"
 
+#include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -248,9 +251,97 @@ test_each_refusal_reported(void)
     }
 }
 
+/* The same server settings must reach each engine before sharding. */
+static void
+test_server_config(void)
+{
+    mqvpn_user_spec_t users[2] = {
+        {.name = "alice", .key = "one", .ip = "10.7.0.5"},
+        {.name = "bob", .key = "two", .ip = ""},
+    };
+    mqvpn_server_cfg_t cfg = {
+        .listen_addr = "192.0.2.1",
+        .listen_port = 8443,
+        .subnet = "10.7.0.0/24",
+        .subnet6 = "fd12::/64",
+        .cert_file = "server.crt",
+        .key_file = "server.key",
+        .auth_key = "test-key",
+        .n_users = 2,
+        .max_clients = 37,
+        .scheduler = MQVPN_SCHED_FAILOVER,
+        .redundant_dedup = 0,
+        .bbr2_fast_convergence = 0,
+        .bbr2_rttvar_compensation = 0,
+        .allow_client_scheduler = 1,
+        .cc = 1,
+        .reinjection = 1,
+        .reinj_srtt_factor_pct = 111,
+        .reinj_hard_deadline_ms = 502,
+        .reinj_deadline_lower_bound_ms = 21,
+        .init_max_path_id = 17,
+        .tun_mtu = 1400,
+        .path_mtu = 1492,
+        .pmtud = 1,
+        .udp_gso = 0,
+        .log_level = MQVPN_LOG_WARN,
+    };
+    cfg.users = users;
+    mqvpn_reorder_config_default(&cfg.reorder);
+    mqvpn_hybrid_config_default(&cfg.hybrid);
+    cfg.reorder.max_wait_ms = 33;
+    cfg.hybrid.tcp_max_flows = 77;
+
+    mqvpn_config_t *lc = linux_server_config_new(&cfg);
+    if (!lc) {
+        g_fail++;
+        fprintf(stderr, "FAIL: linux_server_config_new\n");
+        return;
+    }
+    ASSERT_EQ_STR(lc->listen_addr, "192.0.2.1", "server listen_addr");
+    ASSERT_EQ_STR(lc->subnet, "10.7.0.0/24", "server subnet");
+    ASSERT_EQ_STR(lc->subnet6, "fd12::/64", "server subnet6");
+    ASSERT_EQ_STR(lc->tls_cert, "server.crt", "server tls_cert");
+    ASSERT_EQ_STR(lc->tls_key, "server.key", "server tls_key");
+    ASSERT_EQ_STR(lc->auth_key, "test-key", "server auth_key");
+    ASSERT_EQ_STR(lc->users[1].name, "bob", "server users[1].name");
+    ASSERT_EQ_STR(lc->users[1].key, "two", "server users[1].key");
+    ASSERT_EQ_INT(lc->listen_port, 8443, "server listen_port");
+    ASSERT_EQ_INT(lc->n_users, 2, "server n_users");
+    ASSERT_EQ_INT(lc->max_clients, 37, "server max_clients");
+    ASSERT_EQ_INT(lc->scheduler, MQVPN_SCHED_FAILOVER, "server scheduler");
+    ASSERT_EQ_INT(lc->allow_client_scheduler, 1, "server allow_client_scheduler");
+    ASSERT_EQ_INT(lc->cc, 1, "server cc");
+    ASSERT_EQ_INT(lc->reinjection, 1, "server reinjection");
+    ASSERT_EQ_INT(lc->reinj_srtt_factor_pct, 111, "server reinj_srtt_factor_pct");
+    ASSERT_EQ_INT(lc->reinj_hard_deadline_ms, 502, "server reinj_hard_deadline_ms");
+    ASSERT_EQ_INT(lc->reinj_deadline_lower_bound_ms, 21,
+                  "server reinj_deadline_lower_bound_ms");
+    ASSERT_EQ_INT(lc->init_max_path_id, 17, "server init_max_path_id");
+    ASSERT_EQ_INT(lc->tun_mtu, 1400, "server tun_mtu");
+    ASSERT_EQ_INT(lc->path_mtu, 1492, "server path_mtu");
+    ASSERT_EQ_INT(lc->pmtud, 1, "server pmtud");
+    ASSERT_EQ_INT(lc->udp_gso, 0, "server udp_gso");
+    ASSERT_EQ_INT(lc->log_level, MQVPN_LOG_WARN, "server log_level");
+    ASSERT_EQ_INT(lc->reorder.max_wait_ms, 33, "server reorder.max_wait_ms");
+    ASSERT_EQ_INT(lc->hybrid.tcp_max_flows, 77, "server hybrid.tcp_max_flows");
+    ASSERT_EQ_INT(lc->users[0].ip4, htonl(0x0a070005), "server fixed IP");
+    ASSERT_EQ_INT(lc->users[1].ip4, 0, "server dynamic IP");
+    ASSERT_EQ_INT(lc->redundant_dedup, 0, "server redundant_dedup");
+    ASSERT_EQ_INT(lc->bbr2_fast_convergence, 0, "server bbr2_fast_convergence");
+    ASSERT_EQ_INT(lc->bbr2_rttvar_compensation, 0, "server bbr2_rttvar_compensation");
+    mqvpn_config_free(lc);
+
+    memcpy(users[1].ip, users[0].ip, sizeof(users[1].ip));
+    lc = linux_server_config_new(&cfg);
+    ASSERT_EQ_INT(lc == NULL, 1, "server rejects duplicate fixed IP");
+    if (lc) mqvpn_config_free(lc);
+}
+
 int
 main(void)
 {
+    test_server_config();
     test_all_fields_forwarded();
     test_defaults_and_fallbacks();
     test_pin();
