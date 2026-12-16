@@ -114,9 +114,27 @@ done
 
 # --- Uninstall ---
 do_uninstall() {
+    local template link
     info "Stopping mqvpn-server..."
     systemctl stop mqvpn-server 2>/dev/null || true
     systemctl disable mqvpn-server 2>/dev/null || true
+
+    # Each client takes its routes down and restores DNS as it stops. Then
+    # remove the links that enable instances of the template removed below
+    # (systemctl enable, also with --runtime): those in a .wants directory
+    # that resolve to it. systemctl disable would leave the links of a masked
+    # instance, and would also disable a unit file of the admin's own that
+    # has an instance name. A .requires link stays, so that a unit that
+    # requires the VPN keeps failing to start without it.
+    info "Stopping the mqvpn-client@ instances..."
+    systemctl stop 'mqvpn-client@*.service' 2>/dev/null || true
+    template=$(readlink -f /lib/systemd/system/mqvpn-client@.service)
+    for link in /etc/systemd/system/*.wants/mqvpn-client@?*.service \
+        /run/systemd/system/*.wants/mqvpn-client@?*.service; do
+        if [ -L "$link" ] && [ "$(readlink -f "$link")" = "$template" ]; then
+            rm -f "$link"
+        fi
+    done
 
     info "Removing files..."
     rm -f "$INSTALL_PREFIX/bin/mqvpn"
