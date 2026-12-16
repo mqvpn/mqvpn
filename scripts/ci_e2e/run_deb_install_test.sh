@@ -36,6 +36,9 @@ CLIENT_RT=mqvpn-client@ci-runtime.service
 CLIENT_RQ=mqvpn-client@ci-requires.service
 CLIENT_REL=mqvpn-client@ci-relative.service
 CLIENT_OWN=mqvpn-client@ci-own.service
+# Started, and exits with an error when stopped, as a client does whose
+# cleanup fails.
+CLIENT_FAIL=mqvpn-client@ci-fail.service
 TEMPLATE=/usr/lib/systemd/system/mqvpn-client@.service
 WORK=$(mktemp -d)
 LOG=$WORK/apt.log
@@ -74,7 +77,8 @@ cleanup() {
     systemctl disable "$CLIENT_RQ" "$CLIENT_OWN" >/dev/null 2>&1 || true
     rm -f "/etc/systemd/system/$CLIENT_OWN" "/etc/systemd/system/multi-user.target.requires/$CLIENT_RQ" \
         "/etc/systemd/system/multi-user.target.wants/$CLIENT_REL"
-    rm -rf "/run/systemd/system/$CLIENT.d"
+    rm -rf "/run/systemd/system/$CLIENT.d" "/run/systemd/system/$CLIENT_FAIL.d"
+    systemctl reset-failed "$CLIENT_FAIL" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -144,6 +148,7 @@ nat_rule_count() {
 nat_rule_present() { local n; n=$(nat_rule_count) && [ "$n" -gt 0 ]; }
 nat_rule_absent() { local n; n=$(nat_rule_count) && [ "$n" -eq 0 ]; }
 log_has() { grep -qF "$1" "$LOG"; }
+log_lacks() { ! log_has "$1"; }
 # ldd -r exits 0 when it reports an undefined symbol, so read its output.
 no_undefined_symbols() { local out; out=$(ldd -r "$1" 2>&1) || return 1; ! grep -q 'undefined symbol' <<< "$out"; }
 main_pid() { systemctl show -p MainPID --value "$UNIT"; }
@@ -427,6 +432,17 @@ systemctl daemon-reload
 systemctl enable --now "$CLIENT" >/dev/null 2>&1 || fail "19: systemctl enable --now $CLIENT"
 check "19: $CLIENT is enabled" client_enabled
 check "19: $CLIENT is active" client_active
+mkdir -p "/run/systemd/system/$CLIENT_FAIL.d"
+cat > "/run/systemd/system/$CLIENT_FAIL.d/ci.conf" <<'EOF'
+[Service]
+ExecStartPre=
+ExecStart=
+ExecStart=/bin/sh -c 'trap "exit 1" TERM; sleep infinity & wait'
+ReadWritePaths=
+EOF
+systemctl daemon-reload
+systemctl start "$CLIENT_FAIL" >/dev/null 2>&1 || fail "19: systemctl start $CLIENT_FAIL"
+check "19: $CLIENT_FAIL is active" systemctl --quiet is-active "$CLIENT_FAIL"
 CLIENT_PID=$(client_pid)
 apt_run install --reinstall "$RT" || fail "19: apt-get install --reinstall mqvpn"
 check "19: the reinstall left $CLIENT running" test "$(client_pid)" = "$CLIENT_PID"
@@ -445,10 +461,15 @@ check "19: $CLIENT, $CLIENT_RT, $CLIENT_RQ and $CLIENT_REL have one symlink each
 check "19: $CLIENT_OWN is enabled" own_enabled
 apt_run remove mqvpn || fail "apt-get remove mqvpn"
 check "19: the removal stopped $CLIENT" client_inactive
+check "19: the removal said that $CLIENT_FAIL failed as it stopped" \
+    log_has "mqvpn: $CLIENT_FAIL failed as it stopped"
+check "19: the removal said nothing about $CLIENT" log_lacks "mqvpn: $CLIENT "
 check "19: the removal left only the Requires= link to the template and kept $CLIENT_OWN enabled" \
     links_after_removal
 systemctl unmask --runtime "$CLIENT_RT" >/dev/null 2>&1 || true
 systemctl disable "$CLIENT_OWN" >/dev/null 2>&1 || true
+systemctl reset-failed "$CLIENT_FAIL" >/dev/null 2>&1 || true
+rm -rf "/run/systemd/system/$CLIENT_FAIL.d"
 rm -f "/etc/systemd/system/$CLIENT_OWN" "/etc/systemd/system/multi-user.target.requires/$CLIENT_RQ" \
     "/etc/systemd/system/multi-user.target.wants/$CLIENT_REL"
 systemctl daemon-reload

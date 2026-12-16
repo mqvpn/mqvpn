@@ -9,8 +9,16 @@ set -e
 # stops the server.
 if [ "$1" = remove ]; then
     if [ -d /run/systemd/system ]; then
-        # Each client takes its routes down and restores DNS as it stops.
+        running=$(systemctl list-units --plain --no-legend --state=active 'mqvpn-client@*.service' | cut -d ' ' -f 1)
+        # Each client takes its routes down and restores DNS as it stops. One
+        # that cannot exits with an error, which leaves its unit failed: say
+        # so, since its files are about to go.
         deb-systemd-invoke stop 'mqvpn-client@*.service' >/dev/null || true
+        for unit in $running; do
+            if systemctl --quiet is-failed "$unit"; then
+                echo "mqvpn: $unit failed as it stopped, so its cleanup may be incomplete: see journalctl -u $unit" >&2
+            fi
+        done
     fi
     # Remove the links that enable instances of the template that this
     # package removes (systemctl enable, also with --runtime): those in a
