@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 mp0rta and mqvpn contributors
+
+set -e
+
+# Not on upgrade: the clients keep running. Not on deconfigure either: the
+# files stay, and nothing would start the clients again. mqvpn-server's prerm
+# stops the server.
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    # Each client takes its routes down and restores DNS as it stops.
+    deb-systemd-invoke stop 'mqvpn-client@*.service' >/dev/null || true
+    # Disable the instances that the admin enabled, so that no enablement
+    # symlink is left pointing at the removed template. deb-systemd-helper
+    # disables only the units that it enabled itself.
+    for link in /etc/systemd/system/*.wants/mqvpn-client@?*.service; do
+        [ -e "$link" ] || [ -L "$link" ] || continue
+        systemctl disable "$(basename "$link")" >/dev/null 2>&1 || true
+    done
+fi
+
+exit 0
