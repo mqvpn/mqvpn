@@ -15,8 +15,3 @@ mqvpn: shared-library-lacks-version usr/lib/libxquic.so libxquic.so
 # The programs are documented by their --help and on https://docs.mqvpn.org/.
 mqvpn: no-manual-page [usr/bin/mqvpn]
 mqvpn: no-manual-page [usr/bin/mqvpnctl]
-
-# The prerm calls systemctl to disable the mqvpn-client@ instances that the
-# admin enabled: deb-systemd-helper disables only the units that it enabled
-# itself.
-mqvpn: maintainer-script-calls-systemctl [prerm:*]

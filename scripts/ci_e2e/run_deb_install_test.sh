@@ -29,9 +29,12 @@ CRT=/etc/mqvpn/server.crt
 KEY=/etc/mqvpn/server.key
 UNIT=mqvpn-server.service
 CLIENT=mqvpn-client@ci.service
-# Two more instances, linked at runtime and with Requires=, never started.
+# Two more instances, enabled and masked at runtime and linked with Requires=,
+# and a unit file of the admin's own with an instance name; none started.
 CLIENT_RT=mqvpn-client@ci-runtime.service
 CLIENT_RQ=mqvpn-client@ci-requires.service
+CLIENT_OWN=mqvpn-client@ci-own.service
+TEMPLATE=/usr/lib/systemd/system/mqvpn-client@.service
 WORK=$(mktemp -d)
 LOG=$WORK/apt.log
 # Not under /tmp: the unit has PrivateTmp=true and would not see it.
@@ -64,8 +67,10 @@ cleanup() {
     ip addr del 10.0.0.1/24 dev lo 2>/dev/null || true
     rm -rf "$WORK" "$CERT_DIR"
     systemctl disable --now "$CLIENT" >/dev/null 2>&1 || true
+    systemctl unmask --runtime "$CLIENT_RT" >/dev/null 2>&1 || true
     systemctl disable --runtime "$CLIENT_RT" >/dev/null 2>&1 || true
-    systemctl disable "$CLIENT_RQ" >/dev/null 2>&1 || true
+    systemctl disable "$CLIENT_RQ" "$CLIENT_OWN" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/$CLIENT_OWN"
     rm -rf "/run/systemd/system/$CLIENT.d"
 }
 trap cleanup EXIT
@@ -98,18 +103,29 @@ is_enabled() { [ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" = enabled ]; }
 client_active() { systemctl --quiet is-active "$CLIENT"; }
 client_inactive() { ! client_active; }
 client_enabled() { [ "$(systemctl is-enabled "$CLIENT" 2>/dev/null)" = enabled ]; }
-# The enablement symlinks of mqvpn-client@ instances, persistent and runtime.
-client_links() {
+# The enablement symlinks to the client template, persistent and runtime.
+template_links() {
     local link
     for link in /etc/systemd/system/*.wants/mqvpn-client@* /etc/systemd/system/*.requires/mqvpn-client@* \
         /run/systemd/system/*.wants/mqvpn-client@* /run/systemd/system/*.requires/mqvpn-client@*; do
-        if [ -e "$link" ] || [ -L "$link" ]; then echo "$link"; fi
+        if [ "$(readlink "$link")" = "$TEMPLATE" ]; then echo "$link"; fi
     done
 }
-no_client_links() {
-    local links
-    links=$(client_links)
-    [ -z "$links" ] || { echo "left behind: ${links//$'\n'/ }"; return 1; }
+own_enabled() { [ -L "/etc/systemd/system/multi-user.target.wants/$CLIENT_OWN" ]; }
+# After the removal: no link to the template, and the admin's own unit still
+# enabled. Says what is wrong.
+links_after_removal() {
+    local links rc=0
+    links=$(template_links)
+    if [ -n "$links" ]; then
+        echo "left behind: ${links//$'\n'/ }"
+        rc=1
+    fi
+    if ! own_enabled; then
+        echo "$CLIENT_OWN is no longer enabled"
+        rc=1
+    fi
+    return "$rc"
 }
 client_pid() { systemctl show -p MainPID --value "$CLIENT"; }
 mode_is() { [ "$(stat -c %a "$1")" = "$2" ]; }
@@ -412,13 +428,23 @@ apt_run install --reinstall "$RT" || fail "19: apt-get install --reinstall mqvpn
 check "19: the reinstall left $CLIENT running" test "$(client_pid)" = "$CLIENT_PID"
 check "19: the reinstall left $CLIENT enabled" client_enabled
 systemctl enable --runtime "$CLIENT_RT" >/dev/null 2>&1 || fail "19: systemctl enable --runtime $CLIENT_RT"
+systemctl mask --runtime "$CLIENT_RT" >/dev/null 2>&1 || fail "19: systemctl mask --runtime $CLIENT_RT"
 systemctl add-requires multi-user.target "$CLIENT_RQ" >/dev/null 2>&1 \
     || fail "19: systemctl add-requires multi-user.target $CLIENT_RQ"
-check "19: $CLIENT, $CLIENT_RT and $CLIENT_RQ have one enablement symlink each" \
-    test "$(client_links | wc -l)" -eq 3
+printf '%s\n' '[Service]' 'ExecStart=/bin/sleep infinity' '[Install]' 'WantedBy=multi-user.target' \
+    > "/etc/systemd/system/$CLIENT_OWN"
+systemctl daemon-reload
+systemctl enable "$CLIENT_OWN" >/dev/null 2>&1 || fail "19: systemctl enable $CLIENT_OWN"
+check "19: $CLIENT, $CLIENT_RT and $CLIENT_RQ have one enablement symlink each to the template" \
+    test "$(template_links | wc -l)" -eq 3
+check "19: $CLIENT_OWN is enabled" own_enabled
 apt_run remove mqvpn || fail "apt-get remove mqvpn"
 check "19: the removal stopped $CLIENT" client_inactive
-check "19: the removal left no enablement symlink of an mqvpn-client@ instance" no_client_links
+check "19: the removal left no enablement symlink to the template and kept $CLIENT_OWN enabled" \
+    links_after_removal
+systemctl unmask --runtime "$CLIENT_RT" >/dev/null 2>&1 || true
+systemctl disable "$CLIENT_OWN" >/dev/null 2>&1 || true
+rm -f "/etc/systemd/system/$CLIENT_OWN"
 rm -rf "/run/systemd/system/$CLIENT.d"
 systemctl daemon-reload
 purge_all
