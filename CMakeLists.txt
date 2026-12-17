@@ -554,6 +554,18 @@ if(NOT ANDROID_CROSS_COMPILE)
     endif()
 endif()
 
+# ---------- mqvpn_mobile_reactor: the iOS extension's reactor ----------
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # Platform code: kept out of mqvpn_lib, which has no event loop.
+    add_library(mqvpn_mobile_reactor STATIC
+        src/platform/mobile/reactor.c
+        src/platform/mobile/reactor_darwin.c
+        src/platform/mobile/utun_fd.c)
+    target_include_directories(mqvpn_mobile_reactor PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/include)
+endif()
+
 # Everything below requires libevent and a platform layer — skip for Android
 if(NOT ANDROID_CROSS_COMPILE)
 
