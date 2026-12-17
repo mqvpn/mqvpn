@@ -184,6 +184,18 @@ bad_initial(uint8_t *b, size_t size)
     memcpy(b, hdr, sizeof(hdr));
 }
 
+/* xquic logs this when the short Initial of step 5 closes the connection that
+ * the full-size one left unaccepted; that close raises conn_closing. */
+static int g_short_initial_closed;
+
+static void
+svr_log(mqvpn_log_level_t level, const char *msg, void *user_ctx)
+{
+    (void)level;
+    (void)user_ctx;
+    if (strstr(msg, "initial size too small")) g_short_initial_closed = 1;
+}
+
 int
 main(void)
 {
@@ -222,6 +234,7 @@ main(void)
     mqvpn_server_callbacks_t cbs = MQVPN_SERVER_CALLBACKS_INIT;
     cbs.tun_output = svr_tun_output;
     cbs.tunnel_config_ready = svr_tunnel_config_ready;
+    cbs.log = svr_log;
 
     mqvpn_server_t *svr = mqvpn_server_new(cfg, &cbs, NULL);
     mqvpn_config_free(cfg);
@@ -358,23 +371,33 @@ main(void)
     /* 5. A full-size bad_initial leaves a connection unaccepted; a short
      * datagram to it is then a protocol violation, and xquic reports the
      * connection closing (conn_closing) before cb_accept ever ran. */
+    int rc = 0;
     uint8_t raw[1200];
     const size_t raw_len[] = {sizeof(raw), 100};
     for (int i = 0; i < 2; i++) {
         bad_initial(raw, raw_len[i]);
-        sendto(cli_fd, raw, raw_len[i], 0, (struct sockaddr *)&svr_addr,
-               sizeof(svr_addr));
         struct pollfd pfd = {.fd = svr_fd, .events = POLLIN};
-        poll(&pfd, 1, 1000);
+        if (sendto(cli_fd, raw, raw_len[i], 0, (struct sockaddr *)&svr_addr,
+                   sizeof(svr_addr)) != (ssize_t)raw_len[i] ||
+            poll(&pfd, 1, 1000) != 1) {
+            printf("  probe %d did not reach the server                           FAIL\n",
+                   i);
+            rc = 1;
+            break;
+        }
         mqvpn_bind_posix_server_drain(svr_tctx, svr, 64);
         mqvpn_server_tick(svr);
     }
-    printf("  server survived conn_closing before accept                  PASS\n");
+    if (g_short_initial_closed) {
+        printf("  server survived conn_closing before accept                  PASS\n");
+    } else {
+        printf("  server did not close the unaccepted connection              FAIL\n");
+        rc = 1;
+    }
 
     /* 6. Assert: reaching here at all means the server did NOT crash on the
      * hostile pre-accept send. The observed close datagram proves the
      * (formerly type-confused) write path ran with a valid connection. */
-    int rc = 0;
     if (svr_close_datagrams > 0) {
         printf("  server survived hostile no-ALPN probe (close datagrams=%d)   PASS\n",
                svr_close_datagrams);
