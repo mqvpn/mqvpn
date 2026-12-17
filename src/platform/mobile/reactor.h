@@ -99,20 +99,24 @@ mqvpn_path_handle_t mqvpn_mobile_reactor_take_bad_fd(mqvpn_mobile_reactor_t *r);
 
 /* Pick a FREE entry, which stays unmarked (still FREE) until the library
  * returns, then build a posix bind ctx on the BORROWED fd (udp_gso =
- * gso_policy, udp_gro = gro_policy, 7 MiB buffer request, tag = iface) and
- * register it with mqvpn_client_add_path(). Returns the library handle
- * (>= 0; the entry is ATTACHED whatever the activation outcome was — the
- * ctx is library-owned and the path is kept), or -1: table full (nothing
- * built), bind construction failure, or the library refusing the path (the
- * ctx is freed here, the entry left FREE). The fd is never touched on
- * failure: the caller closes it. No reactor call may re-enter from a callback
- * the library fires synchronously inside add_path (a path_event, say): the
- * entry is not marked yet, so a nested add_path would pick it again and a
- * call for this handle would not find it. */
+ * gso_policy, udp_gro = gro_policy, 7 MiB buffer request, tag = iface),
+ * watch the fd, and register it with mqvpn_client_add_path(). Returns the
+ * library handle (>= 0; the entry is ATTACHED whatever the activation
+ * outcome was — the ctx is library-owned and the path is kept), or -1:
+ * table full (nothing built), bind construction failure, an fd the OS half
+ * cannot watch (WARN), or the library refusing the path (the fd unwatched,
+ * the ctx freed here, the entry left FREE). outcome may be NULL; it is
+ * written only when a handle is returned, with the library's activation
+ * outcome. The fd is never touched on failure: the caller closes it. No
+ * reactor call may re-enter from a callback the library fires synchronously
+ * inside add_path (a path_event, say): the entry is not marked yet, so a
+ * nested add_path would pick it again and a call for this handle would not
+ * find it. */
 mqvpn_path_handle_t mqvpn_mobile_reactor_add_path(mqvpn_mobile_reactor_t *r,
                                                   mqvpn_client_t *client, int fd,
                                                   const char *iface, int gso_policy,
-                                                  int gro_policy, uint32_t path_flags);
+                                                  int gro_policy, uint32_t path_flags,
+                                                  mqvpn_add_path_outcome_t *outcome);
 
 /* mqvpn_client_remove_path() for every entry that is not FREE or POISONED
  * (ATTACHED, INVALID or already DETACHED — the library call is idempotent);
@@ -150,17 +154,21 @@ int mqvpn_mobile_reactor_set_tun(mqvpn_mobile_reactor_t *r, mqvpn_client_t *clie
                                  int fd);
 
 /* The client's tun_output callback: one write() to the TUN, nothing while
- * there is none. A packet the kernel refuses is dropped; the first such
- * error on a TUN is logged (EAGAIN is not: nothing is wrong with the TUN). */
+ * there is none. Every packet handed to a TUN is counted once, as written or
+ * as dropped (client_destroy logs the counts). A packet the kernel refuses is
+ * dropped; the first such error on a TUN is logged (a full queue is not:
+ * nothing is wrong with the TUN). */
 void mqvpn_mobile_reactor_tun_write(mqvpn_mobile_reactor_t *r, const uint8_t *pkt,
                                     size_t len);
 
 /* Whole-client teardown (the destroy contract of libmqvpn.h — the platform
  * quiesces RX, destroys, then closes its sockets): stop polling everything,
- * harvest every remaining ctx's RX counters (one log line of totals),
+ * harvest every remaining ctx's RX counters (one log line of totals), log
+ * the TUN counters (reactor: tun: written=W dropped=D),
  * mqvpn_client_destroy() (the library finalises every still-attached ctx),
- * then clear the table without dereferencing anything and forget the TUN. A
- * NULL client only clears the table and the TUN (no harvest, no log line).
+ * then clear the table without dereferencing anything, forget the TUN and
+ * zero the counters. A NULL client only stops polling and clears the table,
+ * the TUN and the counters (no harvest, no log line).
  * Afterwards the table is empty and wait(r, NULL, …) is legal again. */
 void mqvpn_mobile_reactor_client_destroy(mqvpn_mobile_reactor_t *r,
                                          mqvpn_client_t *client);
