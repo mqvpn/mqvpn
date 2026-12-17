@@ -14,10 +14,12 @@
  * (one receive = one datagram, so the 64-unit drain budget is exact).
  *
  * The TUN cases use a SOCK_SEQPACKET pair for the TUN (one read = one packet,
- * and a closed peer reads as end of file) and three link-time wrappers
- * (-Wl,--wrap in CMakeLists.txt) for what an unconnected client cannot
- * produce: backpressure, and a callback fired from inside a path drain. Each
- * wrapper is the real function unless a case arms it. */
+ * and a closed peer reads as end of file) and three wrappers for what an
+ * unconnected client cannot produce: backpressure, and a callback fired from
+ * inside a path drain. The reactor is compiled for this test with
+ * MOBILE_REACTOR_SEAM (CMakeLists.txt), which renames its calls to the
+ * __wrap_ functions below; this file calls the real ones. Each wrapper is the
+ * real function unless a case arms it. */
 
 #include "reactor.h"
 
@@ -182,12 +184,7 @@ path_bytes_rx(mqvpn_client_t *c, mqvpn_path_handle_t h)
     return 0;
 }
 
-/* ── link-time wrappers (TUN cases) ── */
-
-int __real_mqvpn_client_get_interest(const mqvpn_client_t *c, mqvpn_interest_t *out);
-int __real_mqvpn_client_on_tun_packet(mqvpn_client_t *c, const uint8_t *pkt, size_t len);
-int __real_mqvpn_bind_posix_path_drain(void *ctx, mqvpn_client_t *client,
-                                       mqvpn_path_handle_t handle, int budget);
+/* ── wrappers the reactor calls (TUN cases) ── */
 
 #define SEAM_FED_MAX 128
 static struct {
@@ -208,7 +205,7 @@ seam_reset(void)
 int
 __wrap_mqvpn_client_get_interest(const mqvpn_client_t *c, mqvpn_interest_t *out)
 {
-    int rc = __real_mqvpn_client_get_interest(c, out);
+    int rc = mqvpn_client_get_interest(c, out);
     if (rc == MQVPN_OK && g_seam.backpressure) out->tun_readable = 0;
     return rc;
 }
@@ -223,14 +220,14 @@ __wrap_mqvpn_client_on_tun_packet(mqvpn_client_t *c, const uint8_t *pkt, size_t 
     if (g_seam.fed == g_seam.again_at) return MQVPN_ERR_AGAIN;
     /* The unconnected client refuses the packet (no tunnel): any code but
      * ERR_AGAIN, which is what the reactor must read on through. */
-    return __real_mqvpn_client_on_tun_packet(c, pkt, len);
+    return mqvpn_client_on_tun_packet(c, pkt, len);
 }
 
 int
 __wrap_mqvpn_bind_posix_path_drain(void *ctx, mqvpn_client_t *client,
                                    mqvpn_path_handle_t handle, int budget)
 {
-    int rc = __real_mqvpn_bind_posix_path_drain(ctx, client, handle, budget);
+    int rc = mqvpn_bind_posix_path_drain(ctx, client, handle, budget);
     if (g_seam.in_drain) {
         void (*fn)(void) = g_seam.in_drain;
         g_seam.in_drain = NULL;
@@ -277,7 +274,7 @@ static int
 real_tun_readable(mqvpn_client_t *c)
 {
     mqvpn_interest_t in;
-    CHECK(__real_mqvpn_client_get_interest(c, &in) == MQVPN_OK);
+    CHECK(mqvpn_client_get_interest(c, &in) == MQVPN_OK);
     return in.tun_readable;
 }
 

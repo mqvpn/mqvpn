@@ -41,6 +41,13 @@ elseif(ENABLE_MSAN)
     add_link_options(-fsanitize=memory)
 endif()
 
+# The mobile reactor test's seam: the reactor calls these by the __wrap_
+# names when it is compiled for test_mobile_reactor (Linux and macOS).
+set(MOBILE_REACTOR_SEAM
+    mqvpn_client_get_interest=__wrap_mqvpn_client_get_interest
+    mqvpn_client_on_tun_packet=__wrap_mqvpn_client_on_tun_packet
+    mqvpn_bind_posix_path_drain=__wrap_mqvpn_bind_posix_path_drain)
+
 # ---------- xquic ----------
 # xquic has its own complex build system (SSL dependency, etc).
 # Two modes:
@@ -1287,17 +1294,20 @@ if(BUILD_TESTING)
     # never in MQVPN_LIB_SOURCES) over real loopback sockets, a real
     # unconnected client and the archive's own posix bind — no compile-time
     # seam, so the bind sources are not re-listed. The TUN cases wrap three
-    # library calls at link time for what an unconnected client cannot
-    # produce (backpressure, a callback fired inside a drain); each wrapper is
-    # the real function unless a case arms it. Linux only: eventfd.
+    # library calls for what an unconnected client cannot produce
+    # (backpressure, a callback fired inside a drain); each wrapper is the
+    # real function unless a case arms it. Linux only: eventfd.
+    # The reactor objects alone are compiled with MOBILE_REACTOR_SEAM: Apple's
+    # linker has no --wrap.
+    add_library(test_mobile_reactor_objs OBJECT
+                src/platform/mobile/reactor.c
+                src/platform/mobile/reactor_linux.c)
+    target_compile_definitions(test_mobile_reactor_objs PRIVATE ${MOBILE_REACTOR_SEAM})
+    target_include_directories(test_mobile_reactor_objs PRIVATE src include src/platform/mobile)
     add_executable(test_mobile_reactor tests/test_mobile_reactor.c
-                   src/platform/mobile/reactor.c
-                   src/platform/mobile/reactor_linux.c)
+                   $<TARGET_OBJECTS:test_mobile_reactor_objs>)
     target_include_directories(test_mobile_reactor PRIVATE src include src/platform/mobile)
-    target_link_libraries(test_mobile_reactor mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} pthread dl m stdc++
-        -Wl,--wrap=mqvpn_client_get_interest
-        -Wl,--wrap=mqvpn_client_on_tun_packet
-        -Wl,--wrap=mqvpn_bind_posix_path_drain)
+    target_link_libraries(test_mobile_reactor mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} pthread dl m stdc++)
     set_target_properties(test_mobile_reactor PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_mobile_reactor COMMAND test_mobile_reactor)
 
