@@ -22,6 +22,7 @@
 #include "mqvpn_internal.h"
 #include "dgram_ctx.h"
 #include "dgram_frame.h"
+#include "dgram_fq.h"
 #include "reorder_gate.h"
 
 /* ── Test infrastructure ── */
@@ -5337,16 +5338,18 @@ TEST(dgram_queue_drops_leave_no_reorder_gap)
         ASSERT_EQ(mqvpn_client_test_redundant_send(c, pkt, sizeof(pkt), seq_send, &r),
                   MQVPN_OK);
     r.refuse = 1;
-    for (int k = 0; k < 400; k++)
+    /* 100 more than the queue holds */
+    int refused = (int)(MQVPN_DGRAM_FQ_MAX_BYTES / sizeof(pkt)) + 100;
+    for (int k = 0; k < refused; k++)
         ASSERT_EQ(mqvpn_client_test_redundant_send(c, pkt, sizeof(pkt), seq_send, &r),
                   MQVPN_OK);
     int64_t dropped = mqvpn_client_test_dgram_fq_dropped(c);
-    ASSERT_EQ(dropped > 0 && dropped < 400, 1);
+    ASSERT_EQ(dropped > 0 && dropped < refused, 1);
     r.refuse = 0;
     ASSERT_EQ(mqvpn_client_test_redundant_send(c, pkt, sizeof(pkt), seq_send, &r),
               MQVPN_OK);
     dropped = mqvpn_client_test_dgram_fq_dropped(c);
-    ASSERT_EQ(r.n, 5 + 400 + 1 - (int)dropped);
+    ASSERT_EQ(r.n, 5 + refused + 1 - (int)dropped);
     ASSERT_EQ(r.in_order, 1);
     rt_done(c);
 }
@@ -5471,7 +5474,10 @@ TEST(frame_raw_fallback_matches_plain_frame)
 
 /* ── Redundant mode: sequence numbers on Context ID 4 ── */
 
-#define DD_MAX 1100
+/* Room for every offer of a test: dedup_queue_drop_leaves_no_hole offers
+ * 100 packets of 1000 bytes more than the datagram queue holds
+ * (MQVPN_DGRAM_FQ_MAX_BYTES), all refused, then the drain of the rest. */
+#define DD_MAX 2048
 
 /* Every offer to xquic, accepted or not. */
 typedef struct {
@@ -5716,18 +5722,20 @@ TEST(dedup_queue_drop_leaves_no_hole)
     mqvpn_client_t *c = dd_client(1, r);
     uint8_t pkt[1000];
     r->refuse = 1;
-    for (int k = 0; k < 400; k++)
+    /* 100 more than the queue holds */
+    int refused = (int)(MQVPN_DGRAM_FQ_MAX_BYTES / sizeof(pkt)) + 100;
+    for (int k = 0; k < refused; k++)
         ASSERT_EQ(dd_send_pkt(c, r, pkt, sizeof(pkt), 5000, (uint8_t)k), MQVPN_OK);
     for (int k = 0; k < 3; k++)
         ASSERT_EQ(dd_send_pkt(c, r, pkt, 200, 5001, (uint8_t)k), MQVPN_OK);
     int64_t dropped = mqvpn_client_test_dgram_fq_dropped(c);
-    ASSERT_EQ(dropped > 0 && dropped < 400, 1);
+    ASSERT_EQ(dropped > 0 && dropped < refused, 1);
     ASSERT_EQ(mqvpn_client_test_dedup_next_seq(c), 0);
     r->refuse = 0;
     int mark = r->n;
     ASSERT_EQ(mqvpn_client_test_drain(c, dd_send, r), 0);
     ASSERT_EQ(r->n < DD_MAX, 1);
-    ASSERT_EQ(r->accepted, 403 - (int)dropped);
+    ASSERT_EQ(r->accepted, refused + 3 - (int)dropped);
     for (int j = 0; j < r->accepted; j++) {
         ASSERT_EQ(r->ok[mark + j], 1);
         ASSERT_EQ(r->frame[mark + j][1], MQVPN_CTX_DEDUP);

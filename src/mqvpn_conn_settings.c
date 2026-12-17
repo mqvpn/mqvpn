@@ -196,8 +196,11 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
      * datagram with -XQC_EAGAIN, so the queue stays short. Both sides then
      * hold the packet in a per-flow queue (dgram_fq.h) and send it from
      * dgram_write_notify (half of the cap sent); when that queue is full the
-     * largest flow loses its own packets. */
+     * largest flow loses its own packets. The cap is also one in time, so
+     * that the backlog every datagram waits behind stays a few ms long
+     * whatever the paths' rate. */
     out->max_dgram_unsent_packets = MQVPN_DGRAM_UNSENT_PACKETS;
+    out->max_dgram_unsent_time_us = MQVPN_DGRAM_UNSENT_TIME_US;
 
     /* Caller-gated, never derived here: see the field comment in
      * mqvpn_conn_settings.h for why this must equal the batched-send
