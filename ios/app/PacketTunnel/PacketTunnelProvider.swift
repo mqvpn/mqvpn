@@ -71,16 +71,17 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         MqvpnEngine.installLogSink()
         // The utun descriptor, borrowed: the Network Extension owns it and
         // keeps it open for the session; nothing here closes it.
-        var tunFd: Int32 = -1
+        var foundFd: Int32 = -1
         for attempt in 0..<5 {
             if attempt > 0 { try? await Task.sleep(nanoseconds: 100_000_000) }
-            tunFd = mqvpn_mobile_utun_fd()
-            if tunFd >= 0 { break }
+            foundFd = mqvpn_mobile_utun_fd()
+            if foundFd >= 0 { break }
         }
-        guard tunFd >= 0 else {
+        guard foundFd >= 0 else {
             throw NSError(domain: "org.mqvpn.app", code: 14,
                           userInfo: [NSLocalizedDescriptionKey: "TUN device not found"])
         }
+        let tunFd = foundFd
         return try await withCheckedThrowingContinuation { cont in
             // (1) Terminal check + continuation registration, one critical
             // section (D8): a stopRequested that already ran turned the

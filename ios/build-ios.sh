@@ -112,7 +112,8 @@ if [ "$PHASE" = "mqvpn" ] || [ "$PHASE" = "all" ]; then
     # is then not producible.
     rm -rf "$MQVPN_BUILD"
     # ANDROID_CROSS_COMPILE=ON is the existing "skip libevent + CLI" switch;
-    # it builds exactly the sans-I/O static core (mqvpn_lib) and nothing else.
+    # the build below takes the sans-I/O static core (mqvpn_lib) and the
+    # extension's reactor (mqvpn_mobile_reactor) and nothing else.
     # BORINGSSL_BUILD_DIR must point at the iOS build — the root CMake default
     # is the host build dir and would resolve wrong/absent SSL libs.
     # Hybrid lane ON with the iOS lwIP profile (NE memory ceiling).
