@@ -16,6 +16,7 @@ PURE_SOURCES=(
     "$SHARED/SampleRing.swift"
     "$SHARED/TunnelSessionCoordinator.swift"
     "$SHARED/TunBacklog.swift"
+    "$SHARED/TickLoop.swift"
     "$APP/ConnectLink.swift"
     "$APP/BandwidthHistory.swift"
     "$APP/ReorderHistory.swift"
