@@ -595,31 +595,18 @@ func runPureCases() -> Int {
               && ProtectionSettings(killSwitch: false, autoReconnect: true).reconnects, "reconnects = auto || kill switch")
     }
 
-    // TunBacklog: a refused packet holds back the rest of its batch and the next read
+    // TeardownSequence: one run, every step in order
     do {
-        let b = TunBacklog()
-        var sent: [UInt8] = []
-        var refuse: UInt8? = nil   // the fake core refuses this packet
-        var rearms = 0
-        let send = { (p: Data) -> Bool in sent.append(p[0]); return p[0] != refuse }
-        let batch = (0..<4).map { Data([UInt8($0)]) }
-        b.feed(batch, send: send) { rearms += 1 }
-        check(sent == [0, 1, 2, 3] && rearms == 1 && !b.waiting, "backlog: all fed, then rearm")
-        sent = []; refuse = 1
-        b.feed(batch, send: send) { rearms += 1 }
-        check(sent == [0, 1] && rearms == 1 && b.waiting, "backlog: refused mid-batch holds rest and rearm")
-        refuse = 2
-        b.resume(send: send)
-        check(sent == [0, 1, 2] && rearms == 1 && b.waiting, "backlog: refused again on resume, still held")
-        refuse = nil
-        b.resume(send: send)
-        check(sent == [0, 1, 2, 3] && rearms == 2 && !b.waiting, "backlog: resume feeds the rest in order, then rearm")
-        sent = []; refuse = 3
-        b.feed(batch, send: send) { rearms += 1 }
-        check(sent == [0, 1, 2, 3] && rearms == 2 && b.waiting, "backlog: refused last packet still holds rearm")
-        refuse = nil
-        b.resume(send: send)
-        check(sent == [0, 1, 2, 3] && rearms == 3 && !b.waiting, "backlog: resume with nothing left rearms")
+        var order: [String] = []
+        TeardownSequence.run(
+            detach: { order.append("detach") },
+            disconnect: { order.append("disconnect") },
+            resolveStart: { order.append("resolveStart") },
+            stopPaths: { order.append("stopPaths") },
+            destroy: { order.append("destroy") },
+            complete: { order.append("complete") })
+        check(order == ["detach", "disconnect", "resolveStart", "stopPaths", "destroy", "complete"],
+              "teardown: linear order: \(order)")
     }
 
     // TickLoop: tasks, stop and close, periodics and step against a fake
@@ -673,7 +660,10 @@ func runPureCases() -> Int {
             loop.perform { f.with { f.log.append("B") } }
             check(loop.stop { f.with { f.log.append("F") } }, "TickLoop 2: stop accepted")
             check(awaitSem(f.closed), "TickLoop 2: closed")
-            f.with { check(f.tasks == ["A", "B", "F", "close"], "TickLoop 2: A, B, F, close: \(f.log)") }
+            f.with {
+                check(f.tasks == ["A", "B", "F", "close"], "TickLoop 2: A, B, F, close: \(f.log)")
+                check(f.log.suffix(2) == ["F", "close"], "TickLoop 2: nothing between F and close: \(f.log)")
+            }
         }
         // 3: perform after stop is refused and never runs
         do {
@@ -694,6 +684,7 @@ func runPureCases() -> Int {
             check(!loop.perform {} && !loop.stop {}, "TickLoop 4: refused after close")
             f.with {
                 check(f.tasks == ["F", "close"] && f.closes == 1, "TickLoop 4: close once after F: \(f.log)")
+                check(f.log.suffix(2) == ["F", "close"], "TickLoop 4: nothing between F and close: \(f.log)")
                 check(f.ids["close"] != nil && f.ids["close"] == f.ids["F"] && f.ids["F"] != me, "TickLoop 4: close on the loop thread")
                 check(!f.wakeAfterClose, "TickLoop 4: no wake after close")
             }
