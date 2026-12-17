@@ -10,11 +10,11 @@
  *
  * Platform code, not library code: compiled into libmqvpn_jni.so by the JNI
  * CMake and into tests/test_mobile_reactor on Linux and macOS hosts, never
- * into libmqvpn (the library keeps no event loop). One wake object (Linux: an eventfd;
- * Darwin: the kqueue's EVFILT_USER), a fixed table of MQVPN_MAX_PATHS
- * entries {fd, handle, bind ctx, state} and one TUN fd. The lifecycle
- * composites (add / remove / released / destroy / set_tun) live here so the
- * host test covers the real code; the JNI layer only marshals.
+ * into libmqvpn (the library keeps no event loop). One wake object (Linux:
+ * an eventfd; Darwin: the kqueue's EVFILT_USER), a fixed table of
+ * MQVPN_MAX_PATHS entries {fd, handle, bind ctx, state} and one TUN fd. The
+ * lifecycle composites (add / remove / released / destroy / set_tun) live
+ * here so the host test covers the real code; the JNI layer only marshals.
  *
  * Threads: every call is tick-thread only, except mqvpn_mobile_reactor_wake()
  * (any thread). _new() may run before the poller thread exists; _free() runs
@@ -172,13 +172,15 @@ void mqvpn_mobile_reactor_tun_write(mqvpn_mobile_reactor_t *r, const uint8_t *pk
                                     size_t len);
 
 /* Whole-client teardown (the destroy contract of libmqvpn.h — the platform
- * quiesces RX, destroys, then closes its sockets): stop polling everything,
- * harvest every remaining ctx's RX counters (one log line of totals), log
- * the TUN counters (reactor: tun: written=W dropped=D),
- * mqvpn_client_destroy() (the library finalises every still-attached ctx),
- * then clear the table without dereferencing anything, forget the TUN and
- * zero the counters. A NULL client only stops polling and clears the table,
- * the TUN and the counters (no harvest, no log line).
+ * quiesces RX, destroys, then closes its sockets): stop polling the paths,
+ * harvest every remaining ctx's RX counters (one log line of totals),
+ * mqvpn_client_destroy() (the library finalises every still-attached ctx;
+ * the TUN is still the client's, so what the destroy writes to it is
+ * written), log the TUN counters (reactor: tun: written=W dropped=D, which
+ * include those packets), then stop watching the TUN, clear the table
+ * without dereferencing anything, forget the TUN and zero the counters. A
+ * NULL client only stops polling and clears the table, the TUN and the
+ * counters (no harvest, no log line).
  * Afterwards the table is empty and wait(r, NULL, …) is legal again. */
 void mqvpn_mobile_reactor_client_destroy(mqvpn_mobile_reactor_t *r,
                                          mqvpn_client_t *client);

@@ -420,9 +420,11 @@ mqvpn_mobile_reactor_client_destroy(mqvpn_mobile_reactor_t *r, mqvpn_client_t *c
         /* POISONED: never dereferenced. */
     }
     LOG_INF(RX_LINE_FMT, receives, datagrams);
+    mqvpn_client_destroy(client); /* finalises every still-attached ctx */
+    /* After the destroy: it can still write to the TUN (the hybrid lane resets
+     * each live flow), and those packets count too. */
     LOG_INF("reactor: tun: written=%" PRIu64 " dropped=%" PRIu64, r->tun_written,
             r->tun_dropped);
-    mqvpn_client_destroy(client); /* finalises every still-attached ctx */
     if (r->tun_fd >= 0) reactor_os_unwatch_tun(r);
     reset_table(r); /* forget_all: no pointer is followed */
 }

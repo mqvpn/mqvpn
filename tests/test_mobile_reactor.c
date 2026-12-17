@@ -18,10 +18,10 @@
  * Linux SOCK_SEQPACKET (a closed peer reads as end of file), on kqueue an
  * AF_UNIX SOCK_DGRAM pair carrying the utun's 4-byte header. Three wrappers
  * stand in for what an unconnected client cannot produce: backpressure, and
- * a callback fired from inside a path drain. The reactor is compiled for this test with
- * MOBILE_REACTOR_SEAM (CMakeLists.txt), which renames its calls to the
- * __wrap_ functions below; this file calls the real ones. Each wrapper is the
- * real function unless a case arms it. */
+ * a callback fired from inside a path drain. The reactor is compiled for
+ * this test with MOBILE_REACTOR_SEAM (CMakeLists.txt), which renames its
+ * calls to the __wrap_ functions below; this file calls the real ones. Each
+ * wrapper is the real function unless a case arms it. */
 
 /* kqueue backend (reactor_darwin.c): utun framing on the TUN, no POLLNVAL.
  * TEST_REACTOR_KQUEUE builds it on Linux against libkqueue, for iteration only. */
