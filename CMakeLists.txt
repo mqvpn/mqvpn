@@ -1016,6 +1016,29 @@ if(BUILD_TESTING)
     set_target_properties(test_conn_settings PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_conn_settings COMMAND test_conn_settings)
+
+    # The mobile reactor's kqueue half (the iOS extension's) with the utun
+    # lookup, from the Linux test's source; keep in sync with the Linux twin
+    # (the test_mobile_reactor block in the Linux branch below). Linked like
+    # test_conn_settings.
+    add_library(test_mobile_reactor_objs OBJECT
+        src/platform/mobile/reactor.c
+        src/platform/mobile/reactor_darwin.c
+        src/platform/mobile/utun_fd.c)
+    target_compile_definitions(test_mobile_reactor_objs PRIVATE ${MOBILE_REACTOR_SEAM})
+    target_include_directories(test_mobile_reactor_objs PRIVATE
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src/platform/mobile)
+    add_executable(test_mobile_reactor tests/test_mobile_reactor.c
+        $<TARGET_OBJECTS:test_mobile_reactor_objs>)
+    target_include_directories(test_mobile_reactor PRIVATE
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src/platform/mobile)
+    target_link_libraries(test_mobile_reactor mqvpn_lib ${XQUIC_LIB} ${SSL_LIB}
+                          ${CRYPTO_LIB} c++)
+    set_target_properties(test_mobile_reactor PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_mobile_reactor COMMAND test_mobile_reactor)
 endif()
 
 else() # NOT WIN32, NOT APPLE — Linux
@@ -1292,13 +1315,14 @@ if(BUILD_TESTING)
 
     # The mobile platforms' reactor (src/platform/mobile/, platform code:
     # never in MQVPN_LIB_SOURCES) over real loopback sockets, a real
-    # unconnected client and the archive's own posix bind — no compile-time
-    # seam, so the bind sources are not re-listed. The TUN cases wrap three
-    # library calls for what an unconnected client cannot produce
+    # unconnected client and the archive's own posix bind (the bind's own
+    # test seam stays off, so its sources are not re-listed). The TUN cases
+    # wrap three library calls for what an unconnected client cannot produce
     # (backpressure, a callback fired inside a drain); each wrapper is the
-    # real function unless a case arms it. Linux only: eventfd.
-    # The reactor objects alone are compiled with MOBILE_REACTOR_SEAM: Apple's
-    # linker has no --wrap.
+    # real function unless a case arms it. The Linux half here (eventfd and
+    # poll()); the macOS test below in the APPLE branch runs the kqueue half
+    # from the same source. The reactor objects alone are compiled with
+    # MOBILE_REACTOR_SEAM: Apple's linker has no --wrap.
     add_library(test_mobile_reactor_objs OBJECT
                 src/platform/mobile/reactor.c
                 src/platform/mobile/reactor_linux.c)

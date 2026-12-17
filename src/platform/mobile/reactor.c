@@ -84,6 +84,17 @@ tun_readable(const mqvpn_client_t *client)
     return mqvpn_client_get_interest(client, &in) == MQVPN_OK && in.tun_readable;
 }
 
+/* Left alone, a dead TUN reports an event on every wait: it is no longer
+ * read, written or watched, and the library is told. */
+static void
+give_up_tun(mqvpn_mobile_reactor_t *r, mqvpn_client_t *client, const char *why)
+{
+    LOG_WRN("reactor: tun: fd %d: %s; no longer read or written", r->tun_fd, why);
+    reactor_os_unwatch_tun(r);
+    r->tun_fd = -1;
+    (void)mqvpn_client_set_tun_active(client, 0, -1);
+}
+
 /* Up to one budget of packets from the TUN into the client. Returns 1 if a
  * packet was read. */
 static int
@@ -105,12 +116,7 @@ drain_tun(mqvpn_mobile_reactor_t *r, mqvpn_client_t *client)
         if (len == REACTOR_TUN_SKIP) continue;
         if (len < 0 && errno == EINTR) continue;
         if (len < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-        /* Left alone, a dead TUN reports an event on every poll(). */
-        LOG_WRN("reactor: tun: fd %d: %s; no longer read or written", r->tun_fd,
-                len == 0 ? "end of file" : strerror(errno));
-        reactor_os_unwatch_tun(r);
-        r->tun_fd = -1;
-        (void)mqvpn_client_set_tun_active(client, 0, -1);
+        give_up_tun(r, client, len == 0 ? "end of file" : strerror(errno));
         break;
     }
     return got;
@@ -158,8 +164,15 @@ mqvpn_mobile_reactor_wait(mqvpn_mobile_reactor_t *r, mqvpn_client_t *client,
         }
     }
     if (ready.wake) reactor_os_consume_wake(r); /* after the drains */
-    /* Any event, an error included: the read tells a packet from a dead TUN. */
-    if (ready.tun) drains += drain_tun(r, client);
+    /* A failed filter change means the TUN's registration is gone (closed
+     * behind the reactor): sent again, it would end every wait at once. */
+    if (ready.tun_err) {
+        give_up_tun(r, client, strerror(ready.tun_err));
+    } else if (ready.tun) {
+        /* Any event, an error included: the read tells a packet from a dead
+         * TUN. */
+        drains += drain_tun(r, client);
+    }
     return drains;
 }
 

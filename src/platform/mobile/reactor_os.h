@@ -2,8 +2,9 @@
 // Copyright (c) 2026 mp0rta and mqvpn contributors
 
 /* reactor_os.h — internal: the seam between the reactor core (reactor.c)
- * and its OS half (reactor_<os>.c; Android: reactor_linux.c). Included only
- * by those files, never by the JNI layer or the test.
+ * and its OS half (reactor_<os>.c: reactor_linux.c on Android,
+ * reactor_darwin.c on iOS). Included only by those files, never by the JNI
+ * layer, the iOS extension or the test.
  *
  * The OS half owns the wait object, the wait itself and the TUN's read and
  * write. It reads the entry table (state, fd) but never changes an entry,
@@ -32,7 +33,9 @@ typedef struct {
 } reactor_entry_t;
 
 struct mqvpn_mobile_reactor {
-    int os_fd; /* the OS half's wait object (Linux: the eventfd) */
+    int os_fd; /* the OS half's wait object (Linux: the eventfd; Darwin: the kqueue) */
+    int os_tun_watched; /* kqueue: the TUN fd registered, -1 none */
+    int os_tun_on;      /* kqueue: its filter enabled 1, disabled 0, unknown -1 */
     reactor_entry_t e[MQVPN_MAX_PATHS];
     int wake_err_logged;
     int wait_err_logged;
@@ -40,8 +43,8 @@ struct mqvpn_mobile_reactor {
     uint64_t rx_datagrams;
     int tun_fd; /* borrowed; -1 = none */
     int tun_write_err_logged;
-    uint64_t tun_written; /* packets handed to the TUN since the last client_destroy */
-    uint64_t tun_dropped;
+    uint64_t tun_written; /* packets the TUN accepted since the last client_destroy */
+    uint64_t tun_dropped; /* packets it refused (a full queue or an error) */
     uint8_t tun_buf[REACTOR_TUN_BUF];
 };
 
@@ -59,6 +62,7 @@ typedef struct {
     /* only when tun_wanted: the TUN reported an event (data, end of file or
      * an error) */
     int tun;
+    int tun_err; /* kqueue: the TUN's filter change failed with this errno */
 } reactor_ready_t;
 
 /* 0, or -1 after one ERR line. On -1 it has released everything it
@@ -87,7 +91,8 @@ int reactor_os_watch_path(mqvpn_mobile_reactor_t *r, int slot, int fd);
 /* Called with an fd that reactor_os_watch_path() accepted, when its path is
  * refused by the library, removed, or torn down with the client, before the
  * platform closes fd. Stops reporting it. Never fails: an error (fd closed
- * behind the platform) is ignored. */
+ * behind the platform) is ignored. The core never unwatches an entry the OS
+ * half reported REACTOR_PATH_GONE: that entry is no longer ATTACHED. */
 void reactor_os_unwatch_path(mqvpn_mobile_reactor_t *r, int fd);
 /* Called from set_tun only for an fd that is not the current TUN, after it
  * was made non-blocking; r->tun_fd is still the previous TUN (-1: none). On
