@@ -41,6 +41,13 @@
 #  define MQVPN_DGRAM_UNSENT_PACKETS 256
 #endif
 
+/* STREAM frames a connection may buffer unread, with the hybrid TCP lane on
+ * (xqc_conn_settings_t.max_buffered_stream_frames). xquic sizes the
+ * connection receive window from it, 512 bytes a frame (mqvpn/xquic#190):
+ * 128 MiB here, 32 MiB at xquic's default of 65536; mqvpn_conn_settings.c
+ * explains the number. */
+#define MQVPN_HYBRID_STREAM_FRAMES 262144
+
 /* Caller-driven inputs. The bools are parameterised (not a single
  * `is_server` flag) so each call site documents its intent. */
 typedef struct {
@@ -94,6 +101,11 @@ typedef struct {
      * No effect on any other congestion controller. */
     bool disable_bbr2_fast_convergence;
     bool disable_bbr2_rttvar_compensation;
+
+    /* hybrid TCP lane enabled in this side's config: raises the STREAM
+     * frame cap, and with it the connection receive window, to
+     * MQVPN_HYBRID_STREAM_FRAMES */
+    bool hybrid;
 } mqvpn_conn_settings_input_t;
 
 /* Populates *out with mqvpn-canonical xquic conn settings. Always begins

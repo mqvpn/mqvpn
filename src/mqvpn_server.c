@@ -2581,6 +2581,7 @@ mqvpn_server_new(const mqvpn_config_t *cfg, const mqvpn_server_callbacks_t *cbs,
         .defer_send_flush = (s->tx_batch != 0),
         .disable_bbr2_fast_convergence = (s->config.bbr2_fast_convergence == 0),
         .disable_bbr2_rttvar_compensation = (s->config.bbr2_rttvar_compensation == 0),
+        .hybrid = s->config.hybrid.enabled != 0,
     };
     mqvpn_build_conn_settings(&cs_input, &conn_settings);
     /* Read back from the built settings, so this is the flag set xquic is

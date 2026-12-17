@@ -597,6 +597,28 @@ test_stream_unsent_cap_both_sides(void)
     return 0;
 }
 
+/* The hybrid lane raises the STREAM frame cap (and so the connection receive
+ * window) on both sides; without it the field stays 0, xquic's default. */
+static int
+test_hybrid_stream_frame_cap(void)
+{
+    for (int server = 0; server <= 1; server++) {
+        xqc_conn_settings_t cs;
+        mqvpn_conn_settings_input_t in = {
+            .is_server = server,
+            .enable_multipath = true,
+            .scheduler = MQVPN_SCHED_WLB,
+        };
+        mqvpn_build_conn_settings(&in, &cs);
+        ASSERT_EQ(cs.max_buffered_stream_frames, 0);
+
+        in.hybrid = true;
+        mqvpn_build_conn_settings(&in, &cs);
+        ASSERT_EQ(cs.max_buffered_stream_frames, MQVPN_HYBRID_STREAM_FRAMES);
+    }
+    return 0;
+}
+
 /* The two BBR2 optimisation flags are independent opt-outs. A zeroed input
  * keeps both set (the long-standing behaviour); each disable clears exactly
  * its own bit, on both endpoints, and never leaks onto another CC. */
@@ -659,6 +681,7 @@ main(void)
     failed += test_recv_rate_limit_wiring();
     failed += test_reinjection_mapping();
     failed += test_stream_unsent_cap_both_sides();
+    failed += test_hybrid_stream_frame_cap();
     failed += test_body_buf_limit_both_sides();
     failed += test_stream_rate_limit_client_only();
     failed += test_tcp_stream_recv_rate_helper();

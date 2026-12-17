@@ -3462,6 +3462,7 @@ cli_start_connection(mqvpn_client_t *c)
         .defer_send_flush = (c->tx_batch != 0),
         .disable_bbr2_fast_convergence = (c->config.bbr2_fast_convergence == 0),
         .disable_bbr2_rttvar_compensation = (c->config.bbr2_rttvar_compensation == 0),
+        .hybrid = c->config.hybrid.enabled != 0,
     };
     mqvpn_build_conn_settings(&cs_input, &cs);
     /* Read back from the built settings, so this is the flag set xquic is

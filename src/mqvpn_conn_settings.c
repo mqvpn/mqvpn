@@ -199,6 +199,19 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
      * largest flow loses its own packets. */
     out->max_dgram_unsent_packets = MQVPN_DGRAM_UNSENT_PACKETS;
 
+    /* --- connection receive window (hybrid TCP lane) ---
+     * A hybrid flow whose receiving app stops reading keeps up to its 16 MiB
+     * stream window unread in xquic, all of it counted against the
+     * connection window. At xquic's default 32 MiB two such flows use it up
+     * and the other transfers in that direction stop; at two or three, the
+     * request and 2xx that open a new TCP flow stop too, so no new flow
+     * starts in either direction until one is read. At 128 MiB six unread
+     * download flows (netns, 2026-12-16) left the connection open and two
+     * more transfers intact. The cost is memory: one connection can hold up
+     * to 128 MiB unread per direction. Without the lane the only streams are
+     * the HTTP/3 request and control streams, and xquic's default stays. */
+    if (in->hybrid) out->max_buffered_stream_frames = MQVPN_HYBRID_STREAM_FRAMES;
+
     /* Caller-gated, never derived here: see the field comment in
      * mqvpn_conn_settings.h for why this must equal the batched-send
      * registration decision rather than any locally recomputed condition. */
