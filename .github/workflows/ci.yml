@@ -52,11 +52,8 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
           # The build dependencies are in packaging/build-deps.control.
-          sudo apt-get -y satisfy "$(sed -n 's/^Build-Depends: *//p' packaging/build-deps.control)" iptables
+          sudo scripts/ci_apt.sh -y satisfy "$(sed -n 's/^Build-Depends: *//p' packaging/build-deps.control)" iptables
 
       - name: BoringSSL (gcc Release)
         uses: ./.github/actions/boringssl-gcc-release
@@ -142,10 +139,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y cmake gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf qemu-user qemu-user-binfmt
+          sudo scripts/ci_apt.sh install -y cmake gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf qemu-user qemu-user-binfmt
 
       - name: Compute xquic SHA
         id: xqsha
@@ -252,10 +246,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
+          sudo scripts/ci_apt.sh install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
 
       - name: BoringSSL and xquic (clang Debug)
         uses: ./.github/actions/boringssl-xquic-clang-debug
@@ -321,10 +312,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
+          sudo scripts/ci_apt.sh install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
 
       - name: BoringSSL and xquic (clang Debug)
         uses: ./.github/actions/boringssl-xquic-clang-debug
@@ -424,10 +412,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
+          sudo scripts/ci_apt.sh install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
 
       - name: BoringSSL and xquic (clang Debug)
         uses: ./.github/actions/boringssl-xquic-clang-debug
@@ -595,10 +580,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
+          sudo scripts/ci_apt.sh install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
 
       - name: BoringSSL and xquic (clang Debug)
         uses: ./.github/actions/boringssl-xquic-clang-debug
@@ -689,10 +671,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y cmake iptables clang
+          sudo scripts/ci_apt.sh install -y cmake iptables clang
 
       - name: Compute xquic SHA
         id: xqsha
@@ -788,10 +767,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y libevent-dev iptables iperf3 netcat-openbsd
+          sudo scripts/ci_apt.sh install -y libevent-dev iptables iperf3 netcat-openbsd
 
       - name: Download build artifacts
         uses: actions/download-artifact@v8
@@ -846,10 +822,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y libevent-dev iptables
+          sudo scripts/ci_apt.sh install -y libevent-dev iptables
 
       - name: Download build artifacts
         uses: actions/download-artifact@v8
@@ -883,10 +856,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y cmake libevent-dev iptables jq
+          sudo scripts/ci_apt.sh install -y cmake libevent-dev iptables jq
 
       - name: Download build artifacts
         uses: actions/download-artifact@v8
@@ -924,10 +894,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y lintian
+          sudo scripts/ci_apt.sh install -y lintian
 
       - name: Download debs
         uses: actions/download-artifact@v8
@@ -1724,10 +1691,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd curl python3
+          sudo scripts/ci_apt.sh install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd curl python3
 
       - name: BoringSSL and xquic (clang Debug)
         uses: ./.github/actions/boringssl-xquic-clang-debug
@@ -1799,10 +1763,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
-          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
-          sudo apt-get update
-          sudo apt-get install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd curl python3
+          sudo scripts/ci_apt.sh install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd curl python3
 
       - name: BoringSSL and xquic (clang Debug)
         uses: ./.github/actions/boringssl-xquic-clang-debug
