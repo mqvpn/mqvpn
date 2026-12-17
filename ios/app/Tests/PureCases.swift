@@ -654,6 +654,8 @@ func runPureCases() -> Int {
             }
             enq.start()
             check(awaitSem(done), "TickLoop 1: 100 tasks ran")
+            // A late-starting loop runs all 100 in its first batch, before its first wait.
+            check(awaitCond { f.with { !f.timeouts.isEmpty } }, "TickLoop 1: loop waits")
             f.with {
                 check(f.order == Array(0..<100), "TickLoop 1: FIFO")
                 check(f.taskThreads.count == 1, "TickLoop 1: one thread")
@@ -671,7 +673,7 @@ func runPureCases() -> Int {
             loop.perform { f.with { f.log.append("B") } }
             check(loop.stop { f.with { f.log.append("F") } }, "TickLoop 2: stop accepted")
             check(awaitSem(f.closed), "TickLoop 2: closed")
-            f.with { check(f.log == ["A", "B", "F", "close"], "TickLoop 2: A, B, F, close: \(f.log)") }
+            f.with { check(f.tasks == ["A", "B", "F", "close"], "TickLoop 2: A, B, F, close: \(f.log)") }
         }
         // 3: perform after stop is refused and never runs
         do {
@@ -691,7 +693,7 @@ func runPureCases() -> Int {
             check(awaitSem(f.closed), "TickLoop 4: closed")
             check(!loop.perform {} && !loop.stop {}, "TickLoop 4: refused after close")
             f.with {
-                check(f.log == ["F", "close"] && f.closes == 1, "TickLoop 4: close once after F: \(f.log)")
+                check(f.tasks == ["F", "close"] && f.closes == 1, "TickLoop 4: close once after F: \(f.log)")
                 check(f.ids["close"] != nil && f.ids["close"] == f.ids["F"] && f.ids["F"] != me, "TickLoop 4: close on the loop thread")
                 check(!f.wakeAfterClose, "TickLoop 4: no wake after close")
             }
@@ -707,12 +709,18 @@ func runPureCases() -> Int {
             let f = FakeTickPlatform(), loop = TickLoop(name: "mqvpn.tick")
             f.start(loop)
             loop.perform {
-                f.with { f.timeouts.removeAll() }
+                f.with { f.timeouts.removeAll(); f.registeredAt = DispatchTime.now().uptimeNanoseconds }
                 loop.every(0.05) { f.with { f.fires += 1 } }
             }
-            usleep(400_000)
+            check(awaitCond { f.with { f.fires >= 3 } }, "TickLoop 6: fires repeatedly")
             f.with {
-                check(f.fires >= 3, "TickLoop 6: fired \(f.fires) times in 400 ms")
+                let elapsed = DispatchTime.now().uptimeNanoseconds - f.registeredAt
+                // Each fire comes at least one interval after the previous one (the first after every).
+                check(UInt64(f.fires) * 50_000_000 <= elapsed, "TickLoop 6: \(f.fires) fires in \(elapsed / 1_000_000) ms")
+                // Per fire: the capped wait, and at most one more if the semaphore returns
+                // just before the due time; plus the one in progress and one woken by the
+                // registering perform's wake. A loop polling with wait(0) exceeds it.
+                check(f.timeouts.count <= 2 * f.fires + 2, "TickLoop 6: \(f.timeouts.count) waits for \(f.fires) fires")
                 check(!f.timeouts.isEmpty && f.timeouts.allSatisfy { (0...50).contains($0) }, "TickLoop 6: waits capped: \(f.timeouts)")
             }
             check(finish(loop, f), "TickLoop 6: closed")
@@ -742,13 +750,16 @@ func runPureCases() -> Int {
                 threads.append(Thread {
                     for i in 0..<1000 {
                         let id = t * 1000 + i
-                        if loop.perform({ f.with { f.order.append(id) } }) { f.with { f.accepted.append(id) } }
+                        let ok = loop.perform { f.with { f.order.append(id) } }
+                        f.with { if ok { f.accepted.append(id) } else { f.refused += 1 } }
                     }
                     senders.signal()
                 })
             }
             threads.append(Thread {
-                _ = awaitCond { f.with { f.order.count >= 100 } }
+                // Spins rather than sleeps, so stop lands while the senders still run.
+                let deadline = DispatchTime.now() + 2
+                while f.with({ f.order.count < 100 }) && DispatchTime.now() < deadline {}
                 loop.stop { f.with { f.ranBeforeF = f.order.count } }
             })
             threads.forEach { $0.start() }
@@ -758,6 +769,7 @@ func runPureCases() -> Int {
             f.with {
                 check(f.ranBeforeF == f.order.count, "TickLoop 8: nothing ran after F")
                 check(f.order.sorted() == f.accepted.sorted(), "TickLoop 8: accepted tasks ran exactly once, refused never")
+                check(f.accepted.count + f.refused == 4000, "TickLoop 8: every perform answered")
                 check(f.closes == 1, "TickLoop 8: close once")
             }
         }
@@ -852,11 +864,16 @@ private final class FakeTickPlatform {
     var order: [Int] = []
     var accepted: [Int] = []
     var ranBeforeF = -1
+    var refused = 0
+    var registeredAt: UInt64 = 0
     var fires = 0
     var closes = 0
     var wakeAfterClose = false
     var taskThreads = Set<ObjectIdentifier>()
     var ids: [String: ObjectIdentifier] = [:]
+
+    /// `log` without the loop's own "step" and "wait" entries.
+    var tasks: [String] { log.filter { $0 != "step" && $0 != "wait" } }
 
     func with<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
 
