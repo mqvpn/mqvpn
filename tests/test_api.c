@@ -165,18 +165,18 @@ TEST(config_add_remove_user)
     mqvpn_config_t *cfg = mqvpn_config_new();
     ASSERT_EQ(mqvpn_config_add_user(cfg, "alice", "alice-key"), MQVPN_OK);
     ASSERT_EQ(cfg->n_users, 1);
-    ASSERT_STR_EQ(cfg->user_names[0], "alice");
-    ASSERT_STR_EQ(cfg->user_keys[0], "alice-key");
+    ASSERT_STR_EQ(cfg->users[0].name, "alice");
+    ASSERT_STR_EQ(cfg->users[0].key, "alice-key");
 
     ASSERT_EQ(mqvpn_config_add_user(cfg, "bob", "bob-key"), MQVPN_OK);
     ASSERT_EQ(cfg->n_users, 2);
     /* update existing */
     ASSERT_EQ(mqvpn_config_add_user(cfg, "alice", "alice-key-2"), MQVPN_OK);
     ASSERT_EQ(cfg->n_users, 2);
-    ASSERT_STR_EQ(cfg->user_keys[0], "alice-key-2");
+    ASSERT_STR_EQ(cfg->users[0].key, "alice-key-2");
     ASSERT_EQ(mqvpn_config_remove_user(cfg, "bob"), MQVPN_OK);
     ASSERT_EQ(cfg->n_users, 1);
-    ASSERT_STR_EQ(cfg->user_names[0], "alice");
+    ASSERT_STR_EQ(cfg->users[0].name, "alice");
     ASSERT_EQ(mqvpn_config_remove_user(cfg, "missing"), MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(mqvpn_config_add_user(NULL, "alice", "k"), MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(mqvpn_config_add_user(cfg, "", "k"), MQVPN_ERR_INVALID_ARG);
@@ -299,7 +299,7 @@ TEST(config_username_length)
     name[64] = '\0';
     ASSERT_EQ(mqvpn_config_add_user(cfg, name, "wrong"), MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(cfg->n_users, 1);
-    ASSERT_STR_EQ(cfg->user_keys[0], "original");
+    ASSERT_STR_EQ(cfg->users[0].key, "original");
     char json[256];
     snprintf(json, sizeof(json), "{\"users\":[{\"name\":\"%s\",\"key\":\"wrong\"}]}",
              name);
@@ -358,10 +358,10 @@ TEST(config_load_json)
     ASSERT_STR_EQ(cfg->tls_key, "/tmp/key.pem");
     ASSERT_EQ(cfg->max_clients, 99);
     ASSERT_EQ(cfg->n_users, 2);
-    ASSERT_STR_EQ(cfg->user_names[0], "alice");
-    ASSERT_STR_EQ(cfg->user_keys[0], "a1");
-    ASSERT_STR_EQ(cfg->user_names[1], "bob");
-    ASSERT_STR_EQ(cfg->user_keys[1], "b1");
+    ASSERT_STR_EQ(cfg->users[0].name, "alice");
+    ASSERT_STR_EQ(cfg->users[0].key, "a1");
+    ASSERT_STR_EQ(cfg->users[1].name, "bob");
+    ASSERT_STR_EQ(cfg->users[1].key, "b1");
     ASSERT_EQ(mqvpn_config_load_json(NULL, json), MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(mqvpn_config_load_json(cfg, NULL), MQVPN_ERR_INVALID_ARG);
     mqvpn_config_free(cfg);
@@ -396,8 +396,8 @@ TEST(config_load_json_duplicate_users_last_wins)
     mqvpn_config_t *cfg = mqvpn_config_new();
     ASSERT_EQ(mqvpn_config_load_json(cfg, json), MQVPN_OK);
     ASSERT_EQ(cfg->n_users, 1);
-    ASSERT_STR_EQ(cfg->user_names[0], "alice");
-    ASSERT_STR_EQ(cfg->user_keys[0], "new");
+    ASSERT_STR_EQ(cfg->users[0].name, "alice");
+    ASSERT_STR_EQ(cfg->users[0].key, "new");
     mqvpn_config_free(cfg);
 }
 
@@ -423,10 +423,10 @@ TEST(config_load_json_users_brace_in_string_value)
     mqvpn_config_t *cfg = mqvpn_config_new();
     ASSERT_EQ(mqvpn_config_load_json(cfg, json), MQVPN_OK);
     ASSERT_EQ(cfg->n_users, 2);
-    ASSERT_STR_EQ(cfg->user_names[0], "a}b");
-    ASSERT_STR_EQ(cfg->user_keys[0], "k1");
-    ASSERT_STR_EQ(cfg->user_names[1], "carol");
-    ASSERT_STR_EQ(cfg->user_keys[1], "c3");
+    ASSERT_STR_EQ(cfg->users[0].name, "a}b");
+    ASSERT_STR_EQ(cfg->users[0].key, "k1");
+    ASSERT_STR_EQ(cfg->users[1].name, "carol");
+    ASSERT_STR_EQ(cfg->users[1].key, "c3");
     mqvpn_config_free(cfg);
 }
 
@@ -552,21 +552,21 @@ TEST(api_json_users_reset_and_partial)
     ASSERT_EQ(mqvpn_config_add_user(cfg, "bob", "b2"), MQVPN_OK);
     ASSERT_EQ(mqvpn_config_load_json(cfg, "{\"users\":\"x\"}"), MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(cfg->n_users, 2);
-    ASSERT_STR_EQ(cfg->user_names[0], "alice");
-    ASSERT_STR_EQ(cfg->user_names[1], "bob");
+    ASSERT_STR_EQ(cfg->users[0].name, "alice");
+    ASSERT_STR_EQ(cfg->users[1].name, "bob");
 
     /* a syntax error leaves the config untouched */
     ASSERT_EQ(mqvpn_config_load_json(cfg, "{\"users\":[\"zed:1\","),
               MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(cfg->n_users, 2);
-    ASSERT_STR_EQ(cfg->user_names[0], "alice");
-    ASSERT_STR_EQ(cfg->user_names[1], "bob");
+    ASSERT_STR_EQ(cfg->users[0].name, "alice");
+    ASSERT_STR_EQ(cfg->users[1].name, "bob");
 
     /* a bad element in valid JSON keeps the elements before it */
     ASSERT_EQ(mqvpn_config_load_json(cfg, "{\"users\":[\"a:1\",5]}"),
               MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(cfg->n_users, 1);
-    ASSERT_STR_EQ(cfg->user_names[0], "a");
+    ASSERT_STR_EQ(cfg->users[0].name, "a");
 
     /* Long usernames must not turn into a different, truncated identity. */
     char name[201], key[201], longa[361], json[600];
@@ -4477,9 +4477,7 @@ TEST(send_failure_names_only_its_attempt)
     ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
     ASSERT_EQ(path_fail_of(c, h), MQVPN_PATH_FAIL_SEND);
     g_recovery_fake_now_us += STALL_THRESHOLD_US;
-    mqvpn_client_tick(c); /* attempt 1 times out */
-    g_recovery_fake_now_us += 10 * 1000000;
-    mqvpn_client_tick(c);
+    mqvpn_client_tick(c); /* attempt 1 times out; its CLOSE cannot go out, so it ends */
     ASSERT_EQ(mqvpn_client_get_state(c), MQVPN_STATE_RECONNECTING);
     ASSERT_EQ(path_fail_of(c, h), MQVPN_PATH_FAIL_SEND);
 
@@ -4926,6 +4924,7 @@ TEST(tcp_501_latches_refused)
 /* ── Redundant mode: client send path ── */
 
 #include <xquic/xqc_http3.h>
+#include "dgram_tx.h"
 #include "redundant_tx.h"
 
 #define RT_STREAM_ID 4 /* masque_stream_id the fixture installs */
@@ -5351,6 +5350,94 @@ TEST(dgram_queue_drops_leave_no_reorder_gap)
     ASSERT_EQ(r.n, 5 + 400 + 1 - (int)dropped);
     ASSERT_EQ(r.in_order, 1);
     rt_done(c);
+}
+
+/* A send that ends the owner's tunnel (the generation moves inside it, as the
+ * server's session release does) commits no reorder number, sent directly or
+ * from the queue: the engine it peeked from is freed with the tunnel. dec_ttl
+ * decrements the frame's copy only. */
+typedef struct {
+    uint32_t *gen; /* the tx's: a send that ends the tunnel bumps it, as the owner does */
+    int refuse, end_tunnel;
+    uint8_t ttl; /* inner TTL of the last frame sent */
+} gen_rec_t;
+
+static int
+gen_send(void *ud, uint64_t path, const uint8_t *frame, size_t len, uint64_t *id)
+{
+    gen_rec_t *r = ud;
+    (void)path;
+    if (r->refuse) return -XQC_EAGAIN;
+    if (r->end_tunnel) (*r->gen)++;
+    r->ttl = frame[len - 100 + 8]; /* the 100-byte inner packet ends the frame */
+    *id = 0;
+    return 0;
+}
+
+static void
+gen_log(void *owner, mqvpn_log_level_t level, const char *msg)
+{
+    (void)owner;
+    (void)level;
+    (void)msg;
+}
+
+static uint64_t
+gen_next_seq(mqvpn_dgram_tx_t *tx, const uint8_t *pkt, mqvpn_reorder_tx_peek_t *peek)
+{
+    ASSERT_EQ(mqvpn_reorder_tx_peek(tx->reorder_tx, pkt, 100, 0, 1400, peek),
+              MQVPN_REORDER_TX_STAMP);
+    uint8_t flags;
+    uint64_t seq;
+    mqvpn_reorder_wire_decode(peek->hdr, sizeof(peek->hdr), &flags, &seq);
+    return seq;
+}
+
+TEST(dgram_tx_tunnel_end_in_send_commits_nothing)
+{
+    static const mqvpn_dgram_tx_ops_t ops = {.log = gen_log};
+    mqvpn_reorder_config_t rcfg;
+    mqvpn_reorder_config_default(&rcfg);
+    rcfg.mode = MQVPN_REORDER_ON;
+    uint64_t sent = 0;
+    mqvpn_dgram_tx_t tx = {0};
+    gen_rec_t r = {.gen = &tx.gen};
+    mqvpn_dgram_tx_init(&tx, &ops, NULL, &sent, MQVPN_SCHED_WLB, MQVPN_REORDER_ON,
+                        /*dec_ttl=*/1);
+    tx.reorder_tx = mqvpn_reorder_tx_new(&rcfg, 1);
+    ASSERT_NOT_NULL(tx.reorder_tx);
+    tx.peer_reorder_supported = 1;
+    tx.dgram_mss = 1400;
+    tx.test_send = gen_send;
+    tx.test_send_ud = &r;
+    uint8_t pkt[100];
+    rt_udp_pkt(pkt, sizeof(pkt), 4201);
+    mqvpn_reorder_tx_peek_t peek;
+
+    uint64_t seq = gen_next_seq(&tx, pkt, &peek);
+    r.end_tunnel = 1;
+    ASSERT_EQ(mqvpn_dgram_tx_send(&tx, pkt, sizeof(pkt), &peek, 0, 0), MQVPN_OK);
+    ASSERT_EQ(r.ttl, 63);
+    ASSERT_EQ(pkt[8], 64);
+    ASSERT_EQ(gen_next_seq(&tx, pkt, &peek), seq);
+    r.end_tunnel = 0;
+    ASSERT_EQ(mqvpn_dgram_tx_send(&tx, pkt, sizeof(pkt), &peek, 0, 0), MQVPN_OK);
+    ASSERT_EQ(gen_next_seq(&tx, pkt, &peek), seq + 1);
+
+    tx.dgram_fq = mqvpn_dgram_fq_new(MQVPN_DGRAM_FQ_MAX_BYTES, MQVPN_DGRAM_FQ_QUANTUM);
+    ASSERT_NOT_NULL(tx.dgram_fq);
+    r.refuse = 1;
+    ASSERT_EQ(mqvpn_dgram_tx_send(&tx, pkt, sizeof(pkt), &peek, 0, 0), MQVPN_OK);
+    r.refuse = 0;
+    r.end_tunnel = 1;
+    mqvpn_dgram_tx_drain(&tx, 0);
+    ASSERT_EQ(mqvpn_dgram_fq_empty(tx.dgram_fq), 1);
+    ASSERT_EQ(r.ttl, 63);
+    ASSERT_EQ(gen_next_seq(&tx, pkt, &peek), seq + 1);
+    ASSERT_EQ(sent, 3);
+
+    mqvpn_dgram_fq_free(tx.dgram_fq);
+    mqvpn_reorder_tx_free(tx.reorder_tx);
 }
 
 TEST(set_server_addr_learns_dialed_address)
@@ -6583,6 +6670,7 @@ main(void)
     run_redundant_non_matching_untouched();
     run_redundant_tables_full_fall_back();
     run_dgram_queue_drops_leave_no_reorder_gap();
+    run_dgram_tx_tunnel_end_in_send_commits_nothing();
     run_dedup_copies_share_seq();
     run_dedup_off_without_peer();
     run_dedup_partial_accept_commits_once();

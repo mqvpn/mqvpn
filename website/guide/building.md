@@ -87,7 +87,6 @@ Only the client is supported on Windows. The server is Linux-only.
 |------|---------|---------|
 | Visual Studio 2022 Build Tools | C/C++ compiler (MSVC) | `winget install Microsoft.VisualStudio.2022.BuildTools` (select C++ workload) |
 | CMake >= 3.22 | Build system | `winget install Kitware.CMake` |
-| Go | Required by BoringSSL | `winget install GoLang.Go` |
 | NASM | Required by BoringSSL (assembly) | `winget install NASM.NASM` |
 | Perl (Strawberry Perl) | Required by BoringSSL | `winget install StrawberryPerl.StrawberryPerl` |
 | vcpkg | Install libevent | `git clone https://github.com/microsoft/vcpkg && .\vcpkg\bootstrap-vcpkg.bat` |
@@ -172,7 +171,7 @@ The binary is at `build\Release\mqvpn.exe`.
 ### Prerequisites
 
 - [Android SDK](https://developer.android.com/studio) (including SDK command-line tools and the platform/build-tools required by Gradle)
-- [Android NDK](https://developer.android.com/ndk/downloads) (NDK r27d or newer recommended)
+- [Android NDK](https://developer.android.com/ndk/downloads) r30 (30.0.16248370, the version the Gradle build pins; `sdkmanager "ndk;30.0.16248370"` installs it in `$ANDROID_HOME/ndk/30.0.16248370`)
 - JDK 17
 - CMake and Ninja (or GNU Make)
 - Git checkout with submodules (`--recurse-submodules`)
@@ -183,7 +182,7 @@ The binary is at `build\Release\mqvpn.exe`.
 ```bash
 # Set these in your shell profile (for example, ~/.bashrc)
 export ANDROID_HOME=/path/to/android-sdk
-export ANDROID_NDK_HOME=/path/to/android-ndk
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
 export ANDROID_NDK="$ANDROID_NDK_HOME"
 
 # Ensure submodules are present
@@ -206,7 +205,7 @@ android/
 ├── sdk-native/    # JNI bridge → libmqvpn_jni.so
 ├── sdk-runtime/   # MqvpnPoller (tick-loop)
 ├── sdk-network/   # NetworkMonitor, PathBinder
-├── sdk-core/      # MqvpnVpnService, MqvpnManager, TunnelBridge
+├── sdk-core/      # MqvpnVpnService, MqvpnManager
 └── app/           # Demo app (Jetpack Compose)
 ```
 
@@ -230,7 +229,7 @@ iOS support is client-only and experimental: the app and PacketTunnel extension 
 ./ios/build-ios.sh mqvpn      # rebuild only the mqvpn core
 ```
 
-The script builds everything for `iphoneos`/arm64 with deployment target 15.0, enables the hybrid TCP lane with the reduced [iOS lwIP profile](./hybrid-mode#ios-builds) (`MQVPN_LWIP_IOS_PROFILE=ON`), verifies the profile propagated to every translation unit (`tests/check_profile_propagation.py`), and stages the archives to `ios/build/` (`libmqvpn.a`, `liblwip_core.a`, `libxquic-static.a`, `libssl.a`, `libcrypto.a`).
+The script builds everything for `iphoneos`/arm64 with deployment target 15.0, enables the hybrid TCP lane with the reduced [iOS lwIP profile](./hybrid-mode#ios-builds) (`MQVPN_LWIP_IOS_PROFILE=ON`), verifies the profile propagated to every translation unit (`tests/check_profile_propagation.py`), and stages the archives to `ios/build/` (`libmqvpn.a`, `libmqvpn_mobile_reactor.a`, `liblwip_core.a`, `libxquic-static.a`, `libssl.a`, `libcrypto.a`).
 
 ### Build the app and PacketTunnel extension
 

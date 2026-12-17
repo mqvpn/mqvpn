@@ -121,10 +121,11 @@ struct mqvpn_config_s {
     char tls_server_name[256];
     int server_port;
     char auth_key[256];
-    char user_names[MQVPN_MAX_USERS][64];
-    char user_keys[MQVPN_MAX_USERS][256];
-    uint32_t user_ip4[MQVPN_MAX_USERS]; /* fixed tunnel IPv4, network order; 0 = from the
-                                           pool */
+    struct {
+        char name[64];
+        char key[256];
+        uint32_t ip4; /* fixed tunnel IPv4, network order; 0 = from the pool */
+    } users[MQVPN_MAX_USERS];
     int n_users;
     int insecure;
 
@@ -297,7 +298,7 @@ MQVPN_INTERNAL const char *mqvpn_path_state_label(int state);
 /* ── Redundant-mode client test hooks (tests/test_api.c) ──
  * The fixture gives the connection masque_stream_id 4.
  * The send stub stands in for every xquic datagram send of the ingress →
- * lane decision → tun_send_datagram sequence: a pinned copy gets the slot's
+ * lane decision → mqvpn_dgram_tx_send sequence: a pinned copy gets the slot's
  * xquic path id, the ordinary (non-pinned) send gets UINT64_MAX. Returns the
  * xquic send result (0 or -XQC_*). */
 typedef int (*mqvpn_test_send_fn)(void *ud, uint64_t xqc_path_id, const uint8_t *frame,
