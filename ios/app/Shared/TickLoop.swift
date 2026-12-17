@@ -8,6 +8,9 @@ import Foundation
 /// Foundation, so the pure tests drive it with a fake platform; the engine
 /// passes the mobile reactor's wait, wake and free.
 ///
+/// `stop` is the only way to end the loop: a started loop dropped without it
+/// stays blocked in `wait` and keeps its closures alive.
+///
 /// `lock` guards `started`, `accepting`, `queue` and `platform`. `perform` and
 /// `stop` call `wake` under it, and `close` runs under it after the loop
 /// exits, so `wake` never overlaps or follows `close`. No task, periodic,
@@ -83,6 +86,7 @@ final class TickLoop {
     /// Runs `body` every `seconds`, first one interval from now, until the
     /// loop exits. Loop thread only.
     func every(_ seconds: Double, _ body: @escaping () -> Void) {
+        precondition(seconds > 0, "TickLoop.every needs a positive period")
         let interval = UInt64(seconds * 1e9)
         periodics.append(Periodic(interval: interval, due: Self.now() + interval, body: body))
     }
@@ -101,11 +105,15 @@ final class TickLoop {
             finished = iterate(p)
             #endif
         }
-        lock.lock()
-        p.close()
-        platform = nil
-        queue = []
-        lock.unlock()
+        // p keeps the closures alive past unlock: a capture's deinit may call
+        // perform or stop, which take the lock.
+        withExtendedLifetime(p) {
+            lock.lock()
+            p.close()
+            platform = nil
+            queue = []
+            lock.unlock()
+        }
         periodics = []
     }
 
