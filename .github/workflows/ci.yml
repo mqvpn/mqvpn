@@ -1218,9 +1218,10 @@ jobs:
       - name: Build libmqvpn (iOS) + stage archives
         run: ./ios/build-ios.sh mqvpn
 
+      - uses: ./.github/actions/xcodegen
+
       - name: Generate Xcode project
         run: |
-          brew install xcodegen
           # CI has no signing identity: the example config's placeholder
           # DEVELOPMENT_TEAM is fine because the build below disables signing.
           cp ios/app/Config.example.xcconfig ios/app/Config.xcconfig

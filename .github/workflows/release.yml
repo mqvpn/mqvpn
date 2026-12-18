@@ -1250,3 +1250,221 @@ jobs:
           tracks: internal
           status: completed
           whatsNewDirectory: whatsnew
+
+  build-ios-libs:
+    # The static libraries of the iOS app: BoringSSL, xquic and libmqvpn for
+    # iphoneos/arm64. This is the part of the iOS build that runs third-party
+    # build scripts, so it gets no secret. build-ios, which signs, takes the
+    # archives from here and only links them. Its condition also decides
+    # whether build-ios and publish-testflight run: they need this job.
+    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'mqvpn/mqvpn'
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+
+      - name: Verify tag matches the iOS version
+        # App Store Connect takes a bare X.Y.Z. A -betaN tag is compared
+        # without its suffix: the stable tag goes on the same commit.
+        run: |
+          IOS_VERSION=$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"$/\1/p' ios/app/project.yml)
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "${TAG_VERSION%%-*}" != "$IOS_VERSION" ]; then
+            echo "::error::tag $GITHUB_REF_NAME != MARKETING_VERSION $IOS_VERSION in ios/app/project.yml"
+            exit 1
+          fi
+
+      # The newest Xcode of the image, as in ci.yml's ios job.
+      - name: Select newest Xcode
+        run: |
+          sudo xcode-select -s "$(printf '%s\n' /Applications/Xcode_*.app | sort -V | tail -n1)"
+          xcodebuild -version
+
+      - name: Build BoringSSL, xquic and libmqvpn
+        run: ./ios/build-ios.sh
+
+      - name: Upload the libraries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ios-libs
+          path: ios/build/*.a
+
+  build-ios:
+    # Signs the iOS app for the App Store. It holds the distribution
+    # certificate, so everything it runs is this repository at the tag, the
+    # runner image, or a download checked against a hash: no Homebrew, no
+    # cache, no submodule. Its secrets are in an environment of their own,
+    # which GitHub gives only to a job that names it, so the Android jobs
+    # cannot read them and this job cannot read the Android key. The App Store
+    # Connect key is in a third one: no job holds both what signs a build and
+    # what uploads it. Like `release`, both environments admit only v* tags.
+    needs: [build-ios-libs]
+    runs-on: macos-15
+    timeout-minutes: 30
+    environment: release-ios
+    steps:
+      # No submodules: the app's own sources need only include/ and src/.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download the libraries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: ios-libs
+          path: ios/build
+
+      - name: Select newest Xcode
+        run: |
+          sudo xcode-select -s "$(printf '%s\n' /Applications/Xcode_*.app | sort -V | tail -n1)"
+          xcodebuild -version
+
+      - uses: ./.github/actions/xcodegen
+
+      # Before the certificate is on the runner: from the next step on, only
+      # Xcode and the pinned upload action run.
+      - name: Generate the Xcode project
+        working-directory: ios/app
+        run: |
+          # The example's placeholder team is overridden by signing.xcconfig.
+          cp Config.example.xcconfig Config.xcconfig
+          xcodegen generate
+
+      - name: Install the certificate and the profiles
+        env:
+          IOS_DIST_CERT_P12_B64: ${{ secrets.IOS_DIST_CERT_P12_B64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_APP_PROFILE_B64: ${{ secrets.IOS_APP_PROFILE_B64 }}
+          IOS_TUNNEL_PROFILE_B64: ${{ secrets.IOS_TUNNEL_PROFILE_B64 }}
+        run: |
+          set -euo pipefail
+          for v in IOS_DIST_CERT_P12_B64 IOS_DIST_CERT_PASSWORD IOS_APP_PROFILE_B64 IOS_TUNNEL_PROFILE_B64; do
+            [ -n "${!v}" ] || { echo "::error::$v is not set in the release-ios environment"; exit 1; }
+          done
+
+          # A keychain for this job only; the runner is discarded afterwards.
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -base64 24)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$IOS_DIST_CERT_P12_B64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -P "$IOS_DIST_CERT_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$keychain"
+          rm "$RUNNER_TEMP/dist.p12"
+          security set-key-partition-list -S apple-tool:,apple: \
+            -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychain -d user -s "$keychain"
+
+          # Where Xcode 16 and later keep profiles.
+          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$profiles"
+          install_profile() {  # $1 = file stem, $2 = the profile in base64; sets uuid
+            printf '%s' "$2" | base64 --decode > "$RUNNER_TEMP/$1.mobileprovision"
+            security cms -D -i "$RUNNER_TEMP/$1.mobileprovision" > "$RUNNER_TEMP/$1.plist"
+            uuid=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/$1.plist")
+            cp "$RUNNER_TEMP/$1.mobileprovision" "$profiles/$uuid.mobileprovision"
+          }
+          install_profile app "$IOS_APP_PROFILE_B64"
+          app_profile=$uuid
+          install_profile tunnel "$IOS_TUNNEL_PROFILE_B64"
+          tunnel_profile=$uuid
+          team=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$RUNNER_TEMP/app.plist")
+
+          # Overrides for xcodebuild: the generated project signs
+          # automatically, with a development identity. The profile differs
+          # per target, hence the lookup by target name.
+          cat > "$RUNNER_TEMP/signing.xcconfig" <<EOF
+          CODE_SIGN_STYLE = Manual
+          CODE_SIGN_IDENTITY = Apple Distribution
+          DEVELOPMENT_TEAM = $team
+          PROVISIONING_PROFILE_SPECIFIER = \$(PROFILE_\$(TARGET_NAME))
+          PROFILE_Mqvpn = $app_profile
+          PROFILE_PacketTunnel = $tunnel_profile
+          EOF
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>export</string>
+            <key>teamID</key><string>$team</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>org.mqvpn.app</key><string>$app_profile</string>
+              <key>org.mqvpn.app.PacketTunnel</key><string>$tunnel_profile</string>
+            </dict>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          EOF
+
+      - name: Archive and export
+        working-directory: ios/app
+        run: |
+          xcodebuild -project Mqvpn.xcodeproj -scheme Mqvpn -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Mqvpn.xcarchive" \
+            -xcconfig "$RUNNER_TEMP/signing.xcconfig" archive
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Mqvpn.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export"
+
+      - name: Upload the app
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ios-app
+          path: ${{ runner.temp }}/export/Mqvpn.ipa
+
+  publish-testflight:
+    # Sends the app build-ios signed to App Store Connect, where it shows up
+    # in TestFlight once processed. Submitting it for review stays a manual
+    # step. Like publish-play, it waits for publish-release.
+    # A stable tag uploads. A -betaN tag sits on the same commit with the same
+    # build number, and App Store Connect accepts a build number once, so
+    # there the build is only validated: that rehearses the certificate, the
+    # profiles and the key before the stable tag needs them. For the same
+    # reason a second run after a successful upload fails.
+    # The job runs altool and nothing from the repository. An upload can take
+    # well over 10 minutes, Apple retrying on its side, hence the timeout.
+    needs: [build-ios, publish-release]
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release-testflight
+    steps:
+      - name: Download the app
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: ios-app
+          path: app
+
+      - name: Select newest Xcode
+        run: |
+          sudo xcode-select -s "$(printf '%s\n' /Applications/Xcode_*.app | sort -V | tail -n1)"
+          xcodebuild -version
+
+      - name: Validate (pre-release tag) or upload (stable tag)
+        env:
+          ASC_API_KEY_P8_B64: ${{ secrets.ASC_API_KEY_P8_B64 }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          for v in ASC_API_KEY_P8_B64 ASC_KEY_ID ASC_ISSUER_ID; do
+            [ -n "${!v}" ] || { echo "::error::$v is not set in the release-testflight environment"; exit 1; }
+          done
+          # altool looks for the key here, by its ID.
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s' "$ASC_API_KEY_P8_B64" | base64 --decode \
+            > ~/.appstoreconnect/private_keys/"AuthKey_$ASC_KEY_ID.p8"
+          action=--upload-app verdict=UPLOAD
+          case "$GITHUB_REF_NAME" in *-*) action=--validate-app verdict=VERIFY ;; esac
+          xcrun altool "$action" -f app/Mqvpn.ipa -t ios \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/altool.log"
+          # altool can print an error and still exit 0 (Xcode 26.3 does for an
+          # archive it cannot read), so its verdict line decides.
+          grep -Eq "$verdict( '.*')? SUCCEEDED" "$RUNNER_TEMP/altool.log" \
+            || { echo "::error::altool did not report $verdict SUCCEEDED"; exit 1; }
