@@ -21,7 +21,7 @@ outside_mbt=(src/mqvpn_server.c src/hybrid/tcp_egress.c) # see test_path_slot_mb
 # Called xqc_* names, comments stripped, member accesses and types left out.
 calls() {
     local code
-    code=$(gcc -fpreprocessed -dD -E -P -w "$1")
+    code=$(gcc -fpreprocessed -dD -E -P -w "$1") || return 1
     grep -oE '(^|[^.>[:alnum:]_])xqc_[a-z0-9_]+[[:space:]]*\(' <<<"$code" |
         grep -oE 'xqc_[a-z0-9_]+' | grep -v '_t$' | sort -u || true
 }
@@ -33,7 +33,8 @@ for f in "${redirected[@]}"; do
         echo "$f: no tests/mbt_*_tu.c compiles it through $redir" >&2
         bad=1
     fi
-    for fn in $(calls "$f"); do
+    names=$(calls "$f") || { echo "$f: cannot preprocess it" >&2; exit 1; }
+    for fn in $names; do
         if ! grep -qw "$fn" "$redir"; then
             echo "$f: $fn is not classified in $redir" >&2
             bad=1
@@ -42,7 +43,8 @@ for f in "${redirected[@]}"; do
 done
 for f in $(git ls-files 'src/*.c'); do
     case " ${redirected[*]} ${outside_mbt[*]} " in *" $f "*) continue ;; esac
-    for fn in $(comm -12 <(calls "$f") <(printf '%s\n' "$faked")); do
+    names=$(calls "$f") || { echo "$f: cannot preprocess it" >&2; exit 1; }
+    for fn in $(comm -12 <(printf '%s\n' "$names") <(printf '%s\n' "$faked")); do
         echo "$f: calls $fn, which the fake owns, without the redirect" >&2
         bad=1
     done
