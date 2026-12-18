@@ -12,6 +12,13 @@
 /* Flows hash into this many FIFOs; flows sharing one share its turn. */
 #define DGRAM_FQ_BUCKETS 1024
 
+/* A drain drops, unsent, a packet that waited this many max_waits. Packets
+ * queued keep the largest flow near max_wait, so in steady state this never
+ * fires; it clears what a stall left behind when nothing was queued after it.
+ * Not max_wait itself: at the head of a busy flow that would drop packets the
+ * paths were about to take. */
+#define DGRAM_FQ_STALE_WAITS 2
+
 typedef struct fq_pkt_s {
     struct fq_pkt_s *next;
     uint64_t queued_us;
@@ -212,7 +219,8 @@ mqvpn_dgram_fq_enqueue(mqvpn_dgram_fq_t *q, uint64_t now_us, uint32_t flow_key,
 }
 
 size_t
-mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, mqvpn_dgram_fq_send_fn send, void *ctx)
+mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, uint64_t now_us, mqvpn_dgram_fq_send_fn send,
+                     void *ctx)
 {
     size_t sent = 0;
     /* A send can make xquic call dgram_write_notify, which drains again while
@@ -235,6 +243,13 @@ mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, mqvpn_dgram_fq_send_fn send, void *ctx
             continue;
         }
         fq_pkt_t *h = b->head;
+        if (q->max_wait_us &&
+            now_us > h->queued_us + DGRAM_FQ_STALE_WAITS * q->max_wait_us) {
+            /* waited through a stall with nothing queued behind it to drop it:
+             * too late to be worth sending */
+            drop_head(q, i);
+            continue;
+        }
         int rc = send(ctx, h->flow_hash, h->stamp_off, h->data, h->len);
         if (q->dead) {
             /* the send ended the tunnel and freed the queue */

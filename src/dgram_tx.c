@@ -158,7 +158,7 @@ mqvpn_dgram_tx_drain(mqvpn_dgram_tx_t *tx, uint64_t now)
 {
     if (!tx_fq_waiting(tx)) return;
     tx->drain_now = now;
-    mqvpn_dgram_fq_drain(tx->dgram_fq, tx_fq_send, tx);
+    mqvpn_dgram_fq_drain(tx->dgram_fq, now, tx_fq_send, tx);
 }
 
 /* Usable slots for a redundant copy into out[] (count returned), each slot's

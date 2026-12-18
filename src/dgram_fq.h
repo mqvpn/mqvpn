@@ -84,7 +84,10 @@ typedef int (*mqvpn_dgram_fq_send_fn)(void *ctx, uint32_t flow_hash, size_t stam
                                       uint8_t *frame, size_t len);
 
 /* Send queued packets in round-robin order until the queue is empty or send
- * returns MQVPN_DGRAM_FQ_AGAIN. Returns the number of packets taken. */
-size_t mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, mqvpn_dgram_fq_send_fn send, void *ctx);
+ * returns MQVPN_DGRAM_FQ_AGAIN. A packet that has waited twice max_wait by
+ * now_us is dropped instead of sent (a stall left it, with nothing queued
+ * after it to drop it). Returns the number of packets taken. */
+size_t mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, uint64_t now_us,
+                            mqvpn_dgram_fq_send_fn send, void *ctx);
 
 #endif /* MQVPN_DGRAM_FQ_H */

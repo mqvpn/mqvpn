@@ -84,7 +84,7 @@ test_empty(void)
     sink_t s;
     sink_init(&s);
     assert(mqvpn_dgram_fq_empty(q));
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 0);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 0);
     assert(s.n == 0);
     mqvpn_dgram_fq_free(q);
 }
@@ -99,7 +99,7 @@ test_fifo_within_flow(void)
     assert(mqvpn_dgram_fq_bytes(q) == 5 * PKT);
     sink_t s;
     sink_init(&s);
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 5);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 5);
     for (int i = 0; i < 5; i++) {
         assert(s.flow[i] == 7 && s.seq[i] == i);
         assert(s.hash[i] == 1007); /* the hint, not the queue key */
@@ -120,7 +120,7 @@ test_round_robin(void)
     put(q, 2, 1);
     sink_t s;
     sink_init(&s);
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 12);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 12);
     /* 1/0, 2/0, 1/1, 2/1, then the rest of flow 1 in order */
     assert(s.flow[0] == 1 && s.seq[0] == 0);
     assert(s.flow[1] == 2 && s.seq[1] == 0);
@@ -149,7 +149,7 @@ test_drop_from_fattest(void)
     assert(mqvpn_dgram_fq_bytes(q) == 10 * PKT);
     sink_t s;
     sink_init(&s);
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 10);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 10);
     int small = 0;
     for (int i = 0; i < s.n; i++) {
         if (s.flow[i] == 2) small++;
@@ -174,7 +174,7 @@ reenter_send(void *ctx, uint32_t flow_hash, size_t stamp_off, uint8_t *frame, si
 {
     reenter_t *r = ctx;
     int rc = sink_send(&r->sink, flow_hash, stamp_off, frame, len);
-    r->nested += mqvpn_dgram_fq_drain(r->q, reenter_send, r);
+    r->nested += mqvpn_dgram_fq_drain(r->q, 0, reenter_send, r);
     return rc;
 }
 
@@ -189,7 +189,7 @@ test_reentrant_drain(void)
     sink_init(&r.sink);
     r.q = q;
     r.nested = 0;
-    assert(mqvpn_dgram_fq_drain(q, reenter_send, &r) == 4);
+    assert(mqvpn_dgram_fq_drain(q, 0, reenter_send, &r) == 4);
     assert(r.nested == 0);
     assert(r.sink.n == 4);
     int seen1 = 0;
@@ -201,7 +201,7 @@ test_reentrant_drain(void)
     /* the flag is clear again: a later drain works */
     put(q, 1, 9);
     sink_init(&r.sink);
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &r.sink) == 1);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &r.sink) == 1);
     mqvpn_dgram_fq_free(q);
 }
 
@@ -215,10 +215,10 @@ test_again_keeps_packet(void)
     sink_t s;
     sink_init(&s);
     s.budget = 2;
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 2);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 2);
     assert(mqvpn_dgram_fq_packets(q) == 2);
     s.budget = -1;
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 2);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 2);
     for (int i = 0; i < 4; i++)
         assert(s.seq[i] == i);
     assert(mqvpn_dgram_fq_dropped(q) == 0);
@@ -235,7 +235,7 @@ test_failed_send_drops(void)
     sink_t s;
     sink_init(&s);
     s.fail_seq = 1;
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 2);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 2);
     assert(s.seq[0] == 0 && s.seq[1] == 2);
     assert(mqvpn_dgram_fq_dropped(q) == 1);
     assert(mqvpn_dgram_fq_empty(q));
@@ -250,10 +250,10 @@ test_flow_returns(void)
     sink_t s;
     sink_init(&s);
     put(q, 5, 0);
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 1);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 1);
     put(q, 5, 1);
     put(q, 6, 0);
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 2);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 2);
     assert(s.flow[1] == 5 && s.seq[1] == 1);
     assert(s.flow[2] == 6);
     mqvpn_dgram_fq_free(q);
@@ -274,7 +274,7 @@ test_key_not_hint(void)
     mqvpn_dgram_fq_enqueue(q, 0, 12, 99, 0, p, PKT);
     sink_t s;
     sink_init(&s);
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 7);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 7);
     assert(s.flow[1] == 2); /* second out, not last */
     assert(s.hash[1] == 99);
     mqvpn_dgram_fq_free(q);
@@ -310,7 +310,7 @@ test_free_during_drain(void)
         for (int i = 0; i < 6; i++)
             put(q, (uint8_t)(i % 2), (uint8_t)i);
         freer_t f = {.q = q, .free_at = 3, .rc = rcs[k]};
-        assert(mqvpn_dgram_fq_drain(q, freer_send, &f) == (size_t)(2 + (rcs[k] == 0)));
+        assert(mqvpn_dgram_fq_drain(q, 0, freer_send, &f) == (size_t)(2 + (rcs[k] == 0)));
         assert(f.n == 3);
     }
 }
@@ -337,8 +337,8 @@ test_stamp_off_kept(void)
     mk(p, 1, 0);
     mqvpn_dgram_fq_enqueue(q, 0, 1, 1, 8, p, PKT);
     int n = 0;
-    assert(mqvpn_dgram_fq_drain(q, stamp_send, &n) == 0);
-    assert(mqvpn_dgram_fq_drain(q, stamp_send, &n) == 1);
+    assert(mqvpn_dgram_fq_drain(q, 0, stamp_send, &n) == 0);
+    assert(mqvpn_dgram_fq_drain(q, 0, stamp_send, &n) == 1);
     mqvpn_dgram_fq_free(q);
 }
 
@@ -354,8 +354,9 @@ test_free_nonempty(void)
 }
 
 /* Over max_wait, each packet queued drops the oldest packet of the flow holding
- * the most bytes, one per packet; a small flow keeps its packet however long it
- * waited, and packets younger than max_wait are never dropped. */
+ * the most bytes, one per packet; a small flow keeps its packet (up to twice
+ * max_wait, see test_stale_drain), and packets younger than max_wait are never
+ * dropped. */
 static void
 test_wait_limit(void)
 {
@@ -376,7 +377,7 @@ test_wait_limit(void)
     assert(mqvpn_dgram_fq_packets(q) == 6);
     sink_t s;
     sink_init(&s);
-    assert(mqvpn_dgram_fq_drain(q, sink_send, &s) == 6);
+    assert(mqvpn_dgram_fq_drain(q, 2000, sink_send, &s) == 6);
     int small = 0;
     for (int i = 0; i < s.n; i++) {
         if (s.flow[i] == 2) small++;
@@ -395,6 +396,51 @@ test_wait_limit(void)
     mqvpn_dgram_fq_free(q);
 }
 
+/* After a stall with nothing queued behind it, a drain drops what waited
+ * longer than twice max_wait instead of sending it, in every flow, and sends
+ * the rest. */
+static void
+test_stale_drain(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(100 * PKT, 1000, PKT);
+    uint8_t p[PKT];
+    for (int i = 0; i < 5; i++) {
+        mk(p, 1, (uint8_t)i);
+        assert(mqvpn_dgram_fq_enqueue(q, (uint64_t)i * 100, 1, 1001, 0, p, PKT) == 0);
+    }
+    mk(p, 2, 0);
+    assert(mqvpn_dgram_fq_enqueue(q, 900, 2, 1002, 0, p, PKT) == 0);
+
+    /* the paths stall: nothing goes, nothing is dropped */
+    sink_t s;
+    sink_init(&s);
+    s.budget = 0;
+    assert(mqvpn_dgram_fq_drain(q, 600, sink_send, &s) == 0);
+    assert(mqvpn_dgram_fq_dropped(q) == 0);
+
+    /* at 2200 flow 1's packets queued at 0..100 waited past 2000, 200..400
+     * did not; flow 2's waited 1300 */
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, 2200, sink_send, &s) == 4);
+    assert(mqvpn_dgram_fq_dropped(q) == 2);
+    assert(mqvpn_dgram_fq_empty(q));
+    int small = 0;
+    for (int i = 0; i < s.n; i++) {
+        if (s.flow[i] == 2) small++;
+        if (s.flow[i] == 1) assert(s.seq[i] >= 2);
+    }
+    assert(small == 1);
+    mqvpn_dgram_fq_free(q);
+
+    /* no wait limit: nothing is ever too old */
+    q = mqvpn_dgram_fq_new(100 * PKT, 0, PKT);
+    put(q, 1, 0);
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, 1000000, sink_send, &s) == 1);
+    assert(mqvpn_dgram_fq_dropped(q) == 0);
+    mqvpn_dgram_fq_free(q);
+}
+
 int
 main(void)
 {
@@ -404,6 +450,7 @@ main(void)
     RUN(test_round_robin);
     RUN(test_drop_from_fattest);
     RUN(test_wait_limit);
+    RUN(test_stale_drain);
     RUN(test_again_keeps_packet);
     RUN(test_failed_send_drops);
     RUN(test_flow_returns);
