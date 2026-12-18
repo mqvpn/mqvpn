@@ -3383,9 +3383,12 @@ TEST(server_queue_drops_leave_no_reorder_gap)
     ASSERT_EQ(mqvpn_server_test_reorder_next_seq(lb.svr, off, pkt, sizeof(pkt)),
               (int64_t)st.dgram_sent);
 
+    /* until all are sent or dropped: on a slow machine the drain also drops
+     * packets that waited out twice the wait limit */
     for (int k = 0; k < 20 && (int64_t)st.dgram_sent < 5000 - dropped; k++) {
-        loopback_pump_until(&lb, done_never, 500); /* until all are sent */
+        loopback_pump_until(&lb, done_never, 500);
         ASSERT_EQ(mqvpn_server_get_stats(lb.svr, &st), MQVPN_OK);
+        dropped = mqvpn_server_test_dgram_dropped(lb.svr, off);
     }
     ASSERT_EQ((int64_t)st.dgram_sent, 5000 - dropped);
     ASSERT_EQ(mqvpn_server_test_reorder_next_seq(lb.svr, off, pkt, sizeof(pkt)),
