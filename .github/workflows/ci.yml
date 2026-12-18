@@ -1699,6 +1699,14 @@ jobs:
       - name: Run check_line_refs.sh
         run: bash scripts/lint/check_line_refs.sh
 
+  lint-fake-xquic-coverage:
+    name: Lint - fake xquic covers the MBT's xquic calls
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run check_fake_xquic_coverage.sh
+        run: bash scripts/lint/check_fake_xquic_coverage.sh
+
   hybrid-e2e:
     # Hybrid TCP-lane end-to-end suites (H1, H2, backpressure, own-address
     # ACL; H2 incl. iperf3 throughput ratios + a netem multipath-aggregation

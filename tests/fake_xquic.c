@@ -2,11 +2,12 @@
 // Copyright (c) 2026 mp0rta and mqvpn contributors
 
 /* tests/fake_xquic.c — a scripted, state-based stand-in for the xquic calls
- * that src/mqvpn_client.c makes (list: tests/fake_xquic_redirect.h). One
- * engine, at most one connection. Notifications reach the client only when
- * the driver fires them (fake_xquic.h) or, for a local close, at the next
- * xqc_engine_main_logic. Every fire reads the fake's state afresh after each
- * callback, since the client calls back into the fake from inside them. */
+ * that src/mqvpn_client.c and src/dgram_tx.c make (list:
+ * tests/fake_xquic_redirect.h). One engine, at most one connection.
+ * Notifications reach the client only when the driver fires them
+ * (fake_xquic.h) or, for a local close, at the next xqc_engine_main_logic.
+ * Every fire reads the fake's state afresh after each callback, since the
+ * client calls back into the fake from inside them. */
 #undef NDEBUG
 #include "fake_xquic_redirect.h"
 
@@ -398,6 +399,15 @@ xqc_conn_close_path(xqc_engine_t *engine, const xqc_cid_t *cid, uint64_t closed_
     int ok = F.script_close_path != 0;
     F.script_close_path = -1;
     return ok ? XQC_OK : -XQC_ECONN_NFOUND;
+}
+
+xqc_int_t
+xqc_conn_mark_path_standby(xqc_engine_t *engine, const xqc_cid_t *cid, uint64_t path_id)
+{
+    (void)engine;
+    (void)cid;
+    (void)path_id;
+    return F.conn_open ? XQC_OK : -XQC_ECONN_NFOUND;
 }
 
 /* paths_info is malloc'd on every call (the caller frees it): the decoy
