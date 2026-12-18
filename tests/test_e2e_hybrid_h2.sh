@@ -20,6 +20,9 @@
 #     - the client [STATUS] line additionally confirms the TCP lane was
 #       actually exercised (nonzero tcp counter), not merely that curl
 #       happened to work over some other path.
+#     - the session rx counter grew with the paths' rx counters: the 2 MiB
+#       download arrives on the TCP lane, which a delivery-side counter
+#       never sees.
 #   Test 7 (byte-identical regression), two phases:
 #     Phase A [Hybrid] Enabled=false:
 #       - inner ping + TCP transfer through the CONNECT-IP tunnel (as H1),
@@ -323,9 +326,9 @@ fail=0
 
 # ─── Phase filter ─────────────────────────────────────────────────────────
 # "all" (default) runs everything; "perf" runs ONLY Test 2's throughput
-# comparison. CI uses both: a DEBUG build for the functional phases (asserts
-# must stay live — see the NDEBUG note in AGENTS.md) and a RELEASE build for
-# the throughput gate.
+# comparison. CI runs "part1" and "part2" (below) on a DEBUG build for the
+# functional phases (asserts must stay live — see the NDEBUG note in
+# AGENTS.md) and "perf" on a RELEASE build for the throughput gate.
 #
 # The split is not cosmetic. Test 2 gates the RATIO of two code paths, and RAW
 # barely touches this project's own code (classifier + datagram, then the
@@ -343,11 +346,15 @@ fail=0
 # close enough to the 20 % threshold to flip on run-to-run noise. The number is
 # still printed in "all" mode (it is useful diagnostics), but only the perf
 # phase treats it as a hard failure.
+#
+# "part1" (Tests 1-1c, 7) and "part2" (Tests 3-6, 8) split the functional
+# phases so CI can run them in parallel jobs; part1 also runs Test 2 (its
+# sample-floor and lane checks are hard gates on the Debug build too).
 HYBRID_H2_PHASES="${HYBRID_H2_PHASES:-all}"
 case "$HYBRID_H2_PHASES" in
-    all | perf) ;;
+    all | perf | part1 | part2) ;;
     *)
-        echo "error: HYBRID_H2_PHASES must be 'all' or 'perf' (got '$HYBRID_H2_PHASES')" >&2
+        echo "error: HYBRID_H2_PHASES must be 'all', 'perf', 'part1' or 'part2' (got '$HYBRID_H2_PHASES')" >&2
         exit 2
         ;;
 esac
@@ -428,9 +435,9 @@ bench_add_server_host_routes "$N_PATHS"
 # client-side on-link subnet — see the addressing note above).
 ip netns exec "$NS_SERVER" ip addr add "${HTTP_TARGET_IP}/32" dev lo
 
-# Known-content docroot file (few KB, non-trivial content so a truncated or
-# zeroed relay would be caught).
-head -c 4096 /dev/urandom >"${HTTP_DOCROOT}/${HTTP_TESTFILE}"
+# Known-content docroot file (non-trivial content so a truncated or zeroed
+# relay would be caught; 2 MiB so the TCP lane dominates Test 1's rx bytes).
+head -c $((2 * 1024 * 1024)) /dev/urandom >"${HTTP_DOCROOT}/${HTTP_TESTFILE}"
 
 # Start the HTTP server bound to the target alias, inside NS_SERVER (same
 # netns the mqvpn server's egress connect() runs in — trivially reachable).
@@ -514,6 +521,32 @@ parse_flows() {
     FLOWS_ACT="${counts%%/*}"
     FLOWS_REJ="${counts##*/}"
     FLOWS_TOT="${counts#*/}"; FLOWS_TOT="${FLOWS_TOT%%/*}"
+    return 0
+}
+
+# Parse the LAST client [STATUS] block: the session line ("paths=N ... rx=")
+# and its N "pathI=... rx=" lines are separate log lines, so fail (return 1)
+# until the newest block is complete. Sets STATUS_RX (session) and
+# STATUS_PATH_RX (sum of the path lines).
+STATUS_RX=0; STATUS_PATH_RX=0
+parse_status_rx() {
+    local clog="$1"
+    local v
+    v="$(awk '
+        /\[STATUS\] state=/ {
+            out = ""; n = 0; seen = 0; sum = 0
+            if (match($0, /paths=[0-9]+/)) n = substr($0, RSTART + 6, RLENGTH - 6) + 0
+            if (match($0, / rx=[0-9]+/)) srx = substr($0, RSTART + 4, RLENGTH - 4)
+            next
+        }
+        /\[STATUS\] +path[0-9]+=/ && match($0, / rx=[0-9]+/) {
+            sum += substr($0, RSTART + 4, RLENGTH - 4); seen++
+            if (n > 0 && seen == n) out = sprintf("%s %.0f", srx, sum)
+        }
+        END { if (out != "") print out }' "$clog")"
+    [ -n "$v" ] || return 1
+    STATUS_RX="${v% *}"
+    STATUS_PATH_RX="${v#* }"
     return 0
 }
 
@@ -787,11 +820,11 @@ time.sleep(${hold})
 }
 
 # ─── Functional phases, part 1 of 2 (Tests 1-1c, 7A, 7B) ──────────────────
-# Skipped under HYBRID_H2_PHASES=perf. The guarded body is deliberately NOT
+# Runs under "all" and "part1". The guarded body is deliberately NOT
 # re-indented: it contains python/awk heredocs whose bodies are
 # indentation-sensitive, so re-indenting ~800 lines would risk changing what
 # those scripts do while burying the actual change. The closing `fi` is marked.
-if [ "$HYBRID_H2_PHASES" = all ]; then
+if [ "$HYBRID_H2_PHASES" = all ] || [ "$HYBRID_H2_PHASES" = part1 ]; then
 
 # ─── Test 1: curl body correctness, Enabled=true / Tcp=stream ─────────────
 echo ""
@@ -839,6 +872,22 @@ else
     parse_flows "$CLIENT_LOG_T1" \
         && echo "      last flows line: act=$FLOWS_ACT tot=$FLOWS_TOT rej=$FLOWS_REJ" \
         || echo "      (no flows line at all)"
+    fail=1
+fi
+
+# Session rx counts every lane at the socket, like the paths' rx (both wire
+# counters here), so the TCP-lane download above must show in both.
+status_ok=0
+for _ in $(seq 1 10); do
+    if parse_status_rx "$CLIENT_LOG_T1"; then status_ok=1; break; fi
+    sleep 0.5
+done
+if [ "$status_ok" -eq 1 ] && [ "$STATUS_PATH_RX" -gt 0 ] \
+        && [ $((STATUS_RX * 100)) -ge $((STATUS_PATH_RX * 95)) ]; then
+    echo "PASS: [STATUS] session rx follows the paths (session rx=$STATUS_RX, path rx sum=$STATUS_PATH_RX)"
+else
+    echo "FAIL: [STATUS] session rx < 0.95 x path rx sum, or no complete block" \
+        "(status_ok=$status_ok session rx=$STATUS_RX path rx sum=$STATUS_PATH_RX)"
     fail=1
 fi
 
@@ -1028,8 +1077,10 @@ bench_stop_vpn
 fi # ← end of functional phases, part 1 (opened before Test 1)
 
 # ─── Test 2: single-path throughput, stream lane within 20% of RAW ───────
-# Runs in BOTH phase modes: as diagnostics under "all" (Debug), as the hard
-# gate under "perf" (Release). See the HYBRID_H2_PHASES block near the top.
+# Runs under "all" and "part1" (Debug: the 20 % ratio is advisory, the sample
+# floor and lane checks still gate) and under "perf" (Release: the ratio gates
+# too). See the HYBRID_H2_PHASES block near the top.
+if [ "$HYBRID_H2_PHASES" != part2 ]; then
 echo ""
 echo "=== Test 2: single-path throughput (stream lane vs RAW) ==="
 IPERF_DURATION_T2=6
@@ -1074,9 +1125,11 @@ else
     fail=1
 fi
 
+fi # ← end of Test 2
+
 # ─── Functional phases, part 2 of 2 (Tests 3-6, 8) ────────────────────────
-# Same guard and same non-re-indentation rationale as part 1.
-if [ "$HYBRID_H2_PHASES" = all ]; then
+# Runs under "all" and "part2"; same non-re-indentation rationale as part 1.
+if [ "$HYBRID_H2_PHASES" = all ] || [ "$HYBRID_H2_PHASES" = part2 ]; then
 
 # ─── Test 3: multipath aggregation, stream lane >= 1.5x best single path ──
 echo ""

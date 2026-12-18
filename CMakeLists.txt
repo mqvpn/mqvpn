@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(mqvpn VERSION 0.21.0 LANGUAGES C)
+project(mqvpn VERSION 0.24.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -40,6 +40,13 @@ elseif(ENABLE_MSAN)
     add_compile_options(-fsanitize=memory -fno-omit-frame-pointer -fsanitize-memory-track-origins)
     add_link_options(-fsanitize=memory)
 endif()
+
+# The mobile reactor test's seam: the reactor calls these by the __wrap_
+# names when it is compiled for test_mobile_reactor (Linux and macOS).
+set(MOBILE_REACTOR_SEAM
+    mqvpn_client_get_interest=__wrap_mqvpn_client_get_interest
+    mqvpn_client_on_tun_packet=__wrap_mqvpn_client_on_tun_packet
+    mqvpn_bind_posix_path_drain=__wrap_mqvpn_bind_posix_path_drain)
 
 # ---------- xquic ----------
 # xquic has its own complex build system (SSL dependency, etc).
@@ -245,7 +252,9 @@ set(MQVPN_LIB_SOURCES
     src/path_state_machine.c
     src/flow_sched.c
     src/redundant_tx.c
+    src/dedup_rx.c
     src/dgram_fq.c
+    src/dgram_tx.c
     src/addr_pool.c
     src/auth.c
     src/log.c
@@ -478,6 +487,85 @@ if(MQVPN_HYBRID_TCP_EGRESS_BUILD)
     target_compile_definitions(mqvpn_lib PRIVATE MQVPN_HYBRID_TCP_EGRESS_ENABLED)
 endif()
 
+# Client management protocol core: yyjson + libmqvpn.h only, no libevent, no
+# platform headers (scripts/lint/check_mgmt_layering.sh). yyjson symbols
+# resolve from mqvpn_lib (or yyjson.c) in the final link.
+add_library(mqvpn_mgmt STATIC
+    src/common/ipc/cmp_error.c
+    src/common/ipc/cmp_endpoint.c
+    src/mgmt/mgmt_rpc.c
+    src/mgmt/mgmt_dispatch.c
+    src/mgmt/mgmt_events.c
+    src/mgmt/mgmt_system.c
+    src/mgmt/mgmt_session.c
+    src/mgmt/mgmt_methods.c
+    src/mgmt/mgmt_param.c
+    src/mgmt/mgmt_paths.c
+    src/mgmt/mgmt_status.c
+    src/mgmt/mgmt_stats.c
+    src/json_stats.c
+)
+target_include_directories(mqvpn_mgmt PUBLIC
+    ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/src/common/ipc ${CMAKE_SOURCE_DIR}/src/mgmt)
+if(MSVC)
+    target_compile_options(mqvpn_mgmt PRIVATE /WX /utf-8)
+    target_compile_definitions(mqvpn_mgmt PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# Endpoint glue linked into the POSIX desktop executables (Linux, macOS).
+set(MQVPN_MGMT_POSIX_SRCS
+    src/platform/common/mgmt_conn.c
+    src/platform/common/mgmt_runtime.c
+    src/platform/common/mgmt_obs.c
+    src/platform/common/mgmt_provider_common.c
+    src/platform/common/session_ctl.c
+    src/platform/posix/mgmt_listen.c
+    src/platform/posix/mgmt_provider_posix.c
+)
+
+# ---------- mqvpnctl: client management CLI ----------
+# Standalone: yyjson + src/common/ipc + its own socket layer. Must not link
+# mqvpn_lib / xquic / libevent (gate below; runtime check in
+# scripts/ci_e2e/run_client_mgmt_ipc_test.sh). libmqvpn.h is included for
+# MQVPN_VERSION_* only.
+if(NOT ANDROID_CROSS_COMPILE)
+    if(WIN32)
+        set(MQVPN_CTL_SOCK_SRC src/cli/ctl_sock_win.c)
+    else()
+        set(MQVPN_CTL_SOCK_SRC src/cli/ctl_sock_posix.c)
+    endif()
+    add_executable(mqvpnctl
+        src/cli/ctl_main.c src/cli/ctl_rpc.c src/cli/ctl_session.c
+        src/cli/ctl_cmd_version.c src/cli/ctl_cmd_status.c src/cli/ctl_cmd_paths.c
+        src/cli/ctl_cmd_stats.c src/cli/ctl_cmd_events.c src/cli/ctl_cmd_session.c
+        ${MQVPN_CTL_SOCK_SRC}
+        src/common/ipc/cmp_error.c src/common/ipc/cmp_endpoint.c
+        third_party/yyjson/yyjson.c)
+    target_include_directories(mqvpnctl PRIVATE
+        ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/cli ${CMAKE_SOURCE_DIR}/src/common/ipc)
+    if(WIN32)
+        target_link_libraries(mqvpnctl ws2_32)
+    endif()
+    if(MSVC)
+        target_compile_options(mqvpnctl PRIVATE /WX /utf-8)
+        target_compile_definitions(mqvpnctl PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+endif()
+
+# ---------- mqvpn_mobile_reactor: the iOS extension's reactor ----------
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # Platform code: kept out of mqvpn_lib, which has no event loop.
+    add_library(mqvpn_mobile_reactor STATIC
+        src/platform/mobile/reactor.c
+        src/platform/mobile/reactor_darwin.c
+        src/platform/mobile/utun_fd.c)
+    target_include_directories(mqvpn_mobile_reactor PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/include)
+endif()
+
 # Everything below requires libevent and a platform layer — skip for Android
 if(NOT ANDROID_CROSS_COMPILE)
 
@@ -492,6 +580,8 @@ add_executable(mqvpn
     src/cli_connect.c
     src/platform/client_config_bridge.c
     src/platform/windows/platform_windows.c
+    src/platform/windows/mgmt_provider_win.c
+    src/platform/windows/mgmt_win_charset.c
     src/platform/windows/tun_wintun.c
     src/platform/windows/routing.c
     src/platform/windows/firewall.c
@@ -499,6 +589,14 @@ add_executable(mqvpn
     src/platform/windows/net_mon.c
     src/platform/windows/cert_identity.c
     src/platform/windows/cert_verify.c
+    src/platform/windows/mgmt_listen.c
+    src/platform/windows/mgmt_group.c
+    src/platform/common/mgmt_conn.c
+    src/platform/common/mgmt_runtime.c
+    src/platform/common/mgmt_obs.c
+    src/platform/common/mgmt_provider_common.c
+    src/platform/common/session_ctl.c
+    src/platform/common/log_file.c
     src/config.c
     src/compat/getopt.c
     src/qr_term.c
@@ -512,27 +610,30 @@ target_include_directories(mqvpn PRIVATE
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/src/compat
     ${CMAKE_SOURCE_DIR}/src/platform/windows
+    ${CMAKE_SOURCE_DIR}/src/platform/common
     ${WINTUN_INCLUDE_DIR}
 )
 
 if(Libevent_FOUND)
     target_link_libraries(mqvpn
+        mqvpn_mgmt
         mqvpn_lib
         ${XQUIC_LIB}
         libevent::core libevent::extra
         ${SSL_LIB}
         ${CRYPTO_LIB}
-        ws2_32 iphlpapi fwpuclnt ole32 crypt32
+        ws2_32 iphlpapi fwpuclnt ole32 crypt32 advapi32
     )
 else()
     target_include_directories(mqvpn PRIVATE ${EVENT_INCLUDE_DIR})
     target_link_libraries(mqvpn
+        mqvpn_mgmt
         mqvpn_lib
         ${XQUIC_LIB}
         ${EVENT_LIB}
         ${SSL_LIB}
         ${CRYPTO_LIB}
-        ws2_32 iphlpapi fwpuclnt ole32 crypt32
+        ws2_32 iphlpapi fwpuclnt ole32 crypt32 advapi32
     )
 endif()
 
@@ -566,6 +667,35 @@ if(BUILD_TESTING)
     target_include_directories(test_cert_identity PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/windows)
     target_compile_definitions(test_cert_identity PRIVATE TEST_CERT_DIR="${CMAKE_SOURCE_DIR}/tests/certs")
     add_test(NAME test_cert_identity COMMAND test_cert_identity)
+    # Phase 0 of the client management IPC: AF_UNIX listener, UDP and the
+    # AF_INET wake pair on one win32 select() event_base. A failure means the
+    # Windows transport becomes a named pipe (separate design).
+    add_executable(test_mgmt_win_afunix tests/test_mgmt_win_afunix.c)
+    target_include_directories(test_mgmt_win_afunix PRIVATE ${CMAKE_SOURCE_DIR}/src/compat)
+    if(Libevent_FOUND)
+        target_link_libraries(test_mgmt_win_afunix libevent::core libevent::extra ws2_32)
+    else()
+        target_include_directories(test_mgmt_win_afunix PRIVATE ${EVENT_INCLUDE_DIR})
+        target_link_libraries(test_mgmt_win_afunix ${EVENT_LIB} ws2_32)
+    endif()
+    target_compile_options(test_mgmt_win_afunix PRIVATE /WX /utf-8)
+    add_test(NAME test_mgmt_win_afunix COMMAND test_mgmt_win_afunix)
+    # Adapter names between the ANSI code page and UTF-8 (own checks, not
+    # assert(), so the Release CI build is fine).
+    add_executable(test_mgmt_win_charset tests/test_mgmt_win_charset.c
+        src/platform/windows/mgmt_win_charset.c)
+    target_include_directories(test_mgmt_win_charset PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/platform/windows)
+    add_test(NAME test_mgmt_win_charset COMMAND test_mgmt_win_charset)
+    # SocketGroup verdict (portable C; the same test runs on Linux and macOS)
+    add_executable(test_mgmt_group tests/test_mgmt_group.c src/platform/windows/mgmt_group.c)
+    target_include_directories(test_mgmt_group PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/windows)
+    add_test(NAME test_mgmt_group COMMAND test_mgmt_group)
+    # Log-file sink and its rotation (the same test runs on Linux and macOS)
+    add_executable(test_log_file tests/test_log_file.c src/platform/common/log_file.c src/log.c)
+    target_include_directories(test_log_file PRIVATE ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/platform/common)
+    add_test(NAME test_log_file COMMAND test_log_file)
     # CryptoAPI half, driven with an exclusive-root chain engine. Links only
     # what it needs.
     add_executable(test_cert_verify_win tests/test_cert_verify_win.c
@@ -585,6 +715,18 @@ if(BUILD_TESTING)
         ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(test_bind_winsock ws2_32)
     add_test(NAME test_bind_winsock COMMAND test_bind_winsock)
+    # Real Windows wake events and loopback sockets, no adapter or admin rights.
+    add_executable(test_wintun tests/test_wintun.c src/platform/windows/mgmt_win_charset.c src/log.c)
+    target_include_directories(test_wintun PRIVATE
+        ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/platform/windows
+        ${WINTUN_INCLUDE_DIR})
+    if(Libevent_FOUND)
+        target_link_libraries(test_wintun libevent::core ws2_32 iphlpapi ole32)
+    else()
+        target_include_directories(test_wintun PRIVATE ${EVENT_INCLUDE_DIR})
+        target_link_libraries(test_wintun ${EVENT_LIB} ws2_32 iphlpapi ole32)
+    endif()
+    add_test(NAME test_wintun COMMAND test_wintun)
     # Re-add decision shared with the POSIX path monitors (header only; own
     # checks, not assert(), so the Release CI build is fine).
     add_executable(test_path_readd tests/test_path_readd.c)
@@ -600,9 +742,67 @@ if(BUILD_TESTING)
     target_include_directories(test_clock_source PRIVATE
         ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src)
     add_test(NAME test_clock_source COMMAND test_clock_source)
+    # Client management IPC: protocol, connection layer and the AF_UNIX
+    # listener (driven by scripts/ci_e2e/run_client_mgmt_ipc_test.sh).
+    add_executable(test_cmp_error tests/test_cmp_error.c src/common/ipc/cmp_error.c)
+    add_executable(test_cmp_endpoint tests/test_cmp_endpoint.c src/common/ipc/cmp_endpoint.c)
+    add_executable(test_mgmt_dispatch tests/test_mgmt_dispatch.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_dispatch mqvpn_mgmt)
+    add_executable(test_mgmt_session tests/test_mgmt_session.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_session mqvpn_mgmt)
+    add_executable(test_mgmt_status tests/test_mgmt_status.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_status mqvpn_mgmt)
+    add_executable(test_mgmt_paths tests/test_mgmt_paths.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_paths mqvpn_mgmt)
+    add_executable(test_mgmt_stats tests/test_mgmt_stats.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_stats mqvpn_mgmt)
+    add_executable(test_mgmt_events tests/test_mgmt_events.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_events mqvpn_mgmt)
+    add_executable(test_mgmt_obs tests/test_mgmt_obs.c src/platform/common/mgmt_obs.c
+        src/mqvpn_util.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_obs mqvpn_mgmt)
+    add_executable(test_mgmt_provider_common tests/test_mgmt_provider_common.c
+        src/platform/common/mgmt_provider_common.c src/platform/common/mgmt_obs.c)
+    target_link_libraries(test_mgmt_provider_common mqvpn_mgmt mqvpn_lib ${XQUIC_LIB}
+        ${SSL_LIB} ${CRYPTO_LIB} ws2_32 iphlpapi fwpuclnt ole32 crypt32 advapi32)
+    add_executable(test_mgmt_conn tests/test_mgmt_conn.c src/platform/common/mgmt_conn.c
+        src/log.c third_party/yyjson/yyjson.c)
+    add_executable(test_session_ctl tests/test_session_ctl.c
+        src/platform/common/session_ctl.c src/platform/common/mgmt_obs.c
+        src/mqvpn_util.c src/log.c third_party/yyjson/yyjson.c)
+    add_executable(mgmt_endpoint_host tests/mgmt_endpoint_host.c
+        src/platform/common/mgmt_conn.c src/platform/windows/mgmt_listen.c
+        src/platform/windows/mgmt_group.c src/log.c third_party/yyjson/yyjson.c)
+    add_executable(mgmt_raw_client tests/mgmt_raw_client.c src/cli/ctl_sock_win.c)
+    target_link_libraries(mgmt_raw_client ws2_32)
+    foreach(t test_mgmt_conn test_session_ctl mgmt_endpoint_host)
+        target_link_libraries(${t} mqvpn_mgmt)
+        if(Libevent_FOUND)
+            target_link_libraries(${t} libevent::core libevent::extra ws2_32)
+        else()
+            target_link_libraries(${t} ${EVENT_LIB} ws2_32)
+        endif()
+    endforeach()
+    target_link_libraries(mgmt_endpoint_host advapi32)
+    foreach(t test_cmp_error test_cmp_endpoint test_mgmt_dispatch test_mgmt_session test_mgmt_status test_mgmt_paths test_mgmt_stats test_mgmt_events test_mgmt_obs test_mgmt_provider_common test_mgmt_conn
+              test_session_ctl mgmt_endpoint_host mgmt_raw_client)
+        target_include_directories(${t} PRIVATE
+            ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src
+            ${CMAKE_SOURCE_DIR}/src/platform/common
+            ${CMAKE_SOURCE_DIR}/src/platform/windows
+            ${CMAKE_SOURCE_DIR}/src/cli ${CMAKE_SOURCE_DIR}/src/common/ipc)
+        if(NOT Libevent_FOUND)
+            target_include_directories(${t} PRIVATE ${EVENT_INCLUDE_DIR})
+        endif()
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    endforeach()
+    foreach(t test_cmp_error test_cmp_endpoint test_mgmt_dispatch test_mgmt_session test_mgmt_status test_mgmt_paths test_mgmt_stats test_mgmt_events test_mgmt_obs test_mgmt_provider_common test_mgmt_conn test_session_ctl)
+        add_test(NAME ${t} COMMAND ${t})
+    endforeach()
     if(MSVC)
         # same gate as the product build; target-scoped options are not inherited
-        foreach(t test_cert_identity test_cert_verify_win test_bind_winsock test_path_readd test_path_line test_clock_source)
+        foreach(t test_cert_identity test_cert_verify_win test_bind_winsock test_wintun test_path_readd test_path_line test_clock_source test_mgmt_win_charset test_mgmt_group test_log_file
+                  test_cmp_error test_cmp_endpoint test_mgmt_dispatch test_mgmt_session test_mgmt_status test_mgmt_paths test_mgmt_stats test_mgmt_events test_mgmt_obs test_mgmt_provider_common test_mgmt_conn test_session_ctl mgmt_endpoint_host mgmt_raw_client)
             target_compile_options(${t} PRIVATE /WX /utf-8)
             target_compile_definitions(${t} PRIVATE _CRT_SECURE_NO_WARNINGS)
         endforeach()
@@ -632,6 +832,8 @@ add_executable(mqvpn
     src/platform/darwin/killswitch.c
     src/platform/posix/status.c
     src/platform/posix/dns_common.c
+    ${MQVPN_MGMT_POSIX_SRCS}
+    src/platform/common/log_file.c
     src/config.c
 )
 
@@ -642,9 +844,11 @@ target_include_directories(mqvpn PRIVATE
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/src/platform/posix
     ${CMAKE_SOURCE_DIR}/src/platform/darwin
+    ${CMAKE_SOURCE_DIR}/src/platform/common
 )
 
 target_link_libraries(mqvpn
+    mqvpn_mgmt
     mqvpn_lib
     ${XQUIC_LIB}
     ${EVENT_LIB}
@@ -671,6 +875,7 @@ add_library(mqvpn_darwin_platform OBJECT
     src/platform/darwin/killswitch.c
     src/platform/posix/status.c
     src/platform/posix/dns_common.c
+    ${MQVPN_MGMT_POSIX_SRCS}
 )
 
 target_include_directories(mqvpn_darwin_platform PRIVATE
@@ -680,6 +885,9 @@ target_include_directories(mqvpn_darwin_platform PRIVATE
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/src/platform/posix
     ${CMAKE_SOURCE_DIR}/src/platform/darwin
+    ${CMAKE_SOURCE_DIR}/src/platform/common
+    ${CMAKE_SOURCE_DIR}/src/common/ipc
+    ${CMAKE_SOURCE_DIR}/src/mgmt
 )
 
 # Shared library variant — mirrors the Linux mqvpn_shared block below (kept
@@ -820,6 +1028,29 @@ if(BUILD_TESTING)
     set_target_properties(test_conn_settings PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_conn_settings COMMAND test_conn_settings)
+
+    # The mobile reactor's kqueue half (the iOS extension's) with the utun
+    # lookup, from the Linux test's source; keep in sync with the Linux twin
+    # (the test_mobile_reactor block in the Linux branch below). Linked like
+    # test_conn_settings.
+    add_library(test_mobile_reactor_objs OBJECT
+        src/platform/mobile/reactor.c
+        src/platform/mobile/reactor_darwin.c
+        src/platform/mobile/utun_fd.c)
+    target_compile_definitions(test_mobile_reactor_objs PRIVATE ${MOBILE_REACTOR_SEAM})
+    target_include_directories(test_mobile_reactor_objs PRIVATE
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src/platform/mobile)
+    add_executable(test_mobile_reactor tests/test_mobile_reactor.c
+        $<TARGET_OBJECTS:test_mobile_reactor_objs>)
+    target_include_directories(test_mobile_reactor PRIVATE
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src/platform/mobile)
+    target_link_libraries(test_mobile_reactor mqvpn_lib ${XQUIC_LIB} ${SSL_LIB}
+                          ${CRYPTO_LIB} c++)
+    set_target_properties(test_mobile_reactor PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_mobile_reactor COMMAND test_mobile_reactor)
 endif()
 
 else() # NOT WIN32, NOT APPLE — Linux
@@ -875,6 +1106,8 @@ add_executable(mqvpn
     src/platform/linux/tun_offload.c
     src/platform/linux/dns.c
     src/platform/posix/dns_common.c
+    ${MQVPN_MGMT_POSIX_SRCS}
+    src/platform/common/log_file.c
     src/config.c
     src/qr_term.c
     src/show_link.c
@@ -888,9 +1121,11 @@ target_include_directories(mqvpn PRIVATE
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/src/platform/posix
     ${CMAKE_SOURCE_DIR}/src/platform/linux
+    ${CMAKE_SOURCE_DIR}/src/platform/common
 )
 
 target_link_libraries(mqvpn
+    mqvpn_mgmt
     mqvpn_lib
     ${XQUIC_LIB}
     ${EVENT_LIB}
@@ -919,7 +1154,7 @@ target_include_directories(mqvpn-nat-config PRIVATE
 # library-side validation of extracted strings short-circuits at the
 # server=NULL guard and is out of scope (see the TU).
 if(MQVPN_ENABLE_FUZZING)
-    add_executable(fuzz_control_dispatch fuzz/fuzz_control_dispatch.c third_party/yyjson/yyjson.c)
+    add_executable(fuzz_control_dispatch fuzz/fuzz_control_dispatch.c src/json_stats.c third_party/yyjson/yyjson.c)
     target_compile_options(fuzz_control_dispatch PRIVATE -fsanitize=fuzzer,address)
     target_link_options(fuzz_control_dispatch PRIVATE -fsanitize=fuzzer,address)
     target_link_libraries(fuzz_control_dispatch PRIVATE
@@ -947,6 +1182,10 @@ if(BUILD_TESTING)
     # unconditionally alongside the profile check rather than behind the lane.
     add_test(NAME check_bssl_build_guard
              COMMAND bash ${CMAKE_SOURCE_DIR}/tests/check_bssl_build_guard.sh)
+    # CI-script test, likewise: the Android SDK installer of the android jobs
+    # against a fake sdkmanager in a temp dir. No SDK, no network.
+    add_test(NAME check_ci_install_android_sdk
+             COMMAND bash ${CMAKE_SOURCE_DIR}/tests/check_ci_install_android_sdk.sh)
 
     # Committed certificate fixtures must be one consistent set (openssl
     # verify on the DER files + the exact patched bytes the identity tests
@@ -964,6 +1203,7 @@ if(BUILD_TESTING)
     target_include_directories(test_helper_proc PRIVATE src/platform/linux)
     add_executable(test_flow_sched tests/test_flow_sched.c src/flow_sched.c src/log.c)
     add_executable(test_redundant_tx tests/test_redundant_tx.c src/redundant_tx.c)
+    add_executable(test_dedup_rx tests/test_dedup_rx.c src/dedup_rx.c)
     add_executable(test_dgram_fq tests/test_dgram_fq.c src/dgram_fq.c)
     add_executable(test_status tests/test_status.c third_party/yyjson/yyjson.c)
     add_executable(test_path_state_machine
@@ -1011,7 +1251,7 @@ if(BUILD_TESTING)
     # Sizes of the structs the getters fill in, per soname (compile-time only).
     add_executable(test_abi_sizes tests/test_abi_sizes.c)
     target_compile_definitions(test_abi_sizes PRIVATE MQVPN_SOVERSION=${MQVPN_SOVERSION})
-    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_route_check test_helper_proc test_flow_sched test_redundant_tx test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
+    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_route_check test_helper_proc test_flow_sched test_redundant_tx test_dedup_rx test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
 
     # test_tcp_lane #include's BOTH src/hybrid/tcp_lane.c AND
     # src/hybrid/tcp_lane_uplink.c (Task 12 split the uplink relay out of
@@ -1089,16 +1329,27 @@ if(BUILD_TESTING)
     set_target_properties(test_bind_posix_socket PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_bind_posix_socket COMMAND test_bind_posix_socket)
 
-    # The Android platform's reactor (src/platform/android/, platform code:
+    # The mobile platforms' reactor (src/platform/mobile/, platform code:
     # never in MQVPN_LIB_SOURCES) over real loopback sockets, a real
-    # unconnected client and the archive's own posix bind — no seam, so the
-    # bind sources are not re-listed. Linux only: eventfd.
-    add_executable(test_android_reactor tests/test_android_reactor.c
-                   src/platform/android/reactor.c)
-    target_include_directories(test_android_reactor PRIVATE src include src/platform/android)
-    target_link_libraries(test_android_reactor mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} pthread dl m stdc++)
-    set_target_properties(test_android_reactor PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
-    add_test(NAME test_android_reactor COMMAND test_android_reactor)
+    # unconnected client and the archive's own posix bind (the bind's own
+    # test seam stays off, so its sources are not re-listed). The TUN cases
+    # wrap three library calls for what an unconnected client cannot produce
+    # (backpressure, a callback fired inside a drain); each wrapper is the
+    # real function unless a case arms it. The Linux half here (eventfd and
+    # poll()); the macOS test below in the APPLE branch runs the kqueue half
+    # from the same source. The reactor objects alone are compiled with
+    # MOBILE_REACTOR_SEAM: Apple's linker has no --wrap.
+    add_library(test_mobile_reactor_objs OBJECT
+                src/platform/mobile/reactor.c
+                src/platform/mobile/reactor_linux.c)
+    target_compile_definitions(test_mobile_reactor_objs PRIVATE ${MOBILE_REACTOR_SEAM})
+    target_include_directories(test_mobile_reactor_objs PRIVATE src include src/platform/mobile)
+    add_executable(test_mobile_reactor tests/test_mobile_reactor.c
+                   $<TARGET_OBJECTS:test_mobile_reactor_objs>)
+    target_include_directories(test_mobile_reactor PRIVATE src include src/platform/mobile)
+    target_link_libraries(test_mobile_reactor mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} pthread dl m stdc++)
+    set_target_properties(test_mobile_reactor PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_mobile_reactor COMMAND test_mobile_reactor)
 
     # Kernel-backed UDP GSO/GRO round trip (issue #167): built WITHOUT
     # MQVPN_OFFLOAD_TEST_SEAM, so every syscall is the real one — this pins
@@ -1187,7 +1438,7 @@ if(BUILD_TESTING)
     # because the connection handlers in the same TU reference event2; gated on
     # libevent being available (Linux test builds only, never Android).
     if(Libevent_FOUND OR EVENT_LIB)
-        add_executable(test_control_socket tests/test_control_socket.c src/log.c third_party/yyjson/yyjson.c)
+        add_executable(test_control_socket tests/test_control_socket.c src/log.c src/json_stats.c third_party/yyjson/yyjson.c)
         target_include_directories(test_control_socket PRIVATE
             ${CMAKE_SOURCE_DIR}/src
             ${CMAKE_SOURCE_DIR}/src/platform/linux
@@ -1404,10 +1655,12 @@ if(BUILD_TESTING)
     # Every config key reaches the cfg the CLI hands to the platform. The test
     # includes src/config.c and src/main.c to reach the key table and main.c's
     # file-local steps, and defines the platform entry points itself.
-    add_executable(test_cli_cfg tests/test_cli_cfg.c src/cli_connect.c)
+    add_executable(test_cli_cfg tests/test_cli_cfg.c src/cli_connect.c
+        src/platform/common/log_file.c)
     target_link_libraries(test_cli_cfg mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
     target_include_directories(test_cli_cfg PRIVATE ${CMAKE_SOURCE_DIR}/src
         ${CMAKE_SOURCE_DIR}/src/platform/linux ${CMAKE_SOURCE_DIR}/src/platform/posix
+        ${CMAKE_SOURCE_DIR}/src/platform/common
         ${CMAKE_SOURCE_DIR}/include ${XQUIC_INCLUDE_DIR})
     set_target_properties(test_cli_cfg PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_cli_cfg COMMAND test_cli_cfg)
@@ -1463,6 +1716,9 @@ endif()
 # ---------- Install ----------
 # Each rule needs a COMPONENT: CPack drops an untagged file from all three debs.
 install(TARGETS mqvpn DESTINATION bin COMPONENT runtime)
+if(NOT ANDROID_CROSS_COMPILE)
+    install(TARGETS mqvpnctl DESTINATION bin COMPONENT runtime)
+endif()
 # No libmqvpn.a: it needs lwIP and BoringSSL archives that no deb ships.
 install(TARGETS mqvpn_shared LIBRARY DESTINATION lib COMPONENT runtime NAMELINK_SKIP)
 # NAMELINK_COMPONENT needs CMake 3.12; the minimum here is 3.10.
@@ -1487,6 +1743,17 @@ install(FILES ${CMAKE_BINARY_DIR}/systemd/mqvpn-client@.service
     DESTINATION lib/systemd/system COMPONENT runtime)
 install(FILES ${CMAKE_BINARY_DIR}/systemd/mqvpn-server.service
     DESTINATION lib/systemd/system COMPONENT server)
+# Resident client for a desktop GUI. Component desktop is in no deb: the
+# mqvpn-desktop deb carries its own mqvpn and takes these two files from the
+# release tarball.
+configure_file(systemd/mqvpn-desktop.service.in
+    ${CMAKE_BINARY_DIR}/systemd/mqvpn-desktop.service @ONLY)
+install(FILES ${CMAKE_BINARY_DIR}/systemd/mqvpn-desktop.service
+    DESTINATION lib/systemd/system COMPONENT desktop)
+install(FILES packaging/desktop/desktop-linux.conf
+    DESTINATION share/mqvpn RENAME desktop.conf COMPONENT desktop)
+install(FILES packaging/sysusers.d/mqvpn.conf
+    DESTINATION lib/sysusers.d COMPONENT runtime)
 install(FILES systemd/client.conf.example systemd/client.json.example
     DESTINATION /etc/mqvpn COMPONENT runtime)
 install(FILES systemd/server.conf.example systemd/server.json.example
@@ -1574,7 +1841,7 @@ if(DPKG_CMD)
     set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
     set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${DPKG_ARCH}")
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "mp0rta")
-    set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/mp0rta/mqvpn")
+    set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/mqvpn/mqvpn")
     set(CPACK_DEBIAN_PACKAGE_SECTION "net")
     # Policy modes: 0755 for maintainer scripts, 0644 for templates.
     set(CPACK_DEBIAN_PACKAGE_CONTROL_STRICT_PERMISSION TRUE)
@@ -1587,6 +1854,9 @@ if(DPKG_CMD)
     set(CPACK_DEBIAN_RUNTIME_PACKAGE_SHLIBDEPS ON)
     # Not Recommends: apt installs those by default, and this one starts a server.
     set(CPACK_DEBIAN_RUNTIME_PACKAGE_SUGGESTS "mqvpn-server")
+    # An mqvpn-desktop deb before 0.2.0 runs mqvpn-desktop.service from this
+    # package, which no longer has it; from 0.2.0 it has its own.
+    set(CPACK_DEBIAN_RUNTIME_PACKAGE_BREAKS "mqvpn-desktop (<< 0.2.0~)")
     set(CPACK_DEBIAN_RUNTIME_DESCRIPTION
         "Multipath QUIC VPN using MASQUE CONNECT-IP (RFC 9484)")
     configure_file(packaging/postinst ${CMAKE_BINARY_DIR}/packaging/postinst @ONLY)
@@ -1623,4 +1893,97 @@ endif()
 
 endif() # WIN32 / APPLE / Linux
 
+# ---------- Management IPC tests (Linux, macOS) ----------
+if(NOT WIN32 AND BUILD_TESTING)
+    # Management IPC unit tests (POSIX desktop) and the helpers driven by
+    # scripts/ci_e2e/run_client_mgmt_ipc_test.sh (no add_test for those: the
+    # script is the test). test_mgmt_listen #includes the production listener
+    # and intercepts listen(); test_mgmt_conn creates its own listener.
+    add_executable(test_cmp_error tests/test_cmp_error.c src/common/ipc/cmp_error.c)
+    add_executable(test_cmp_endpoint tests/test_cmp_endpoint.c src/common/ipc/cmp_endpoint.c)
+    add_executable(test_ctl_rpc tests/test_ctl_rpc.c src/cli/ctl_rpc.c src/cli/ctl_sock_posix.c
+                   src/cli/ctl_session.c src/cli/ctl_cmd_version.c
+                   src/common/ipc/cmp_error.c third_party/yyjson/yyjson.c)
+    add_executable(test_mgmt_dispatch tests/test_mgmt_dispatch.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_dispatch mqvpn_mgmt)
+    add_executable(test_mgmt_session tests/test_mgmt_session.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_session mqvpn_mgmt)
+    add_executable(test_mgmt_status tests/test_mgmt_status.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_status mqvpn_mgmt)
+    add_executable(test_mgmt_paths tests/test_mgmt_paths.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_paths mqvpn_mgmt)
+    add_executable(test_mgmt_stats tests/test_mgmt_stats.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_stats mqvpn_mgmt)
+    add_executable(test_mgmt_events tests/test_mgmt_events.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_events mqvpn_mgmt)
+    add_executable(test_mgmt_obs tests/test_mgmt_obs.c src/platform/common/mgmt_obs.c
+        src/mqvpn_util.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_obs mqvpn_mgmt)
+    add_executable(test_mgmt_provider_common tests/test_mgmt_provider_common.c
+        src/platform/common/mgmt_provider_common.c src/platform/common/mgmt_obs.c)
+    target_link_libraries(test_mgmt_provider_common mqvpn_mgmt mqvpn_lib ${XQUIC_LIB}
+        ${SSL_LIB} ${CRYPTO_LIB})
+    if(APPLE) # dl/m are in libSystem; libc++ only
+        target_link_libraries(test_mgmt_provider_common c++)
+    else()
+        target_link_libraries(test_mgmt_provider_common dl m stdc++)
+    endif()
+    add_executable(test_mgmt_conn tests/test_mgmt_conn.c src/platform/common/mgmt_conn.c
+        src/log.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_mgmt_conn mqvpn_mgmt ${EVENT_LIB})
+    add_executable(test_session_ctl tests/test_session_ctl.c
+        src/platform/common/session_ctl.c src/platform/common/mgmt_obs.c
+        src/mqvpn_util.c src/log.c third_party/yyjson/yyjson.c)
+    target_link_libraries(test_session_ctl mqvpn_mgmt ${EVENT_LIB})
+    add_executable(test_mgmt_listen tests/test_mgmt_listen.c tests/test_mgmt_listen_real.c src/log.c)
+    # Windows SocketGroup verdict (portable C)
+    add_executable(test_mgmt_group tests/test_mgmt_group.c src/platform/windows/mgmt_group.c)
+    target_include_directories(test_mgmt_group PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/windows)
+    set_target_properties(test_mgmt_group PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_mgmt_group COMMAND test_mgmt_group)
+    # Log-file sink and its rotation (the same test runs on Windows)
+    add_executable(test_log_file tests/test_log_file.c src/platform/common/log_file.c src/log.c)
+    target_include_directories(test_log_file PRIVATE ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/platform/common)
+    set_target_properties(test_log_file PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_log_file COMMAND test_log_file)
+    add_executable(mgmt_endpoint_host tests/mgmt_endpoint_host.c
+        src/platform/common/mgmt_conn.c src/platform/posix/mgmt_listen.c
+        src/log.c third_party/yyjson/yyjson.c)
+    target_link_libraries(mgmt_endpoint_host mqvpn_mgmt ${EVENT_LIB})
+    add_executable(mgmt_raw_client tests/mgmt_raw_client.c src/cli/ctl_sock_posix.c)
+    foreach(t test_cmp_error test_cmp_endpoint test_ctl_rpc test_mgmt_dispatch test_mgmt_session test_mgmt_status test_mgmt_paths test_mgmt_stats test_mgmt_events test_mgmt_obs test_mgmt_provider_common test_mgmt_conn
+              test_session_ctl test_mgmt_listen mgmt_endpoint_host mgmt_raw_client)
+        target_include_directories(${t} PRIVATE
+            ${EVENT_INCLUDE_DIR}
+            ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src
+            ${CMAKE_SOURCE_DIR}/src/platform/common
+            ${CMAKE_SOURCE_DIR}/src/platform/posix
+            ${CMAKE_SOURCE_DIR}/src/cli ${CMAKE_SOURCE_DIR}/src/common/ipc)
+        set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    endforeach()
+    foreach(t test_cmp_error test_cmp_endpoint test_ctl_rpc test_mgmt_dispatch test_mgmt_session test_mgmt_status test_mgmt_paths test_mgmt_stats test_mgmt_events test_mgmt_obs test_mgmt_provider_common test_mgmt_conn
+              test_session_ctl test_mgmt_listen)
+        add_test(NAME ${t} COMMAND ${t})
+    endforeach()
+endif()
+
 endif() # NOT ANDROID_CROSS_COMPILE
+
+# Configure-time gate, evaluated after every target_link_libraries(mqvpnctl ...):
+# the link list may name only system libraries.
+if(NOT ANDROID_CROSS_COMPILE)
+    get_target_property(_ctl_libs mqvpnctl LINK_LIBRARIES)
+    if(_ctl_libs MATCHES "mqvpn_lib|xquic|event")
+        message(FATAL_ERROR "mqvpnctl must not link libmqvpn, xquic or libevent: ${_ctl_libs}")
+    endif()
+endif()
+
+# Same gate for the protocol core (LINK_LIBRARIES is the direct list; a
+# target_link_libraries(mqvpn_mgmt ...) anywhere above is already visible here).
+if(TARGET mqvpn_mgmt)
+    get_target_property(_mgmt_libs mqvpn_mgmt LINK_LIBRARIES)
+    if(_mgmt_libs MATCHES "mqvpn_lib|xquic|event")
+        message(FATAL_ERROR "mqvpn_mgmt must not link libmqvpn, xquic or libevent: ${_mgmt_libs}")
+    endif()
+endif()

@@ -114,8 +114,8 @@ copy_file(const char *src, const char *dst)
         }
     }
     fclose(in);
-    fclose(out);
-    return 0;
+    /* A file this small is written out only here. */
+    return fclose(out) == 0 ? 0 : -1;
 }
 
 /* First line of the resolv.conf mqvpn writes. It is how a later run tells a
@@ -151,22 +151,18 @@ resolv_is_leftover(const mqvpn_dns_t *dns)
 /* Take the lock that marks a running instance as the owner of resolv.conf.
  * The kernel drops it when the process dies, so holding it proves no other
  * instance is alive. It is held on the backup file, the one place every
- * instance must be able to write: a lock file elsewhere (/run is read-only
- * under the systemd unit) would let some instances run without the proof.
+ * instance must be able to write: a lock file elsewhere may not be writable
+ * in every sandbox an instance runs in, which would let some instances run
+ * without the proof.
  * Returns 0 with dns->lock_fd set, -1 if another instance holds it, and 0
- * with lock_fd == -1 when the backup cannot be opened (`create` says whether
- * to create it). */
+ * with lock_fd == -1 and errno set when the backup cannot be opened (`create`
+ * says whether to create it). */
 static int
 dns_lock_acquire(mqvpn_dns_t *dns, int create)
 {
     for (;;) {
         int lfd = open(dns->backup_path, O_RDONLY | (create ? O_CREAT : 0), 0644);
-        if (lfd < 0) {
-            if (create)
-                LOG_WRN("dns: cannot open %s: %m (continuing without lock)",
-                        dns->backup_path);
-            return 0;
-        }
+        if (lfd < 0) return 0;
         if (flock(lfd, LOCK_EX | LOCK_NB) < 0) {
             close(lfd);
             return -1;
@@ -215,6 +211,13 @@ mqvpn_dns_apply(mqvpn_dns_t *dns)
                 dns->backup_path);
         return -1;
     }
+    /* resolv.conf is only overwritten once the original is in the backup:
+     * without it a stop could not put the user's file back. */
+    if (dns->lock_fd < 0) {
+        LOG_ERR("dns: cannot open %s: %m, leaving %s untouched", dns->backup_path,
+                dns->resolv_path);
+        return -1;
+    }
 
     /* Check for systemd-resolved symlink */
     struct stat st;
@@ -230,9 +233,13 @@ mqvpn_dns_apply(mqvpn_dns_t *dns)
     if (resolv_is_leftover(dns)) {
         LOG_WRN("dns: %s was left by an earlier run, keeping the backup at %s",
                 dns->resolv_path, dns->backup_path);
+    } else if (access(dns->resolv_path, F_OK) < 0 && errno == ENOENT) {
+        /* Nothing to save: a new installation may not have resolv.conf. */
     } else if (copy_file(dns->resolv_path, dns->backup_path) < 0) {
-        LOG_WRN("dns: could not backup %s (file may not exist)", dns->resolv_path);
-        /* Continue anyway — new installation may not have resolv.conf */
+        LOG_ERR("dns: cannot back up %s to %s, leaving it untouched", dns->resolv_path,
+                dns->backup_path);
+        dns_lock_release(dns);
+        return -1;
     }
 
     /* Write new resolv.conf */
@@ -274,7 +281,9 @@ mqvpn_dns_restore(mqvpn_dns_t *dns)
         return;
     }
 
-    if (copy_file(dns->backup_path, dns->resolv_path) < 0) {
+    /* A failure leaves the backup for the next start to restore from. */
+    dns->restore_failed = copy_file(dns->backup_path, dns->resolv_path) < 0;
+    if (dns->restore_failed) {
         LOG_ERR("dns: failed to restore %s from %s", dns->resolv_path, dns->backup_path);
     } else {
         unlink(dns->backup_path);

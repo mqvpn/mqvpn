@@ -45,10 +45,14 @@ typedef struct {
     const char *sched; /* raw value, not NUL-terminated */
     size_t sched_len;
     int has_reorder_hdr; /* request advertised mqvpn-reorder (§19.3). Applied to
-                          * conn->peer_reorder_supported ONLY when this request
+                          * conn->tx.peer_reorder_supported ONLY when this request
                           * establishes the CONNECT-IP tunnel — a rejected
                           * duplicate or unrelated request must not mutate the
                           * live tunnel's negotiated stamping. */
+    /* mqvpn-reorder present with a value this build does not speak; logged by
+     * the request that establishes the tunnel. */
+    int has_other_reorder_value;
+    int has_dedup_hdr; /* request advertised mqvpn-dedup */
 } svr_req_headers_t;
 
 /* Test hook (mqvpn_server.c). */
@@ -57,6 +61,11 @@ MQVPN_INTERNAL const char *mqvpn_server_test_sched_refusal_reason(int xqc_rc);
 MQVPN_INTERNAL int mqvpn_server_test_pool_used(const mqvpn_server_t *s, uint32_t off);
 MQVPN_INTERNAL int64_t mqvpn_server_test_dgram_dropped(const mqvpn_server_t *s,
                                                        uint32_t off);
+/* Test hook: feeds one HTTP Datagram (Context ID ctx_id, payload) of session off's
+ * tunnel stream to the receive callback. */
+MQVPN_INTERNAL int mqvpn_server_test_dgram_read(mqvpn_server_t *s, uint32_t off,
+                                                uint64_t ctx_id, const uint8_t *payload,
+                                                size_t len);
 /* Test hook: the reorder sequence pkt would get now, -1 when not stamped. */
 MQVPN_INTERNAL int64_t mqvpn_server_test_reorder_next_seq(mqvpn_server_t *s, uint32_t off,
                                                           const uint8_t *pkt, size_t len);

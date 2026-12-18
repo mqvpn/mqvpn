@@ -70,19 +70,15 @@ const latestAggregate = computed(() => {
 
 </ClientOnly>
 
-## ハイブリッド TCP レーン集約（v0.9.0）
+## ハイブリッド TCP レーン集約（v0.23.0）
 
-<p class="section-desc">対称 2×100 Mbit / 25 ms、TCP 上り、<code>iperf3 -P {1,2,4,8,16}</code>、3 回。</p>
+<p class="section-desc">対称 2×100 Mbit / 25 ms、TCP 上り、<code>iperf3 -P {1,2,4,8,16,32,64}</code>、3 回。<code>main</code> の <code>f32bf2ae</code> で計測。</p>
 
-ハイブリッドの TCP **ストリームレーン**はクライアント側で TCP を終端し、順序保証つきの QUIC STREAM で中継します。そのため単一フローでも両パスを集約でき、全ストリーム数で **~187 Mbps**（200 Mbps 集約上限の約 93 %）に到達します。一方、生のマルチパス（データグラムトンネリング）は単一フローがパス間の並べ替えでバックオフするため、並列ストリームが増えて初めて追いつきます（WLB <code>-P 1</code>：96 → 187 Mbps、**+95 %**）。
-
-![ハイブリッド TCP レーン — MinRTT スケジューラ](/img/bench-hybrid-minrtt.png)
+ハイブリッドの TCP **ストリームレーン**はクライアント側で TCP を終端し、順序保証つきの QUIC STREAM で中継します。そのため単一フローでも両パスを集約でき、全ストリーム数で **~183 Mbps**（200 Mbps 集約上限の 91 % 超）に到達します。一方、生のマルチパス（データグラムトンネリング）は、単一ストリームでは平均 90 Mbps と単一パスと同じ水準です。2 ストリーム以上では平均 164–176 Mbps に達しますが、ハイブリッドの 182–183 Mbps は下回ります。
 
 ![ハイブリッド TCP レーン — WLB スケジューラ](/img/bench-hybrid-wlb.png)
 
-**非対称パス** — 同じベンチを非対称 A = 300 Mbit / 10 ms + B = 80 Mbit / 30 ms（集約 380 Mbps）で実施。ハイブリッド ON は非対称パスでも集約を飽和させ、<code>-P ≥ 2</code> で **350–357 Mbps**（380 Mbps の約 93 %）に到達します。一方、生のマルチパスはここでは追いつききれません。WLB はパス間の並べ替えペナルティ（RTT 20 ms と 60 ms の差）により 16 ストリームでも 330 Mbps で頭打ちになり、MinRTT は cwnd が詰まったときしか遅い側へあふれない設計のため、ほぼ高速パス単独（~275 Mbps）に留まります。そのため対称構成と異なり、レーンの利得は全ストリーム数で持続します：MinRTT **+29–35 %**、WLB **+26 %**（<code>-P 1</code>）→ **+7 %**（<code>-P 16</code>）。
-
-![ハイブリッド TCP レーン（非対称パス）— MinRTT スケジューラ](/img/bench-hybrid-asym-minrtt.png)
+**非対称パス**: 同じベンチを非対称 A = 300 Mbit / 10 ms + B = 80 Mbit / 30 ms（集約 380 Mbps）で実施しました。ハイブリッド ON は、単一フローを含む全ストリーム数で **347–349 Mbps**（380 Mbps の 91 % 超）に到達します。一方、生のマルチパスは並列ストリームが多くないと近づけません。単一フローは 61 Mbps で、パス A 単独（265 Mbps）を下回ります。4 ストリーム（299 Mbps）で単一パスを上回り、330 Mbps 付近で頭打ちになります。
 
 ![ハイブリッド TCP レーン（非対称パス）— WLB スケジューラ](/img/bench-hybrid-asym-wlb.png)
 
@@ -90,7 +86,7 @@ const latestAggregate = computed(() => {
 
 <p class="section-desc">エミュレートした劣悪回線（netns）上の SRT 伝送。mqvpn はデフォルト設定（WLB スケジューラ、BBR v2）+ SRT 受信側 <code>lossmaxttl=32</code>。</p>
 
-弱い回線・ロスの多い回線でも、2 本束ねることで視聴に耐えない SRT 配信が安定します。以下は各アップリンクが 6 Mbit しか出ない環境に 8 Mbps の FHD 配信を流した比較 — 単一回線（左）と、同じ 2 回線を mqvpn で束ねた場合（右）：
+弱い回線・ロスの多い回線でも、2 本束ねることで視聴に耐えない SRT 配信が安定します。以下は各アップリンクが 6 Mbit しか出ない環境に 8 Mbps の FHD 配信を流したときの、単一回線（左）と、同じ 2 回線を mqvpn で束ねた場合（右）の比較です。
 
 <video controls muted playsinline style="width: 100%; border-radius: 8px;" src="https://github.com/user-attachments/assets/9862b717-a00f-4faf-a098-0e10d912b8a5"></video>
 
@@ -102,13 +98,13 @@ const latestAggregate = computed(() => {
 
 <p class="section-desc">VMAF：体感画質スコア（0–100、高いほど良い）。</p>
 
-フルレポートと比較動画: [`bench_results/srt/`](https://github.com/mp0rta/mqvpn/tree/main/bench_results/srt)
+フルレポートと比較動画: [`bench_results/srt/`](https://github.com/mqvpn/mqvpn/tree/main/bench_results/srt)
 
 ## RTMP ライブ配信
 
 <p class="section-desc">エミュレートした劣悪回線（netns）上の RTMP 配信。mqvpn のハイブリッド TCP レーン経由。配信ソフトは OBS 相当の挙動（10 秒で切断検知、2 秒間隔で再接続）。</p>
 
-RTMP は単一の TCP 接続で送るプロトコルで、それ自体では回線を束ねられません。mqvpn を通すと、配信ソフトも配信先も無改造のまま透過的にボンディングされます。以下は配信中に 2 本のうち 1 本を 30 秒間遮断した比較 — 単一回線（左）は約 33 秒停止し、mqvpn（右）は止まりません：
+RTMP は単一の TCP 接続で送るプロトコルで、それ自体では回線を束ねられません。mqvpn を通すと、配信ソフトも配信先も無改造のまま透過的にボンディングされます。以下は配信中に 2 本のうち 1 本を 30 秒間遮断した比較です。単一回線（左）は約 33 秒停止し、mqvpn（右）は止まりません。
 
 <video controls muted playsinline style="width: 100%; border-radius: 8px;" src="https://github.com/user-attachments/assets/04d3b4f9-be82-4a85-857d-474e503bfa94"></video>
 
@@ -118,7 +114,7 @@ RTMP は単一の TCP 接続で送るプロトコルで、それ自体では回�
 | バースト損失（モバイル回線相当） | 切断を繰り返し、ほぼ届かない | **安定、切断なし** |
 | 片方の回線を 30 秒遮断 | 配信も切断、回線復旧まで停止 | **配信は切れない** |
 
-数値の詳細はフルレポート: [RTMP ボンディング測定レポート（英語）](https://github.com/mp0rta/mqvpn/blob/main/docs/report/2026-08-11-rtmp-direct-vs-mqvpn-bonding-en.md) — データと動画: [`bench_results/rtmp/`](https://github.com/mp0rta/mqvpn/tree/main/bench_results/rtmp)
+数値の詳細はフルレポート: [RTMP ボンディング測定レポート（英語）](https://github.com/mqvpn/mqvpn/blob/main/docs/report/2026-08-11-rtmp-direct-vs-mqvpn-bonding-en.md)、データと動画: [`bench_results/rtmp/`](https://github.com/mqvpn/mqvpn/tree/main/bench_results/rtmp)
 
 <style scoped>
 .page-desc {

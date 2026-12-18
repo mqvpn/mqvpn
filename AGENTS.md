@@ -23,10 +23,12 @@ rules belong here, reasons there.
   `src/mqvpn_scheduler.h` — library core
 - `src/path_state_machine.c` — path lifecycle FSM
 - `src/bind/`, `include/mqvpn_bind_{posix,winsock}.h` — bundled transports
-- `src/platform/{linux,windows,darwin,android,posix}/` — platform layers
+- `src/mgmt/` (client management IPC protocol core), `src/common/ipc/`
+  (wire constants and errors shared with the CLI), `src/cli/` (`mqvpnctl`)
+- `src/platform/{linux,windows,darwin,mobile,posix}/` — platform layers
 - `src/hybrid/` — hybrid TCP lane on lwIP
-- `third_party/xquic` — fork `mp0rta/xquic`, branch `mqvpn-main`;
-  `third_party/lwip` — fork `mp0rta/heiher-lwip`, branch `mqvpn-main`
+- `third_party/xquic` — fork `mqvpn/xquic`, branch `mqvpn-main`;
+  `third_party/lwip` — fork `mqvpn/heiher-lwip`, branch `mqvpn-main`
   (`git submodule update --init --recursive` after checkout)
 - `third_party/yyjson` — vendored yyjson 0.13.0 (JSON parse/serialize;
   included only via `src/json_util.h`)
@@ -37,7 +39,8 @@ rules belong here, reasons there.
 - `tests/` (unit tests, e2e shell scripts), `scripts/ci_e2e/` (netns e2e),
   `.github/workflows/ci.yml`; build and test commands are in CONTRIBUTING.md
   sections 3 and 4 (the CI `sanitizer` job uses the same configure)
-- `docs/design-decisions.md` (why), `docs/control-api.md`, `website/`
+- `docs/design-decisions.md` (why), `docs/control-api.md` (server control API),
+  `docs/client-mgmt-api.md` (client management API and `mqvpnctl`), `website/`
   (user docs, English plus `ja/`)
 
 ## Rules — architecture
@@ -64,6 +67,10 @@ rules belong here, reasons there.
 - Path lifecycle is per platform: desktop drops, then re-adds the slot (or
   reactivates one that still owns its socket; see `src/platform/path_readd.h`);
   Android/iOS remove and add. Do not unify them. [DD §4]
+- Android and iOS share the reactor core in `src/platform/mobile/`;
+  OS-specific code (wait, wake, TUN framing) lives only in
+  `reactor_<os>.c`. The iOS extension reads the utun descriptor, never
+  `NEPacketTunnelFlow`. [DD §20]
 - Public structs that carry `struct_size` grow only by appending fields, each
   with an `appended under ABI N` comment. `MQVPN_MAX_PATHS` is ABI-frozen.
 - The getters write their whole output struct without reading the caller's
@@ -88,6 +95,10 @@ rules belong here, reasons there.
   favour the MinRTT fallback, so the evidence that reopens this is a
   measurement on a shaped pair, not an argument. Aggregation is expected only
   where a single path cannot absorb the load. [DD §7]
+- Datagram extensions are told apart by the RFC 9484 Context ID, not by
+  payload bytes: 0 is IP only, 2 is Reorder (7-byte header), 4 is
+  redundant-mode dedup (4-byte header), all even and at most 63
+  (`src/dgram_ctx.h`). [DD §17]
 - The reorder buffer serves a single inner QUIC connection only; DATAGRAM
   bypasses ordering at every layer; inner TCP and FEC are out of scope.
   [DD §8]
@@ -100,6 +111,14 @@ rules belong here, reasons there.
   not add a fixed path cap. [DD §9]
 - The MTU config upper bound stays 9000 until `max_pkt_out_size` becomes
   configurable. [DD §10]
+- The client has one management socket and its connections have the role
+  `user`; `SocketGroup` members get every method. A method that needs `admin`
+  waits for an administrators-only socket: never stamp `admin` on the shared
+  socket or lower the method to `user` to reach it. [DD §19]
+- The client management IPC is layered: `src/mgmt/` includes neither libevent
+  nor platform headers, `src/platform/common/mgmt_conn.c` never creates,
+  chmods or unlinks the socket file, and `mqvpnctl` links neither libmqvpn,
+  xquic nor libevent (`scripts/lint/check_mgmt_layering.sh`). [DD §16]
 
 ## Rules — change hygiene
 

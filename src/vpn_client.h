@@ -4,6 +4,7 @@
 #ifndef MQVPN_VPN_CLIENT_H
 #define MQVPN_VPN_CLIENT_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "libmqvpn.h"          /* for MQVPN_MAX_PATHS */
@@ -46,6 +47,7 @@ typedef struct mqvpn_client_cfg_s {
     int reinj_hard_deadline_ms;        /* deadline mode */
     int reinj_deadline_lower_bound_ms; /* deadline mode */
     int redundant;                     /* send UDP on every path */
+    int redundant_dedup;               /* drop duplicate copies */
     uint16_t redundant_ports[MQVPN_REDUNDANT_MAX_PORTS]; /* empty = all UDP */
     int n_redundant_ports;
     mqvpn_reorder_config_t
@@ -56,15 +58,35 @@ typedef struct mqvpn_client_cfg_s {
     int udp_gro;                  /* [Advanced] UdpGro; default 1 */
     int tun_offload;              /* [Advanced] TunOffload; default 1 */
     int tun_gro;                  /* [Advanced] TunGro; default 1 */
+    int client_mgmt_enabled;      /* [ClientManagement] Enabled; default 0 */
+    int client_mgmt_persistent;   /* [ClientManagement] Persistent; default 0 */
+    const char *client_mgmt_endpoint;     /* "" = OS default path */
+    int client_mgmt_socket_mode;          /* permission bits of the socket */
+    const char *client_mgmt_socket_group; /* "" = the client's own group */
 } mqvpn_client_cfg_t;
+
+/* Where a session's settings come from, given to the client platform by the
+ * CLI. from_json builds the settings of one session from a client config
+ * object (the keys of a client JSON config file); the result is complete:
+ * defaults plus the object, nothing from the command line or the startup
+ * file except the client_mgmt_* and log_level values of `startup`. 0 = ok
+ * (*out, released with release()); -1 = invalid, err says why (one line).
+ * The result borrows client_mgmt_endpoint and client_mgmt_socket_group from
+ * `startup`, which must outlive it. */
+typedef struct {
+    int (*from_json)(const char *json_text, const mqvpn_client_cfg_t *startup,
+                     mqvpn_client_cfg_t **out, char *err, size_t errlen);
+    void (*release)(mqvpn_client_cfg_t *cfg);
+} mqvpn_client_cfg_source_t;
 
 /* CLI → library config bridge (src/platform/client_config_bridge.c): forwards
  * every platform-independent field of `cfg` into `lib_cfg`. Shared by the
  * Linux/Windows/Darwin run loops so a new knob cannot be forwarded on one
  * platform and silently dropped on another (InitMaxPathId was, on Windows).
  * Platform-only knobs (Linux: UdpGso) stay at the call sites.
- * Returns MQVPN_OK, or MQVPN_ERR_INVALID_ARG when cfg->server_pin is
- * malformed; the caller must then not start the client. */
+ * Returns MQVPN_OK, or the error of the first setter the library refused
+ * (a malformed cfg->server_pin, for one), after logging which setting it
+ * was; the caller must then not start the client. */
 int mqvpn_platform_apply_client_config(mqvpn_config_t *lib_cfg,
                                        const mqvpn_client_cfg_t *cfg);
 

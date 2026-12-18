@@ -81,7 +81,7 @@ bench_check_deps
 # Probe whether the mqvpn binary supports the backup_fec scheduler. Two cases
 # get caught:
 #   (1) FEC-disabled current build → main.c emits "requires rebuild ..." at
-#       --scheduler parse (see main() in src/main.c).
+#       --scheduler parse (see resolve_names() in src/main.c).
 #   (2) Pre-backup_fec ancient build → --help has only "minrtt|wlb" and the
 #       parser rejects backup_fec with a generic "must be 'minrtt' or 'wlb'".
 # The cleanest discriminator is the --help text: backup_fec is mentioned
@@ -649,12 +649,8 @@ PY
 
 # --- Phase C: user lifecycle with immediate-kick on remove_user ---
 
-# `xqc_h3_conn_close` is asynchronous: it queues a CONNECTION_CLOSE frame and
-# only triggers `cb_h3_conn_close` (which removes the entry from
-# `s->sessions[]`) once the close handshake completes. Localhost veth makes
-# this sub-second on a healthy box, but we keep a generous budget so the
-# assertion is "kick happens within a few seconds" rather than a precise
-# timing test.
+# `remove_user` ends the user's session (the entry leaves `s->sessions[]`)
+# before it replies; the budget is slack.
 KICK_OBSERVE_SEC=10
 
 # Helper used by wait_for to poll get_status until n_clients drops to 0.

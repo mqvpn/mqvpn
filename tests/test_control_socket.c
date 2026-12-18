@@ -24,6 +24,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <poll.h> /* the too-many-connections test reads like nc */
 
 /* ── Configurable stub state ──────────────────────────────────────────────── */
 
@@ -47,6 +48,8 @@ static mqvpn_internal_client_reinject_t g_reinject_tmpl; /* configured per test 
 static int g_reinject_n = 1;           /* copies the reinject getter returns */
 static int g_sched_n = 1;              /* entries the sched getter returns */
 static char g_sched_label[16] = "wlb"; /* scheduler name each entry carries */
+static uint64_t g_dedup_dropped = 0;   /* dedup counters every entry carries */
+static uint64_t g_dedup_too_old = 0;
 static char g_sched_vpn_ip[16] = "10.0.0.7";
 static char g_sched_vpn_ip6[46] = "";
 
@@ -160,6 +163,20 @@ mqvpn_server_get_client_reinject(const mqvpn_server_t *s,
     for (int i = 0; i < n; i++)
         out[i] = g_reinject_tmpl;
     return n;
+}
+
+int
+mqvpn_server_get_client_dedup(const mqvpn_server_t *s, mqvpn_internal_client_dedup_t *out,
+                              int max, int *n)
+{
+    (void)s;
+    int k = g_client_info_n < max ? g_client_info_n : max;
+    for (int i = 0; i < k; i++) {
+        out[i].dedup_dropped = g_dedup_dropped;
+        out[i].dedup_too_old = g_dedup_too_old;
+    }
+    *n = k;
+    return 0;
 }
 
 int
@@ -592,6 +609,27 @@ test_get_status_one_client_with_path(void)
               "\"scheduler\":\"wlb\"");
 }
 
+static yyjson_doc *parse_resp(void);
+
+static void
+test_get_status_dedup_counters(void)
+{
+    memset(&g_client_info_tmpl, 0, sizeof(g_client_info_tmpl));
+    strcpy(g_client_info_tmpl.username, "alice");
+    g_client_info_n = 1;
+    g_dedup_dropped = 12;
+    g_dedup_too_old = 3;
+    call("{\"cmd\":\"get_status\"}");
+    g_dedup_dropped = g_dedup_too_old = 0;
+    yyjson_doc *d = parse_resp();
+    yyjson_val *c0 = yyjson_arr_get(yyjson_obj_get(yyjson_doc_get_root(d), "clients"), 0);
+    yyjson_val *a = yyjson_obj_get(c0, "dedup_dropped");
+    yyjson_val *b = yyjson_obj_get(c0, "dedup_too_old");
+    CHECK(yyjson_is_uint(a) && yyjson_get_uint(a) == 12);
+    CHECK(yyjson_is_uint(b) && yyjson_get_uint(b) == 3);
+    yyjson_doc_free(d);
+}
+
 /* Sched getter shorter than the client list (or failing): unknown. */
 static void
 test_get_status_scheduler_missing(void)
@@ -903,6 +941,7 @@ seed_worst_case(void)
     g_client_info_n = MQVPN_ADDR_POOL_MAX;
     g_reinject_n = MQVPN_ADDR_POOL_MAX;
     g_sched_n = MQVPN_ADDR_POOL_MAX;
+    g_dedup_dropped = g_dedup_too_old = UINT64_MAX;
     memset(g_sched_label, 's', 15);
     g_sched_label[15] = '\0';
     memset(g_sched_vpn_ip, '4', 15);
@@ -975,6 +1014,51 @@ test_exact_shapes(void)
     CHECK_EQ_STR(want);
 }
 
+/* The 9th connection gets "too many connections" even when its request is
+ * already there when the server accepts it, as with nc, which sends as soon
+ * as it connects. Closed with the request unread, the socket used to answer
+ * with a reset, which OpenBSD nc sees (POLLERR) before the reply and then
+ * drops the reply; it must see the reply and an orderly end instead. */
+static void
+test_too_many_connections_reply_survives_an_early_request(void)
+{
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(lfd >= 0);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(bind(lfd, (struct sockaddr *)&a, sizeof(a)) == 0);
+    CHECK(listen(lfd, 4) == 0);
+    socklen_t alen = sizeof(a);
+    CHECK(getsockname(lfd, (struct sockaddr *)&a, &alen) == 0);
+
+    int cfd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(cfd >= 0);
+    CHECK(connect(cfd, (struct sockaddr *)&a, sizeof(a)) == 0);
+    static const char req[] = "{\"cmd\":\"list_users\"}";
+    CHECK(send(cfd, req, sizeof(req) - 1, 0) == (ssize_t)(sizeof(req) - 1));
+
+    ctrl_socket_t cs;
+    memset(&cs, 0, sizeof(cs));
+    cs.listen_fd = lfd;
+    cs.n_conns = CTRL_MAX_CONNS;
+    ctrl_on_accept(lfd, EV_READ, &cs);
+
+    struct pollfd pfd = {.fd = cfd, .events = POLLIN};
+    CHECK(poll(&pfd, 1, 1000) == 1);
+    CHECK((pfd.revents & POLLIN) && !(pfd.revents & POLLERR));
+    char buf[256];
+    ssize_t n = recv(cfd, buf, sizeof(buf) - 1, 0);
+    CHECK(n > 0);
+    buf[n > 0 ? n : 0] = '\0';
+    CHECK(strcmp(buf, "{\"ok\":false,\"error\":\"too many connections\"}\n") == 0);
+    CHECK(recv(cfd, buf, sizeof(buf), 0) == 0);
+
+    close(cfd);
+    close(lfd);
+}
+
 int
 main(void)
 {
@@ -1006,6 +1090,7 @@ main(void)
     test_get_status_empty();
     test_get_status_one_client_with_path();
     test_get_status_scheduler_missing();
+    test_get_status_dedup_counters();
     test_get_status_reinject_matched_path_id();
     test_get_status_reinject_mismatched_path_id();
 
@@ -1029,6 +1114,8 @@ main(void)
     test_get_status_worst_case_fits();
     test_get_status_too_large_envelope();
     test_exact_shapes();
+
+    test_too_many_connections_reply_survives_an_early_request();
 
     if (g_failed) {
         fprintf(stderr, "test_control_socket: %d CHECK(s) FAILED\n", g_failed);

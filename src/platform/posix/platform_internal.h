@@ -17,6 +17,7 @@
 #include "tun.h"
 #include "dns.h"
 #include "stop_signals.h"
+#include "../common/mgmt_obs.h" /* relative: test targets do not list src/platform/common */
 
 #include <arpa/inet.h>
 #include <net/if.h>
@@ -24,6 +25,7 @@
 #include <event2/event.h>
 
 typedef struct platform_ctx platform_ctx_t;
+typedef struct session_ctl session_ctl_t; /* session_ctl.h */
 
 /* One platform path slot: the socket this platform owns for a configured
  * interface, the library incarnation registered on it, and the per-path
@@ -56,14 +58,20 @@ typedef struct platform_path {
     int route_gate_blocked; /* consecutive route-gate blocks, warn debounce */
 } platform_path_t;
 
+struct mgmt_provider;
+
 struct platform_ctx {
     mqvpn_client_t *client;
+
+    /* Management endpoint: what the session reports that the client cannot
+     * be asked for. obs and sctl survive client_ctx_reset(). */
+    mgmt_obs_t obs;
+    session_ctl_t *sctl; /* always set while the loop can run */
 
     /* Event loop */
     struct event_base *eb;
     struct event *ev_tick;
     struct event *ev_tun;
-    mqvpn_stop_signals_t stop_signals;
     struct event *ev_status;  /* periodic status log timer */
     struct event *ev_recover; /* periodic dropped-path re-add timer (3s) */
 
@@ -133,9 +141,10 @@ struct platform_ctx {
     /* Shutdown */
     int shutting_down;
     /* Why the event loop was stopped on purpose, if it was (PLATFORM_FATAL_*
-     * below; 0 = normal). Read once after the loop returns, to exit non-zero
-     * and name the cause. Same name and meaning as platform_win_ctx_t's
-     * fatal_error. */
+     * below; 0 = normal). Per session: cleared with the rest of the session
+     * state. cb_tunnel_closed reads it to record a tunnel setup failure; after
+     * the loop returns it sets the exit code and names the cause.
+     * platform_win_ctx_t's fatal_error uses the same causes plus CLEANUP. */
     int fatal_error;
 
     /* Path recovery event source (per-OS: netlink on Linux, PF_ROUTE on Darwin) */
@@ -223,6 +232,10 @@ void platform_path_close_socket(platform_path_t *s);
  * mqvpn_client_destroy() (the destroy-time flush still sends on the fds). */
 void platform_paths_close_all(platform_ctx_t *p);
 
+/* mgmt_provider_posix.c — fills *out so the management protocol core reads this
+ * client. p must outlive the management endpoint. */
+void mgmt_provider_posix_init(struct mgmt_provider *out, platform_ctx_t *p);
+
 /* routing.c */
 int setup_routes(platform_ctx_t *p);
 void cleanup_routes(platform_ctx_t *p);
@@ -271,11 +284,13 @@ void cleanup_killswitch(platform_ctx_t *p);
  * off. Declarations are inert on macOS, which does not define them. */
 int killswitch_allow_tun(platform_ctx_t *p);
 void killswitch_disallow_tun(platform_ctx_t *p);
+/* linux/killswitch.c — removes the kill switch of a client that is gone. */
+void killswitch_remove_stale(void);
 
 /* darwin/killswitch.c — flushes the pf anchor unconditionally, independent
  * of any platform_ctx_t / killswitch_active state. Darwin-only: called from
- * the startup stale-recovery block (darwin_platform_run_client) to self-heal
- * a pf anchor left live by a prior crash — for why this is a startup step
+ * the startup stale-recovery block (client_session_start in platform_darwin.c) to
+ * self-heal a pf anchor left live by a prior crash — for why this is a startup step
  * rather than part of setup_killswitch(), see this function's doc comment
  * in darwin/killswitch.c. Declaration is inert on Linux (never called
  * there; linux/killswitch.c does not define it). */

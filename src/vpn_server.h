@@ -12,6 +12,7 @@
 #  include <netinet/in.h>
 #endif
 
+#include "user_spec.h"         /* mqvpn_user_spec_t */
 #include "reorder.h"           /* mqvpn_reorder_config_t (INI [Reorder] bridge) */
 #include "hybrid/classifier.h" /* mqvpn_hybrid_config_t (INI [Hybrid] bridge) */
 
@@ -27,9 +28,7 @@ typedef struct mqvpn_server_cfg_s {
     int allow_client_scheduler; /* 1=honour a client scheduler request (default 0) */
     int scheduler;        /* mqvpn_scheduler_t; 0=minrtt, 1=wlb (default), 4=failover */
     const char *auth_key; /* PSK for client authentication (NULL = no auth) */
-    const char *user_names[64];
-    const char *user_keys[64];
-    const char *user_ips[64]; /* NULL = from the pool */
+    const mqvpn_user_spec_t *users; /* n_users entries, owned by the caller */
     int n_users;
     int max_clients;           /* max concurrent clients (default 64) */
     const char *control_addr;  /* bind address for JSON control API (default 127.0.0.1) */
@@ -45,6 +44,7 @@ typedef struct mqvpn_server_cfg_s {
     int reinj_srtt_factor_pct;    /* deadline mode; percent, e.g. 110 = 1.10x srtt */
     int reinj_hard_deadline_ms;   /* deadline mode */
     int reinj_deadline_lower_bound_ms; /* deadline mode */
+    int redundant_dedup;               /* drop duplicate copies of redundant packets */
     mqvpn_reorder_config_t
         reorder;                  /* INI [Reorder]/[ReorderRule] (mode OFF by default) */
     mqvpn_hybrid_config_t hybrid; /* INI [Hybrid] (disabled by default) */

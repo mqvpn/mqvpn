@@ -42,6 +42,7 @@
 
 #include "control_socket.h"
 #include "addr_pool.h"
+#include "json_stats.h"
 #include "json_util.h"
 #include "log.h"
 
@@ -56,7 +57,9 @@
                                mqvpn_internal_client_reinject_t,
                                mqvpn_server_get_client_reinject,
                                mqvpn_internal_client_sched_t,
-                               mqvpn_server_get_client_sched */
+                               mqvpn_server_get_client_sched,
+                               mqvpn_internal_client_dedup_t,
+                               mqvpn_server_get_client_dedup */
 
 #include <stdlib.h>
 #include <string.h>
@@ -253,15 +256,7 @@ ctrl_cmd_get_stats(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *
     ok &= yyjson_mut_obj_add_uint(doc, root, "dgram_recv", st.dgram_recv);
     ok &= yyjson_mut_obj_add_uint(doc, root, "dgram_lost", st.dgram_lost);
     ok &= yyjson_mut_obj_add_uint(doc, root, "dgram_acked", st.dgram_acked);
-    ok &= yyjson_mut_obj_add_uint(doc, root, "pkts_lane_tcp", st.pkts_lane_tcp);
-    ok &= yyjson_mut_obj_add_uint(doc, root, "pkts_lane_dgram", st.pkts_lane_dgram);
-    ok &= yyjson_mut_obj_add_uint(doc, root, "pkts_lane_raw", st.pkts_lane_raw);
-    ok &= yyjson_mut_obj_add_uint(doc, root, "pkts_lane_tcp_dropped",
-                                  st.pkts_lane_tcp_dropped);
-    ok &= yyjson_mut_obj_add_uint(doc, root, "tcp_flows_active", st.tcp_flows_active);
-    ok &= yyjson_mut_obj_add_uint(doc, root, "tcp_flows_total", st.tcp_flows_total);
-    ok &= yyjson_mut_obj_add_uint(doc, root, "tcp_flows_rejected", st.tcp_flows_rejected);
-    ok &= yyjson_mut_obj_add_uint(doc, root, "raw_markers_active", st.raw_markers_active);
+    ok &= json_stats_add_hybrid(doc, root, &st);
     /* udp_tx_* from the library (it issues those sends); udp_rx_* from the
      * platform's transport getter (RX offload never crosses the library
      * ABI). datagrams/sends and datagrams/receives are the achieved
@@ -269,8 +264,7 @@ ctrl_cmd_get_stats(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *
      * its own syscall, which the one-shot "udp-gso:"/"udp-gro:" startup
      * markers cannot distinguish because they only report the kernel
      * capability probe. */
-    ok &= yyjson_mut_obj_add_uint(doc, root, "udp_tx_sends", st.udp_tx_sends);
-    ok &= yyjson_mut_obj_add_uint(doc, root, "udp_tx_datagrams", st.udp_tx_datagrams);
+    ok &= json_stats_add_udp_tx(doc, root, &st);
     ok &= yyjson_mut_obj_add_uint(doc, root, "udp_rx_receives", rx_receives);
     ok &= yyjson_mut_obj_add_uint(doc, root, "udp_rx_datagrams", rx_datagrams);
     /* Receive-queue drops on the listen socket (datagrams, or whole GRO
@@ -307,6 +301,12 @@ ctrl_cmd_get_status(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t 
     int n_sched = mqvpn_server_get_client_sched(server, sched, MQVPN_ADDR_POOL_MAX);
     if (n_sched < 0) n_sched = 0;
 
+    /* Same index alignment, see mqvpn_server_get_client_dedup(). */
+    mqvpn_internal_client_dedup_t dedup[MQVPN_ADDR_POOL_MAX];
+    int n_dedup = 0;
+    if (mqvpn_server_get_client_dedup(server, dedup, MQVPN_ADDR_POOL_MAX, &n_dedup) != 0)
+        n_dedup = 0;
+
     uint64_t now = 0;
     struct timeval tv;
     if (gettimeofday(&tv, NULL) == 0)
@@ -338,6 +338,10 @@ ctrl_cmd_get_status(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t 
         ok &= yyjson_mut_obj_add_uint(doc, jc, "connected_sec", conn_sec);
         ok &= yyjson_mut_obj_add_uint(doc, jc, "bytes_tx", ci->bytes_tx);
         ok &= yyjson_mut_obj_add_uint(doc, jc, "bytes_rx", ci->bytes_rx);
+        ok &= yyjson_mut_obj_add_uint(doc, jc, "dedup_dropped",
+                                      i < n_dedup ? dedup[i].dedup_dropped : 0);
+        ok &= yyjson_mut_obj_add_uint(doc, jc, "dedup_too_old",
+                                      i < n_dedup ? dedup[i].dedup_too_old : 0);
         ok &= yyjson_mut_obj_add_int(doc, jc, "n_paths", ci->n_paths);
         yyjson_mut_val *jpaths = yyjson_mut_obj_add_arr(doc, jc, "paths");
         ok &= jpaths != NULL;
@@ -713,6 +717,15 @@ ctrl_on_accept(evutil_socket_t fd, short what, void *arg)
         if (cfd >= 0) {
             const char *msg = "{\"ok\":false,\"error\":\"too many connections\"}\n";
             (void)write(cfd, msg, strlen(msg));
+            /* A client usually sends its request as soon as it connects, so
+             * it is often here already. Closed unread, the kernel would answer
+             * with a reset instead of a FIN, and a client that looks at the
+             * error before the data (OpenBSD nc) would never read the reply:
+             * end the reply with a FIN and drop what arrived (one request's
+             * worth at most) before closing. */
+            (void)shutdown(cfd, SHUT_WR);
+            char drain[CTRL_MAX_REQ];
+            (void)recv(cfd, drain, sizeof(drain), MSG_DONTWAIT);
             close(cfd);
         }
         return;

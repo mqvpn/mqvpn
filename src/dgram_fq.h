@@ -11,7 +11,7 @@
  * has had its oldest packet waiting longer than max_wait, or the queue is over
  * its byte limit, packets are dropped from the head of that flow, so a flow
  * sending more than the paths carry loses its own packets, and a small flow
- * only waits for one round. mp0rta/mqvpn#447.
+ * only waits for one round. mqvpn/mqvpn#447.
  *
  * The wait limit, not the byte limit, sets the queue's length: it allows as
  * many bytes as the paths send in max_wait, so a fast path gets room for a
@@ -66,10 +66,10 @@ uint64_t mqvpn_dgram_fq_dropped(const mqvpn_dgram_fq_t *q);
 /* Copy one framed packet, queued at now_us, into the FIFO of flow_key.
  * flow_hash is kept with the packet and passed back on send (the hint xquic
  * schedules by, which can be the same for many flows), as is stamp_off: where
- * the reorder header sits in the frame, 0 when it has none. Then drop from the
- * head of the flow with the most bytes (possibly this one): one packet when
- * that head has waited longer than max_wait, and more until the queue is
- * within max_bytes. Returns the number of packets dropped, 0 when none. */
+ * the reorder or dedup header sits in the frame, 0 when it has none. Then
+ * drop from the head of the flow with the most bytes (possibly this one): one
+ * packet when that head has waited longer than max_wait, and more until the
+ * queue is within max_bytes. Returns the number of packets dropped, 0 when none. */
 int mqvpn_dgram_fq_enqueue(mqvpn_dgram_fq_t *q, uint64_t now_us, uint32_t flow_key,
                            uint32_t flow_hash, size_t stamp_off, const uint8_t *frame,
                            size_t len);
