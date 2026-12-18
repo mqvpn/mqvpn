@@ -20,8 +20,13 @@
 
 /* What the client and the server use: bytes queued at most (a few RTTs of a
  * slow path, a few ms of a fast one; past it the largest flow loses packets),
- * and the bytes a flow sends per round (one full packet). */
-#define MQVPN_DGRAM_FQ_MAX_BYTES (256 * 1024)
+ * and the bytes a flow sends per round (one full packet). The bytes are the
+ * 256 KiB this queue held when xquic's DATAGRAM backlog took 256 packets,
+ * plus those packets (~350 KiB at the default MTU), which the backlog's cap
+ * in time (MQVPN_DGRAM_UNSENT_TIME_US) moves here: a flow queues as much as
+ * before, and the other flows no longer wait behind it. With 256 KiB, a
+ * download over a 50 Mbit/s path with 20 ms of jitter lost 30% of its rate. */
+#define MQVPN_DGRAM_FQ_MAX_BYTES (640 * 1024)
 #define MQVPN_DGRAM_FQ_QUANTUM   1500
 
 typedef struct mqvpn_dgram_fq_s mqvpn_dgram_fq_t;

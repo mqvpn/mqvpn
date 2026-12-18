@@ -39,6 +39,7 @@
 #include "mqvpn_internal.h"
 #include "mqvpn_server_internal.h"
 #include "dgram_ctx.h"
+#include "dgram_fq.h"
 #include <xquic/xquic.h>
 
 /* Test infrastructure */
@@ -3018,8 +3019,10 @@ TEST(server_dgram_queue_drops_counted)
     for (int k = 0; k < 2000; k++)
         ASSERT_EQ(mqvpn_server_on_tun_packet(lb.svr, pkt, sizeof(pkt)), MQVPN_OK);
     int64_t dropped = mqvpn_server_test_dgram_dropped(lb.svr, off);
-    /* 2000 sent, at most 256 in xquic and 262 (256 KiB) in the queue */
-    ASSERT_EQ(dropped >= 2000 - 256 - 262 && dropped < 2000, 1);
+    /* 2000 sent, at most 256 in xquic and MQVPN_DGRAM_FQ_MAX_BYTES in the
+     * queue */
+    int64_t queued = MQVPN_DGRAM_FQ_MAX_BYTES / sizeof(pkt);
+    ASSERT_EQ(dropped >= 2000 - 256 - queued && dropped < 2000, 1);
 
     loopback_teardown(&lb);
 }

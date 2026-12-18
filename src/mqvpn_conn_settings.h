@@ -41,6 +41,19 @@
 #  define MQVPN_DGRAM_UNSENT_PACKETS 256
 #endif
 
+/* The same backlog in time: at most what the paths send in this many
+ * microseconds at their bandwidth estimates, and at least 16 packets
+ * (xqc_conn_settings_t.max_dgram_unsent_time_us). Every datagram waits behind
+ * the whole backlog: during a download on a 10 ms, 100 Mbit/s path, the 256
+ * packets held ~30 ms, and a ping through the tunnel took 42 ms at an srtt of
+ * 12 ms; with 5 ms, 17 ms. What the backlog no longer holds waits in the
+ * per-flow queue instead (MQVPN_DGRAM_FQ_MAX_BYTES), where the other flows
+ * take their turns. 2 ms cost a 300 Mbit/s path 5% of its rate. 0 leaves the
+ * packet cap alone. */
+#ifndef MQVPN_DGRAM_UNSENT_TIME_US
+#  define MQVPN_DGRAM_UNSENT_TIME_US 5000
+#endif
+
 /* Caller-driven inputs. The bools are parameterised (not a single
  * `is_server` flag) so each call site documents its intent. */
 typedef struct {

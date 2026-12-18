@@ -597,6 +597,25 @@ test_stream_unsent_cap_both_sides(void)
     return 0;
 }
 
+/* Both sides cap the datagrams waiting in xquic, in packets and in time: the
+ * client's bound the upload, the server's the download. */
+static int
+test_dgram_unsent_caps_both_sides(void)
+{
+    for (int server = 0; server <= 1; server++) {
+        xqc_conn_settings_t cs;
+        mqvpn_conn_settings_input_t in = {
+            .is_server = server,
+            .enable_multipath = true,
+            .scheduler = MQVPN_SCHED_WLB,
+        };
+        mqvpn_build_conn_settings(&in, &cs);
+        ASSERT_EQ(cs.max_dgram_unsent_packets, MQVPN_DGRAM_UNSENT_PACKETS);
+        ASSERT_EQ(cs.max_dgram_unsent_time_us, MQVPN_DGRAM_UNSENT_TIME_US);
+    }
+    return 0;
+}
+
 /* The two BBR2 optimisation flags are independent opt-outs. A zeroed input
  * keeps both set (the long-standing behaviour); each disable clears exactly
  * its own bit, on both endpoints, and never leaks onto another CC. */
@@ -659,6 +678,7 @@ main(void)
     failed += test_recv_rate_limit_wiring();
     failed += test_reinjection_mapping();
     failed += test_stream_unsent_cap_both_sides();
+    failed += test_dgram_unsent_caps_both_sides();
     failed += test_body_buf_limit_both_sides();
     failed += test_stream_rate_limit_client_only();
     failed += test_tcp_stream_recv_rate_helper();
