@@ -5338,16 +5338,17 @@ TEST(dgram_queue_drops_leave_no_reorder_gap)
         ASSERT_EQ(mqvpn_client_test_redundant_send(c, pkt, sizeof(pkt), seq_send, &r),
                   MQVPN_OK);
     r.refuse = 1;
-    for (int k = 0; k < 400; k++)
+    /* past the queue's 4 MiB (the clock stands still: no packet gets old) */
+    for (int k = 0; k < 5000; k++)
         ASSERT_EQ(mqvpn_client_test_redundant_send(c, pkt, sizeof(pkt), seq_send, &r),
                   MQVPN_OK);
     int64_t dropped = mqvpn_client_test_dgram_fq_dropped(c);
-    ASSERT_EQ(dropped > 0 && dropped < 400, 1);
+    ASSERT_EQ(dropped > 0 && dropped < 5000, 1);
     r.refuse = 0;
     ASSERT_EQ(mqvpn_client_test_redundant_send(c, pkt, sizeof(pkt), seq_send, &r),
               MQVPN_OK);
     dropped = mqvpn_client_test_dgram_fq_dropped(c);
-    ASSERT_EQ(r.n, 5 + 400 + 1 - (int)dropped);
+    ASSERT_EQ(r.n, 5 + 5000 + 1 - (int)dropped);
     ASSERT_EQ(r.in_order, 1);
     rt_done(c);
 }
@@ -5424,7 +5425,8 @@ TEST(dgram_tx_tunnel_end_in_send_commits_nothing)
     ASSERT_EQ(mqvpn_dgram_tx_send(&tx, pkt, sizeof(pkt), &peek, 0, 0), MQVPN_OK);
     ASSERT_EQ(gen_next_seq(&tx, pkt, &peek), seq + 1);
 
-    tx.dgram_fq = mqvpn_dgram_fq_new(MQVPN_DGRAM_FQ_MAX_BYTES, MQVPN_DGRAM_FQ_QUANTUM);
+    tx.dgram_fq = mqvpn_dgram_fq_new(MQVPN_DGRAM_FQ_MAX_BYTES, MQVPN_DGRAM_FQ_MAX_WAIT_US,
+                                     MQVPN_DGRAM_FQ_QUANTUM);
     ASSERT_NOT_NULL(tx.dgram_fq);
     r.refuse = 1;
     ASSERT_EQ(mqvpn_dgram_tx_send(&tx, pkt, sizeof(pkt), &peek, 0, 0), MQVPN_OK);
@@ -5623,15 +5625,26 @@ dd_tun_output(const uint8_t *p, size_t l, void *u)
     memcpy(r->icmp, p, l < sizeof(r->icmp) ? l : sizeof(r->icmp));
 }
 
+/* The dedup clients' clock: fixed, like rt_clock, unless a test moves it. */
+static uint64_t g_dd_now_us;
+
+static uint64_t
+dd_clock(void *ctx)
+{
+    (void)ctx;
+    return g_dd_now_us;
+}
+
 /* A redundant-mode client (every UDP packet) with two paths, MSS 1400 and
  * the datagram queue; dedup is on when the peer echoed it. */
 static mqvpn_client_t *
 dd_client_mss(int dedup_peer, dd_rec_t *rec, size_t dgram_mss)
 {
     g_log_n = 0;
+    g_dd_now_us = 10000000;
     mqvpn_config_t *cfg = mqvpn_config_new();
     mqvpn_config_set_server(cfg, "1.2.3.4", 443);
-    mqvpn_config_set_clock(cfg, rt_clock, NULL);
+    mqvpn_config_set_clock(cfg, dd_clock, NULL);
     ASSERT_EQ(mqvpn_config_set_redundant(cfg, 1, NULL, 0), MQVPN_OK);
     mqvpn_client_callbacks_t cbs = MQVPN_CLIENT_CALLBACKS_INIT;
     cbs.tun_output = dd_tun_output;
@@ -5815,7 +5828,8 @@ TEST(dedup_queue_drop_leaves_no_hole)
     mqvpn_client_t *c = dd_client(1, r);
     uint8_t pkt[1000];
     r->refuse = 1;
-    for (int k = 0; k < 400; k++)
+    /* 1 ms apart: past the queue's 40 ms wait, the flow loses its oldest */
+    for (int k = 0; k < 400; k++, g_dd_now_us += 1000)
         ASSERT_EQ(dd_send_pkt(c, r, pkt, sizeof(pkt), 5000, (uint8_t)k), MQVPN_OK);
     for (int k = 0; k < 3; k++)
         ASSERT_EQ(dd_send_pkt(c, r, pkt, 200, 5001, (uint8_t)k), MQVPN_OK);
