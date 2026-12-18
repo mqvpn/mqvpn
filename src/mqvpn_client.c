@@ -5292,15 +5292,15 @@ mqvpn_client_set_server_addr(mqvpn_client_t *c, const struct sockaddr *addr,
     if (!c || !addr) return MQVPN_ERR_INVALID_ARG;
     /* Reject an oversized addrlen instead of copying: this is an exported
      * FFI/JNI entry point, so a miscomputed socklen_t (or a corrupted
-     * addrinfo ai_addrlen) larger than sockaddr_storage would otherwise
-     * overrun c->server_addr into adjacent fields. Rejecting (rather than
-     * clamping) also avoids memcpy over-reading the caller's real sockaddr
-     * object, which is typically far smaller than the bogus length; every
-     * legitimate sockaddr fits in sockaddr_storage, so an oversized length
-     * is always a caller bug. Mirrors mqvpn_server_set_transport. A length
-     * too short for any IP sockaddr is refused too, before sa_family or any
-     * state is touched: the server address is always IPv4 or IPv6. */
-    if (addrlen > sizeof(c->server_addr) || addrlen < sizeof(struct sockaddr_in))
+     * addrinfo ai_addrlen) would otherwise overrun c->server_addr into
+     * adjacent fields, and memcpy would over-read the caller's real sockaddr
+     * object, which is typically far smaller than the bogus length. The
+     * server address is always IPv4 or IPv6, so the bound is a sockaddr_in6:
+     * xquic's xqc_client_connect refuses a longer peer address, and accepting
+     * one here would fail every connect instead of this call. A length too
+     * short for any IP sockaddr is refused too, before sa_family or any
+     * state is touched. */
+    if (addrlen > sizeof(struct sockaddr_in6) || addrlen < sizeof(struct sockaddr_in))
         return MQVPN_ERR_INVALID_ARG;
     memcpy(&c->server_addr, addr, addrlen);
     c->server_addrlen = addrlen;

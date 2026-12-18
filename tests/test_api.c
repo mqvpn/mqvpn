@@ -5486,8 +5486,9 @@ TEST(set_server_addr_learns_dialed_address)
 TEST(set_server_addr_reads_only_what_it_is_given)
 {
     /* Exact-size heap buffers, so ASan sees any read past addrlen. A length
-     * too short for an IP sockaddr is refused before anything is read or
-     * changed; exact-size IPv4 and IPv6 sockaddrs are accepted and learned. */
+     * too short for an IP sockaddr, or longer than a sockaddr_in6, is refused
+     * before anything is read or changed; exact-size IPv4 and IPv6 sockaddrs
+     * are accepted and learned. */
     mqvpn_client_t *c = make_test_client();
     ASSERT_EQ(c != NULL, 1);
     const mqvpn_hybrid_config_t *pol = mqvpn_client_test_hybrid_policy(c);
@@ -5518,9 +5519,18 @@ TEST(set_server_addr_reads_only_what_it_is_given)
     ASSERT_EQ(pol->client_server_addr[1].family, 6);
     ASSERT_EQ(pol->client_server_addr[0].family, 0);
 
+    /* Longer than a sockaddr_in6, which xquic would refuse at connect. */
+    struct sockaddr_storage *ss = calloc(1, sizeof(*ss));
+    ASSERT_EQ(ss != NULL, 1);
+    ss->ss_family = AF_INET;
+    ASSERT_EQ(mqvpn_client_set_server_addr(c, (struct sockaddr *)ss, sizeof(*ss)),
+              MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(pol->client_server_addr[1].family, 6); /* unchanged */
+
     free(one);
     free(s4);
     free(s6);
+    free(ss);
     mqvpn_client_destroy(c);
 }
 
