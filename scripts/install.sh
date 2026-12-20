@@ -137,11 +137,12 @@ do_uninstall() {
             warn "$unit failed as it stopped, so its cleanup may be incomplete: see journalctl -u $unit"
         fi
     done
-    template=$(readlink -f /lib/systemd/system/mqvpn-client@.service)
+    template=$(readlink -f /lib/systemd/system/mqvpn-client@.service) || template=""
     for link in /etc/systemd/system/*.wants/mqvpn-client@?*.service \
         /run/systemd/system/*.wants/mqvpn-client@?*.service; do
-        if [ -L "$link" ] && [ "$(readlink -f "$link")" = "$template" ]; then
+        if [ -n "$template" ] && [ -L "$link" ] && [ "$(readlink -f "$link")" = "$template" ]; then
             rm -f "$link"
+            info "Removed $link: enable it again after installing mqvpn"
         fi
     done
 
