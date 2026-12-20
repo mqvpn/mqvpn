@@ -148,6 +148,11 @@ main(void)
     snprintf(g_path, sizeof(g_path), "%smqvpn-ctlsock-%lu.sock", tmp,
              (unsigned long)GetCurrentProcessId());
     CHECK(strlen(g_path) < ctl_sock_max_path());
+    /* Every case copies g_path into sun_path unchecked. */
+    if (g_failed) {
+        fprintf(stderr, "test_ctl_sock_win: setup failed\n");
+        return 1;
+    }
     wait_before_accept();
     wait_after_busy_line();
     wait_after_listener_closed();
