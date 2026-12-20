@@ -28,7 +28,6 @@ CLIENT_OWN=mqvpn-client@ci-own.service
 # Started, and exits with an error when stopped, as a client does whose
 # cleanup fails.
 CLIENT_FAIL=mqvpn-client@ci-fail.service
-OUT=$(mktemp)
 MADE_ETC=0
 
 pass() { echo "OK: $1"; }
@@ -54,11 +53,13 @@ cleanup() {
     if [ "$MADE_ETC" = 1 ]; then rm -rf /etc/mqvpn; fi
     systemctl daemon-reload || true
 }
-trap cleanup EXIT
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
 [ -d /run/systemd/system ] || { echo "systemd is not running"; exit 1; }
 [ ! -e "$TEMPLATE" ] || { echo "$TEMPLATE exists: run this on a disposable host only"; exit 1; }
+# Only now: cleanup removes $TEMPLATE, which must not be one the host already had.
+OUT=$(mktemp)
+trap cleanup EXIT
 
 client_active() { systemctl --quiet is-active "$CLIENT"; }
 client_inactive() { ! client_active; }
