@@ -209,7 +209,8 @@ struct TunnelDNSSettings: Equatable, ProviderConfigSection {
     /// An IPv4 or IPv6 literal, not a loopback or unspecified one (Android's
     /// VpnService refuses those too).
     private static func isUsable(_ s: String) -> Bool {
-        if s.contains("%") { return false }   // Darwin's inet_pton takes a zone
+        // Darwin's inet_pton takes a zone, and it stops at a NUL.
+        if s.contains("%") || s.utf8.contains(0) { return false }
         var b = [UInt8](repeating: 0, count: 16)
         if inet_pton(AF_INET, s, &b) == 1 { return usableV4(b[0..<4]) }
         guard inet_pton(AF_INET6, s, &b) == 1 else { return false }

@@ -960,7 +960,7 @@ func runSettingsCoreCases() async -> Int {
     for t in ["10.0.0.1", "2001:DB8::1", "fd00::", "64:ff9b::192.0.2.1", "::ffff:192.0.2.1"] {
         check(TunnelDNSSettings.parse(t) == [t], "dns accept \(t)")
     }
-    for t in ["dns.example", "9.9.9", "9.9.9.256", "9.9.9.9:53", "9.9.9.9 1.1.1.1", "[2620:fe::fe]", "fe80::1%en0", "1::2::3",
+    for t in ["dns.example", "9.9.9.9\u{0}x", "9.9.9", "9.9.9.256", "9.9.9.9:53", "9.9.9.9 1.1.1.1", "[2620:fe::fe]", "fe80::1%en0", "1::2::3",
               "127.0.0.1", "0.0.0.0", "::1", "::", "::ffff:127.0.0.1", "::ffff:0.0.0.0"] {
         check(TunnelDNSSettings.parse("1.1.1.1, " + t) == nil, "dns reject \(t)")
     }
