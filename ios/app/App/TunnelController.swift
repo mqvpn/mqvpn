@@ -129,6 +129,7 @@ final class TunnelController: ObservableObject {
             ? "" : d.split.redundantPorts.map(String.init).joined(separator: ",")
         d.protection = ProtectionSettings(providerConfiguration: pc)
         d.packetSize = PacketSizeSettings(providerConfiguration: pc)
+        d.dnsServersText = TunnelDNSSettings(providerConfiguration: pc).servers.joined(separator: ", ")
         d.paths = PathPolicy(providerConfiguration: pc)
         return d
     }
@@ -238,7 +239,7 @@ final class TunnelController: ObservableObject {
         let sections: [ProviderConfigSection] = [
             server,
             ReorderSettings(enabled: d.reorder.enabled, profile: d.reorder.profile, ports: d.reorderPorts),
-            d.hybrid, d.derivedSplit, d.protection, d.packetSize, d.paths,
+            d.hybrid, d.derivedSplit, d.protection, d.packetSize, d.dns, d.paths,
         ]
         var merged: [String: Any] = [:]
         for section in sections { section.merged(into: &merged) }

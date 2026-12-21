@@ -53,7 +53,7 @@ class MyVpnService : MqvpnVpnService() {
         if (info.hasV6 && ip6 != null) {
             builder.addAddress(ip6, info.prefix6)
             builder.addRoute("::", 0)
-        } else if (config.killSwitch) {
+        } else if (blocksIpv6(config)) {
             builder.addRoute("::", 0)
         }
 
@@ -124,6 +124,13 @@ class MyVpnService : MqvpnVpnService() {
     }
 
     companion object {
+        /**
+         * Whether a tunnel without IPv6 still takes the IPv6 default route, so that no IPv6 goes around it.
+         * Android blocks a family the VPN has nothing of, but an IPv6 DNS server alone lifts that block.
+         */
+        internal fun blocksIpv6(config: MqvpnConfig): Boolean =
+            config.killSwitch || config.dnsServers.any { ':' in it }
+
         private const val TAG = "MqvpnService"
         private const val CHANNEL_ID = "mqvpn_vpn"
         private const val NOTIFICATION_ID = 1

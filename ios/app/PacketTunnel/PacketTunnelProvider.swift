@@ -31,9 +31,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var snapshot: SnapshotCache?
     private var defaultPathObservation: NSKeyValueObservation?
 
-    // Written once before the continuation closure runs; read by every
+    // Both written once before the continuation closure runs; read by every
     // applySettings (reconnects included). Independent of the publish gate.
     private var resolvedIP = ""
+    private var dns = TunnelDNSSettings()
 
     override func startTunnel(options: [String: NSObject]?) async throws {
         let proto = self.protocolConfiguration as? NETunnelProviderProtocol
@@ -67,6 +68,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                           userInfo: [NSLocalizedDescriptionKey: "server unresolved: \(server.host)"])
         }
         self.resolvedIP = resolvedIP
+        self.dns = TunnelDNSSettings(providerConfiguration: providerConfig)
         // Before the first lookup, so the C lines reach os_log.
         MqvpnEngine.installLogSink()
         // The utun descriptor, borrowed: the Network Extension owns it and
@@ -205,7 +207,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         case .applySettings(let info):
             // tunnelRemoteAddress must be an IP literal (NE rejects
             // hostnames); the engine/TLS side still gets server.host/SNI.
-            let settings = Self.makeSettings(from: info, server: resolvedIP)
+            let settings = Self.makeSettings(from: info, server: resolvedIP, dns: dns)
             setTunnelNetworkSettings(settings) { [weak self] err in
                 engine?.perform {
                     self?.feed(.settingsApplied(err), engine: engine,
@@ -263,7 +265,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     static func makeSettings(from info: mqvpn_tunnel_info_t,
-                             server: String) -> NEPacketTunnelNetworkSettings {
+                             server: String,
+                             dns: TunnelDNSSettings) -> NEPacketTunnelNetworkSettings {
         let s = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: server)
         let v4 = NEIPv4Settings(
             addresses: [MqvpnEngine.ip4String(info.assigned_ip)],
@@ -277,7 +280,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         // queries to its WiFi LAN resolver, which the full-tunnel default
         // route captures and the server NATs to an unroutable private
         // address — name resolution dies and every app looks offline.
-        s.dnsSettings = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8"])
+        s.dnsSettings = NEDNSSettings(servers: dns.effective)
         // Always claim the v6 default route so no v6 traffic bypasses the
         // tunnel. Unassigned: placeholder ULA — a blackhole (the core drops
         // v6 TUN ingress when no v6 address was assigned).

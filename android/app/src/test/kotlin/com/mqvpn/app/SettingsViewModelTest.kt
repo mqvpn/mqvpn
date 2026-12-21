@@ -246,6 +246,15 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `invalid DNS servers show an error and are not saved`() = runTest(testDispatcher) {
+        advanceUntilIdle()
+        viewModel.update { it.copy(dnsServers = "9.9.9") }
+        advanceUntilIdle()
+        assertTrue(viewModel.fieldErrors.value.containsKey("dnsServers"))
+        coVerify(exactly = 0) { mockRepository.save(any()) }
+    }
+
+    @Test
     fun `failed autosave surfaces saveError and keeps the draft`() = runTest(testDispatcher) {
         coEvery { mockRepository.save(any()) } throws IllegalStateException("boom")
         advanceUntilIdle()

@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mqvpn.app.data.ConnectGate
 import com.mqvpn.app.data.DemoSettings
+import com.mqvpn.app.data.DnsServersField
 import com.mqvpn.app.data.LinkParser
 import com.mqvpn.app.data.ServerAddressField
 import com.mqvpn.app.data.SettingsRepository
@@ -280,6 +281,7 @@ private fun DemoSettings.fieldErrors(): Map<String, String> = buildMap {
     if (!portValid()) put("serverPort", "Port must be 1-65535")
     if (!reorderPortsValid()) put("reorderPorts", "Enter at least one valid port")
     if (redundantEnabled && !redundantPortsValid()) put("redundantPorts", "Enter ports as a comma-separated list (1-65535)")
+    if (!dnsServersValid()) put("dnsServers", "Enter up to ${DnsServersField.MAX_SERVERS} IPv4 or IPv6 addresses, comma-separated")
     if (!pathPolicyValid()) put("paths", "Turn on at least one connection type")
 }
 

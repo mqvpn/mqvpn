@@ -3,9 +3,11 @@
 
 package com.mqvpn.app
 
+import com.mqvpn.app.service.MyVpnService
 import com.mqvpn.sdk.core.model.MqvpnConfig
 import com.mqvpn.sdk.core.model.TunnelInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,6 +26,14 @@ class MyVpnServiceTest {
             authKey = "testkey",
         )
         assertEquals(listOf("8.8.8.8", "1.1.1.1"), config.dnsServers)
+    }
+
+    @Test
+    fun `an IPv6 DNS server keeps IPv6 blocked on a tunnel without it`() {
+        val c = MqvpnConfig(serverAddress = "1.2.3.4", authKey = "k")
+        assertFalse(MyVpnService.blocksIpv6(c))
+        assertTrue(MyVpnService.blocksIpv6(c.copy(killSwitch = true)))
+        assertTrue(MyVpnService.blocksIpv6(c.copy(dnsServers = listOf("9.9.9.9", "2620:fe::fe"))))
     }
 
     @Test
