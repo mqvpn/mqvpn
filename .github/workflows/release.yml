@@ -1239,6 +1239,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'mqvpn/mqvpn'
     runs-on: macos-15
     timeout-minutes: 40
+    outputs:
+      libs-id: ${{ steps.libs.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1265,6 +1267,7 @@ jobs:
         run: ./ios/build-ios.sh
 
       - name: Upload the libraries
+        id: libs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ios-libs
@@ -1287,10 +1290,12 @@ jobs:
       # No submodules: the app's own sources need only include/ and src/.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # By ID, not by name: another job of the run could upload an ios-libs of
+      # its own with overwrite, which deletes this ID and fails the download.
       - name: Download the libraries
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: ios-libs
+          artifact-ids: ${{ needs.build-ios-libs.outputs.libs-id }}
           path: ios/build
 
       - name: Select newest Xcode
@@ -1328,8 +1333,10 @@ jobs:
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
           printf '%s' "$IOS_DIST_CERT_P12_B64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          # -x: the private key cannot be exported again; -T: only codesign
+          # may use it without a prompt, and a CI runner cannot answer one.
           security import "$RUNNER_TEMP/dist.p12" -P "$IOS_DIST_CERT_PASSWORD" \
-            -A -t cert -f pkcs12 -k "$keychain"
+            -x -T /usr/bin/codesign -t cert -f pkcs12 -k "$keychain"
           rm "$RUNNER_TEMP/dist.p12"
           security set-key-partition-list -S apple-tool:,apple: \
             -k "$keychain_password" "$keychain" > /dev/null
@@ -1391,6 +1398,13 @@ jobs:
             -xcconfig "$RUNNER_TEMP/signing.xcconfig" archive
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Mqvpn.xcarchive" \
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export"
+
+      # Before anything else runs, and also when signing failed.
+      - name: Remove the keychain
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          if [ -e "$keychain" ]; then security delete-keychain "$keychain"; fi
 
       - name: Upload the app
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
