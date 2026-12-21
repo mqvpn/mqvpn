@@ -15,6 +15,12 @@
 #   Test 3 (RecvRateLimit): with three downloads stalled, a fourth one still
 #     completes; then the three complete intact. Without the per-connection
 #     share the first stalled download takes the whole connection window.
+#   Test 4 (six unread, #657): six 64 MiB transfers stay unread while one
+#     8 MiB transfer each way completes; then the six complete intact, so the
+#     connection stayed up. Downloads, uploads, and downloads over two paths
+#     of different delay and rate (bench_apply_netem). A connection window
+#     larger than xquic's buffered-frame cap allows makes xquic close the
+#     connection; one at that cap fills with two or three unread flows.
 #
 # The bounds are loose on purpose: besides the QUIC stream window (16 MiB at
 # most) the kernel socket buffers of four TCP sockets hold data. What is
@@ -31,7 +37,7 @@ MQVPN="${MQVPN:-${SCRIPT_DIR}/../build-debug/mqvpn}"
 source "${SCRIPT_DIR}/../benchmarks/bench_env_setup.sh"
 
 MQVPN="${1:-${MQVPN}}"
-N_PATHS=1
+N_PATHS=2         # Tests 1-3 use path 0 only
 CTRL_PORT=9099   # h1 9095, h2 9096, benchmarks 9097, mixed 9098
 
 # Same addressing as test_e2e_hybrid_h2.sh: a /32 loopback alias in the
@@ -46,6 +52,8 @@ SENT_BOUND=$((96 * MIB))      # the sender must stop below this
 RSS_BOUND_KB=$((96 * 1024))   # growth allowed per mqvpn process
 HOL_STALLED=$((32 * MIB))     # per stalled connection in Test 3
 HOL_PROBE=$((4 * MIB))
+SIX_STALLED=$((64 * MIB))     # per unread transfer in Test 4
+SIX_PROBE=$((8 * MIB))
 RECV_RATE=$((16 * MIB))       # bytes/s; a quarter of it per connection
 
 WORK="$(mktemp -d)"
@@ -78,9 +86,10 @@ bench_setup_netns_n "$N_PATHS"
 bench_add_server_host_routes "$N_PATHS"
 ip netns exec "$NS_SERVER" ip addr add "${TARGET_IP}/32" dev lo
 
-vpn_run() {   # $1 = ini, $2 = log tag
+vpn_run() {   # $1 = ini, $2 = log tag, $3 = paths (default: path 0)
+    local paths="${3:---path $(bench_path_veth_client 0)}"
     bench_start_vpn_server "--control-port ${CTRL_PORT} --config $1" "$WORK/$2.server.log"
-    bench_start_vpn_client "--path $(bench_path_veth_client 0) --config $1" "$WORK/$2.client.log"
+    bench_start_vpn_client "${paths} --config $1" "$WORK/$2.client.log"
     bench_wait_tunnel 25
 }
 
@@ -246,6 +255,78 @@ for n in 1 2 3; do
     check_intact "stalled $n" "$WORK/hol$n.progress" "$WORK/hol$n.result" 120
 done
 check_lane_flows "$WORK/t3.client.log" 4
+bench_stop_vpn
+
+# Six transfers in direction $2 (down|up) whose receivers read nothing, then
+# one probe each way that must finish while the six are held.
+# $1 = label and log tag, $3 = first port.
+six_unread() {
+    local label="$1" dir="$2" base="$3" n port sent
+    for n in 1 2 3 4 5 6; do
+        port=$((base + n))
+        if [ "$dir" = down ]; then
+            peer "$NS_SERVER" listen "$TARGET_IP" "$port" tx "$SIX_STALLED" "$WORK/$label$n.progress"
+            wait_listening "$port" || true
+            peer "$NS_CLIENT" connect "$TARGET_IP" "$port" rx "$WORK/$label$n.go" "$WORK/$label$n.result"
+        else
+            peer "$NS_SERVER" listen "$TARGET_IP" "$port" rx "$WORK/$label$n.go" "$WORK/$label$n.result"
+            wait_listening "$port" || true
+            peer "$NS_CLIENT" connect "$TARGET_IP" "$port" tx "$SIX_STALLED" "$WORK/$label$n.progress"
+        fi
+    done
+    for n in 1 2 3 4 5 6; do
+        if sent="$(wait_plateau "$WORK/$label$n.progress" 60)" && [ "$sent" -lt "$SIX_STALLED" ]; then
+            echo "PASS: [$label unread $n] the sender stopped at $sent of $SIX_STALLED bytes"
+        else
+            echo "FAIL: [$label unread $n] the sender is at $sent of $SIX_STALLED bytes, expected a stop below the total"
+            fail=1
+        fi
+    done
+
+    touch "$WORK/$label.probe.go"
+    port=$((base + 7))
+    peer "$NS_SERVER" listen "$TARGET_IP" "$port" tx "$SIX_PROBE" "$WORK/$label.down.progress"
+    wait_listening "$port" || true
+    peer "$NS_CLIENT" connect "$TARGET_IP" "$port" rx "$WORK/$label.probe.go" "$WORK/$label.down.result"
+    port=$((base + 8))
+    peer "$NS_SERVER" listen "$TARGET_IP" "$port" rx "$WORK/$label.probe.go" "$WORK/$label.up.result"
+    wait_listening "$port" || true
+    peer "$NS_CLIENT" connect "$TARGET_IP" "$port" tx "$SIX_PROBE" "$WORK/$label.up.progress"
+    check_intact "$label probe download" "$WORK/$label.down.progress" "$WORK/$label.down.result" 30
+    check_intact "$label probe upload" "$WORK/$label.up.progress" "$WORK/$label.up.result" 30
+
+    for n in 1 2 3 4 5 6; do
+        if [ "$(first_field "$WORK/$label$n.progress")" -ge "$SIX_STALLED" ]; then
+            echo "FAIL: [$label unread $n] finished sending although its receiver never read"
+            fail=1
+        fi
+        touch "$WORK/$label$n.go"
+    done
+    for n in 1 2 3 4 5 6; do
+        check_intact "$label unread $n" "$WORK/$label$n.progress" "$WORK/$label$n.result" 180
+    done
+    check_lane_flows "$WORK/$label.client.log" 8
+}
+
+echo ""
+echo "=== Test 4a: six unread downloads, one transfer each way still completes ==="
+vpn_run "$WORK/stream.ini" t4down
+six_unread t4down down $((PORT_BASE + 30))
+bench_stop_vpn
+
+echo ""
+echo "=== Test 4b: six unread uploads ==="
+vpn_run "$WORK/stream.ini" t4up
+six_unread t4up up $((PORT_BASE + 40))
+bench_stop_vpn
+
+echo ""
+echo "=== Test 4c: six unread downloads over two shaped paths ==="
+bench_apply_netem
+vpn_run "$WORK/stream.ini" t4mp \
+    "--path $(bench_path_veth_client 0) --path $(bench_path_veth_client 1)"
+bench_wait_for_n_paths 2 20 "$CTRL_PORT" >/dev/null || { echo "FAIL: [t4mp] the second path did not come up"; fail=1; }
+six_unread t4mp down $((PORT_BASE + 50))
 bench_stop_vpn
 
 if [ "$fail" -ne 0 ]; then
