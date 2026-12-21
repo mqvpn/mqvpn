@@ -1286,6 +1286,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     environment: release-ios
+    outputs:
+      app-id: ${{ steps.app.outputs.artifact-id }}
     steps:
       # No submodules: the app's own sources need only include/ and src/.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1407,10 +1409,12 @@ jobs:
           if [ -e "$keychain" ]; then security delete-keychain "$keychain"; fi
 
       - name: Upload the app
+        id: app
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ios-app
           path: ${{ runner.temp }}/export/Mqvpn.ipa
+          if-no-files-found: error
 
   publish-testflight:
     # Sends the app build-ios signed to App Store Connect, where it shows up
@@ -1428,10 +1432,11 @@ jobs:
     timeout-minutes: 60
     environment: release-testflight
     steps:
+      # By ID, as build-ios takes the libraries.
       - name: Download the app
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: ios-app
+          artifact-ids: ${{ needs.build-ios.outputs.app-id }}
           path: app
 
       - name: Select newest Xcode
