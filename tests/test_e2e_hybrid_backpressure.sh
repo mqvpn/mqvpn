@@ -26,7 +26,7 @@
 # most) the kernel socket buffers of four TCP sockets hold data. What is
 # ruled out is "the sender never stops" (all 256 MiB accepted).
 #
-# Requires: root, netns support, python3 (3.9+), ss.
+# Requires: root, netns support, python3 (3.9+), ss, jq, nc (OpenBSD).
 # Usage:    sudo ./test_e2e_hybrid_backpressure.sh [mqvpn-binary]
 
 set -eu
@@ -64,7 +64,7 @@ trap 'for p in $PEER_PIDS; do kill "$p" 2>/dev/null || true; done;
 
 fail=0
 echo "[hybrid-bp] binary=$MQVPN target=${TARGET_IP}"
-bench_check_test_deps python3 ss
+bench_check_test_deps python3 ss jq nc
 
 cat >"$WORK/stream.ini" <<EOF
 [Hybrid]
@@ -257,11 +257,28 @@ done
 check_lane_flows "$WORK/t3.client.log" 4
 bench_stop_vpn
 
+# The client must have $2 paths, each with at least 100 kB carried. MinRTT may
+# leave the slower path idle, and then a two-path variant tests nothing the
+# one-path variants do not.
+check_paths_used() {   # $1 = label, $2 = paths
+    local loads
+    loads="$(bench_query_control "$CTRL_PORT" get_status |
+        jq -r '[.clients[0].paths[] | .bytes_tx + .bytes_rx] | map(tostring) | join(" ")' 2>/dev/null)" || loads=""
+    if [ "$(echo "$loads" | wc -w)" -ge "$2" ] &&
+       echo "$loads" | awk '{for (i = 1; i <= NF; i++) if ($i < 100000) exit 1}'; then
+        echo "PASS: [$1] every path carried data (bytes per path: $loads)"
+    else
+        echo "FAIL: [$1] expected $2 paths with at least 100000 bytes each, got '$loads'"
+        fail=1
+    fi
+}
+
 # Six transfers in direction $2 (down|up) whose receivers read nothing, then
 # one probe each way that must finish while the six are held.
-# $1 = label and log tag, $3 = first port.
+# $1 = label and log tag, $3 = first port, $4 = paths that must carry data
+# while the six are held (default: none checked).
 six_unread() {
-    local label="$1" dir="$2" base="$3" n port sent
+    local label="$1" dir="$2" base="$3" min_paths="${4:-0}" n port sent t0 left
     for n in 1 2 3 4 5 6; do
         port=$((base + n))
         if [ "$dir" = down ]; then
@@ -284,6 +301,7 @@ six_unread() {
     done
 
     touch "$WORK/$label.probe.go"
+    t0=$SECONDS   # one 30 s deadline for both probes, from their start
     port=$((base + 7))
     peer "$NS_SERVER" listen "$TARGET_IP" "$port" tx "$SIX_PROBE" "$WORK/$label.down.progress"
     wait_listening "$port" || true
@@ -292,8 +310,11 @@ six_unread() {
     peer "$NS_SERVER" listen "$TARGET_IP" "$port" rx "$WORK/$label.probe.go" "$WORK/$label.up.result"
     wait_listening "$port" || true
     peer "$NS_CLIENT" connect "$TARGET_IP" "$port" tx "$SIX_PROBE" "$WORK/$label.up.progress"
-    check_intact "$label probe download" "$WORK/$label.down.progress" "$WORK/$label.down.result" 30
-    check_intact "$label probe upload" "$WORK/$label.up.progress" "$WORK/$label.up.result" 30
+    left=$((30 - (SECONDS - t0))); [ "$left" -ge 1 ] || left=1
+    check_intact "$label probe download" "$WORK/$label.down.progress" "$WORK/$label.down.result" "$left"
+    left=$((30 - (SECONDS - t0))); [ "$left" -ge 1 ] || left=1
+    check_intact "$label probe upload" "$WORK/$label.up.progress" "$WORK/$label.up.result" "$left"
+    [ "$min_paths" -eq 0 ] || check_paths_used "$label" "$min_paths"
 
     for n in 1 2 3 4 5 6; do
         if [ "$(first_field "$WORK/$label$n.progress")" -ge "$SIX_STALLED" ]; then
@@ -326,7 +347,7 @@ bench_apply_netem
 vpn_run "$WORK/stream.ini" t4mp \
     "--path $(bench_path_veth_client 0) --path $(bench_path_veth_client 1)"
 bench_wait_for_n_paths 2 20 "$CTRL_PORT" >/dev/null || { echo "FAIL: [t4mp] the second path did not come up"; fail=1; }
-six_unread t4mp down $((PORT_BASE + 50))
+six_unread t4mp down $((PORT_BASE + 50)) 2
 bench_stop_vpn
 
 if [ "$fail" -ne 0 ]; then
