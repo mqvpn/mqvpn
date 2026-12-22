@@ -45,17 +45,16 @@
 # table-live with 32 workers: standby_live 1,646,832 states (9,880,992
 # nodes of the behaviour graph) in about 8 minutes, rotate_live 1,827,297
 # (14,618,376) in about 13.
-# table-deep, measured on the model before EnvIdWatchdog (not yet run on
-# the current one), with 32 workers and JAVA_TOOL_OPTIONS set to -Xmx8g
+# table-deep, with 32 workers and JAVA_TOOL_OPTIONS set to -Xmx8g
 # -XX:MaxDirectMemorySize=16g
 # -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet (24 GB, the
-# fingerprints kept off the heap), takes about 11 hours (in brackets both
+# fingerprints kept off the heap), takes about 16 hours (in brackets both
 # of TLC's collision estimates, the optimistic one and the one from the
-# actual fingerprints): wait_live 3,187,388 states (19,124,328 nodes of
-# the behaviour graph; 1.5E-5, 6.2E-7) in about 1 hour, deep 1,570,872,295
-# (1.1, 0.038) in about 6 and wait_backup 377,692,806 (0.17, 0.0079) in
-# about 3.7. It used up to 49 GB in TMPDIR (sampled every 5 minutes), so
-# allow more. An estimate near 1 means a state may have been skipped, and
+# actual fingerprints): wait_live 3,329,715 states (19,978,290 nodes of
+# the behaviour graph; 3.3E-5, 1.1E-7) in about 1 hour, deep 1,651,668,160
+# (1.7, 0.13) in about 8 and wait_backup 397,858,794 (0.36, 0.023) in
+# about 6.6. On the model before EnvIdWatchdog it used up to 49 GB in
+# TMPDIR (sampled every 5 minutes), so allow more. An estimate near 1 means a state may have been skipped, and
 # a second run with another -fp is how to strengthen a clean result.
 # Liveness across three slots is checked only by table-deep: its
 # MqvpnPathTable_wait_live.cfg run (about an hour, above) reaches two slots

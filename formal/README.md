@@ -119,7 +119,7 @@ table runs:
 ```bash
 formal/run_tlc.sh table        # small, then wait, reuse and backup (about 22 minutes with 32 workers)
 formal/run_tlc.sh table-live   # liveness: standby_live, rotate_live (about 21 minutes with 32 workers)
-formal/run_tlc.sh table-deep   # wait_live, deep, wait_backup (about 11 hours on the model before `EnvIdWatchdog`, see below)
+formal/run_tlc.sh table-deep   # wait_live, deep, wait_backup (about 16 hours with 32 workers, see below)
 ```
 
 `table-deep` is part of no other subcommand. It ran with 32 workers and
@@ -129,18 +129,20 @@ export JAVA_TOOL_OPTIONS='-Xmx8g -XX:MaxDirectMemorySize=16g -Dtlc2.tool.fp.FPSe
 ```
 
 which gives TLC 24 GB and keeps its set of seen states off the Java heap,
-and it used up to 49 GB of temporary disk (`TMPDIR`). TLC stores a 64-bit
+and it used up to 49 GB of temporary disk (`TMPDIR`) on the model before
+`EnvIdWatchdog` (the current model's run was not sampled; allow more). TLC stores a 64-bit
 fingerprint of each state, not the state: two states with the same
 fingerprint are taken for one, and the second one's successors are never
 explored. At the end of a run TLC prints two collision estimates: one
 calculated from the state counts, which it calls optimistic and which can
 exceed 1 (so it is not a probability), and one from the actual
-fingerprints. For `deep` they were 1.1 and 0.038, for `wait_backup` 0.17
-and 0.0079: a state may have been skipped. To strengthen a clean result,
+fingerprints. For `deep` they were 1.7 and 0.13, for `wait_backup` 0.36
+and 0.023: a state may have been skipped. To strengthen a clean result,
 run TLC again with another fingerprint function. TLC picks one at random
 and prints its number at the start (`with fp N`); `-fp` chooses one. The
-recorded runs used 126 for `wait_live`, 85 for `deep` and 95 for
-`wait_backup`. `run_tlc.sh` takes no TLC options, so run TLC directly, as
+recorded runs used 31 for `wait_live`, 56 for `deep` and 92 for
+`wait_backup` (on the model before `EnvIdWatchdog`: 126, 85 and 95, also
+without error). `run_tlc.sh` takes no TLC options, so run TLC directly, as
 `run_tlc.sh` runs it (less `-coverage 60`, which only the vacuity gate
 reads) but with an `-fp` other than the first run's, for example:
 
@@ -230,15 +232,14 @@ Last verified (TLC 2.19, CBMC 5.95.1):
   | `table` | `backup` | 36,382,814 | 40 | 11 min 43 s | 8.5E-4 |
   | `table-live` | `standby_live` | 1,646,832 (9,880,992 nodes of the behaviour graph) | 31 | 8 min 17 s | 1.5E-6 |
   | `table-live` | `rotate_live` | 1,827,297 (14,618,376 nodes of the behaviour graph) | 36 | 12 min 50 s | 1.6E-6 |
-  | `table-deep` | `wait_live` (model before `EnvIdWatchdog`) | 3,187,388 (19,124,328 nodes of the behaviour graph) | 35 | 57 min | 1.5E-5, 6.2E-7 |
-  | `table-deep` | `deep` (model before `EnvIdWatchdog`) | 1,570,872,295 | 44 | 6 h 11 min | 1.1, 0.038 |
-  | `table-deep` | `wait_backup` (model before `EnvIdWatchdog`) | 377,692,806 | 36 | 3 h 41 min | 0.17, 0.0079 |
+  | `table-deep` | `wait_live` | 3,329,715 (19,978,290 nodes of the behaviour graph) | 35 | 1 h 0 min | 3.3E-5, 1.1E-7 |
+  | `table-deep` | `deep` | 1,651,668,160 | 44 | 7 h 58 min | 1.7, 0.13 |
+  | `table-deep` | `wait_backup` | 397,858,794 | 36 | 6 h 37 min | 0.36, 0.023 |
 
-  The three `table-deep` rows ran on the model before `EnvIdWatchdog` was
-  added and have not run on the current one. That action adds
-  behaviours, which these runs did not explore, so neither their safety
-  nor their liveness result is verified on the current model; three-slot
-  liveness (`wait_live`) is checked by no other run.
+  The `deep` estimates are the highest of any run: a skipped state is
+  possible there. The three configurations also ran without error on the
+  model before `EnvIdWatchdog` with other fingerprint functions, but that
+  model has fewer behaviours, so the two runs are not one check repeated.
 
 ## Changing the FSM and reading failures
 
