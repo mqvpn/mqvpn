@@ -109,7 +109,10 @@
 \* Not modelled: a connect with no path at all
 \* (cli_start_connection skips its attached check when n_paths is 0); every
 \* connect here needs an attached primary. The peer's retirement of a
-\* connection id that is in use is left out too.
+\* connection id that is in use is left out too. So is a closing window
+\* that only a drop xquic would refuse anyway finds (DropLike): what the
+\* client does in it, such as an activation refused with -XQC_CLOSING after
+\* the drop of the only xquic-ACTIVE path, is not explored.
 
 EXTENDS Naturals
 
@@ -966,16 +969,20 @@ ApiAddReuse ==
   /\ \E i \in Slots : FirstFree(i) /\ inc[i] >= 1 /\ AddAt(i)
 
 \* The abandon (xqc_conn_close_path) goes out only for a live path on a
-\* connection; the caller ignores a failure. For a live path with no
-\* removal pending xquic still has the path, so the call fails only:
-\*   - when the path is not Closable: without multipath
-\*     (-XQC_EMP_NOT_SUPPORT_MP) or for the only xquic-ACTIVE path
-\*     (-XQC_EMP_NO_ACTIVE_PATH);
-\*   - when xquic is already closing the connection (-XQC_CLOSING), which
-\*     ends with cb_h3_conn_close: the refusal sets closing, and that close
-\*     is EnvConnCloseClosing, so the refusal needs a close left under
-\*     ConnCloseCap. Once closing, every abandon fails.
-\* Otherwise xqc_path_immediate_close succeeds.
+\* connection; the caller ignores a failure. xqc_conn_close_path checks
+\* first whether xquic is already closing the connection (-XQC_CLOSING,
+\* ending with cb_h3_conn_close), then multipath support
+\* (-XQC_EMP_NOT_SUPPORT_MP), then, for a live path with no removal
+\* pending, which xquic still has, the only xquic-ACTIVE path
+\* (-XQC_EMP_NO_ACTIVE_PATH). Otherwise xqc_path_immediate_close succeeds.
+\* The model lets the closing refusal happen only where the abandon would
+\* otherwise succeed (due): the refusal sets closing, and that close is
+\* EnvConnCloseClosing, so the refusal needs a close left under
+\* ConnCloseCap. Once closing, every abandon fails. A drop that xquic would
+\* refuse anyway (a path that is not Closable, or one whose removal is
+\* pending) never sets closing, although in C it too is refused with
+\* -XQC_CLOSING while xquic is closing: the closing windows that only such
+\* a drop finds are not explored (see Not modelled in the header).
 DropLike(i, ev) ==
   /\ ~destroyed
   /\ slot[i].state # "ClosedFree"

@@ -1302,12 +1302,14 @@ connection up).
 
 `tests/test_path_table_seq.c` runs 18 hand-written sequences against the
 same private copy of `src/mqvpn_client.c` and the same scripted fake xquic
-as the client-glue replay. After every external operation a sequence
-compares the whole path table: the number of slots in use, then for each
+as the client-glue replay. At checkpoints, mostly after each external
+operation and sometimes after a short group of them (the connection
+start in `bring_up`, two adds in a row), a sequence compares the whole
+path table: the number of slots in use, then for each
 slot its state, whether its xquic path is live, its xquic path id, whether
 its transport is attached, and its handle, then the primary index, the
 wait mask, multipath readiness and the hold. So an operation that touches
-a slot it should not is caught where it happens. The sequences check the
+a slot it should not is caught at the next checkpoint. The sequences check the
 implementation on the cases they choose; nothing ties them to the model,
 from which no traces are generated.
 
@@ -1372,8 +1374,8 @@ count, for example that the ready notification is armed again
   primary rotation, the id-keyed lookup of removals, path-id waiting
   across slots and the path ID watchdog's retry, backup classification
   and the status xquic records for a path, the quiet standby and the
-  one-shot path idle timer, and xquic's closing window where a drop
-  observes it (its abandon refused). Three
+  one-shot path idle timer, and xquic's closing window where the drop of
+  a path xquic could otherwise close finds it (its abandon refused). Three
   slots are checked by the `wait`, `wait_live` and `wait_backup`
   configurations and by ten of the C sequences (three more use four).
 - Transcribed but not checked against the code: what remains of the
@@ -1395,6 +1397,17 @@ count, for example that the ready notification is armed again
   - every closing window of the connection that no drop observes, the
     draining window after a disconnect among them: such a close is one
     step (`EnvConnClose`);
+  - a closing window that only a drop xquic would refuse anyway finds.
+    `xqc_conn_close_path` checks for a closing connection before anything
+    else, so while xquic is closing it refuses every abandon with
+    `-XQC_CLOSING`, also that of the only xquic-ACTIVE path, of a path
+    whose removal is pending, and on a connection without multipath. The
+    model enters the window only through the drop of a path xquic could
+    otherwise close; the others are refused without it, so what follows
+    in such a window is not explored. For example: the only xquic-ACTIVE
+    path is dropped after xquic started to close, and a PENDING slot's
+    next attempt then fails with `-XQC_CLOSING` (TRANSIENT, nothing
+    armed), which the model does not reach that way;
   - the peer's PATH_STATUS frames, which also set the status xquic records
     for a path (the mqvpn server sends none);
   - the peer's retirement of a connection id that is in use;
@@ -1422,7 +1435,8 @@ multipath-ready connection, an `add_path` in that window runs
 new slot goes PENDING → CREATE_WAIT
 with the client CLOSED, and no tick retries it. Both models close a
 connection in one step (`EnvConnClose`; the table model's closing window
-is only the one a refused abandon runs into); no checked property is
+is only the one that the refused abandon of a path xquic could otherwise
+close runs into); no checked property is
 affected (`RetryEscapes` exempts a client whose connection is closed for
 good).
 

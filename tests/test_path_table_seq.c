@@ -3,10 +3,11 @@
 
 /* tests/test_path_table_seq.c — hand-written sequences over several path
  * slots, against the same private copy of src/mqvpn_client.c and the same
- * scripted fake xquic as tests/test_path_slot_mbt.c. After every external
- * operation a sequence compares the whole path table (every slot, its
- * handle, the primary index, the wait mask, readiness and hold), so an
- * operation that touches a slot it should not is caught where it happens. */
+ * scripted fake xquic as tests/test_path_slot_mbt.c. At checkpoints,
+ * mostly after each external operation, a sequence compares the whole path
+ * table (every slot, its handle, the primary index, the wait mask,
+ * readiness and hold), so an operation that touches a slot it should not
+ * is caught at the next checkpoint. */
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
