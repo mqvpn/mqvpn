@@ -251,12 +251,11 @@ final class TunnelController: ObservableObject {
         let oldER = proto.enforceRoutes
         let newRef = try PSKStore.add(server.authKey)
         proto.passwordReference = newRef
-        // The kill switch lives in the provider (a protected session never
-        // ends itself), never in includeAllNetworks: that flag makes NECP deny
-        // the provider's cellular-bound socket while Wi-Fi is up (no
-        // multipath) and cuts all connectivity during an App Store update.
-        // enforceRoutes stays off too: with it on, paths came up but no tunnel
-        // traffic flowed on device. All three are written on every save.
+        // The kill switch lives in the provider, never in includeAllNetworks:
+        // that flag makes NECP deny the cellular-bound socket while Wi-Fi is up
+        // (no multipath) and cuts connectivity during an App Store update.
+        // enforceRoutes stays off: with it on, no tunnel traffic flowed on
+        // device. All three are written on every save.
         proto.includeAllNetworks = false
         proto.excludeLocalNetworks = false
         proto.enforceRoutes = false

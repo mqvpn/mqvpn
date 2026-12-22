@@ -69,12 +69,9 @@ class MyVpnService : MqvpnVpnService() {
                 updateNotification("Connected: ${newState.tunnelInfo.assignedIp}")
             is MqvpnState.Reconnecting ->
                 updateNotification("Reconnecting...")
-            // Error details stay visible in the app UI (connect error +
-            // event log); an ongoing notification must not outlive the
-            // service, so both terminal states remove it. The explicit
-            // cancel() covers notifications re-posted via notify(), which
-            // can lose their foreground-service association and survive
-            // stopForeground (observed on Android 16).
+            // Both terminal states remove the notification (the app UI shows
+            // the error). cancel() too: a notification re-posted via notify()
+            // can survive stopForeground (seen on Android 16).
             is MqvpnState.Disconnected,
             is MqvpnState.Error -> {
                 stopForeground(STOP_FOREGROUND_REMOVE)

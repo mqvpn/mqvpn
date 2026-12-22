@@ -171,7 +171,7 @@ class SettingsViewModelTest {
         assertTrue(viewModel.isEditable.value)
     }
 
-    // -- autosave draft (Task 7) -------------------------------------------
+    // -- autosave draft -----------------------------------------------------
 
     @Test
     fun `draft initializes from first emission and ignores later echoes`() = runTest(testDispatcher) {

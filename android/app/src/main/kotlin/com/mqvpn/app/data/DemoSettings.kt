@@ -7,12 +7,7 @@ import com.mqvpn.sdk.core.model.MqvpnConfig
 import com.mqvpn.sdk.core.model.MqvpnLink
 import com.mqvpn.sdk.network.PathType
 
-/**
- * Plain, persistable settings model backing the demo app's settings screen.
- * No Android imports: defaults, tolerant enum decode, port-text parsing,
- * and validation are all pure functions so they can be unit tested without
- * an Android runtime.
- */
+/** Persisted settings of the demo app. No Android imports, so defaults and validation are JVM-testable. */
 data class DemoSettings(
     val serverAddress: String = "",
     val serverPort: Int = 443,
@@ -147,13 +142,7 @@ data class DemoSettings(
         (!redundantEnabled || redundantPortsValid()) && dnsServersValid() && pathPolicyValid()
 
     companion object {
-        /**
-         * Upper bound on distinct reorder ports the platform layer honors.
-         * Mirrors `MQVPN_REORDER_MAX_RULES` in
-         * `android/sdk-core/src/main/kotlin/com/mqvpn/sdk/core/internal/ReorderPlan.kt`
-         * (and `src/reorder.h`) — keep in sync by hand; grep for
-         * `MQVPN_REORDER_MAX_RULES` if either side changes.
-         */
+        /** Distinct reorder ports the SDK honors; mirrors `MQVPN_REORDER_MAX_RULES` (sdk-core ReorderPlan.kt, src/reorder.h). */
         const val MAX_REORDER_PORTS = 16
 
         /** Mirrors `MQVPN_REDUNDANT_MAX_PORTS` in libmqvpn. */

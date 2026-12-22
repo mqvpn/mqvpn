@@ -12,10 +12,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Unit tests for MyVpnService config handling and TUN setup logic.
- *
- * VpnService.Builder is Android framework — tested via TunnelInfo / MqvpnConfig
- * assertions that verify the correct data reaches onCreateTun.
+ * MyVpnService config handling and TUN setup, checked through the TunnelInfo /
+ * MqvpnConfig that reach onCreateTun (VpnService.Builder is framework code).
  */
 class MyVpnServiceTest {
 
