@@ -16,28 +16,7 @@
  *   {"cmd":"get_all_fec_stats"}
  *   {"cmd":"get_reorder_stats"}
  *
- * Responses:
- *   {"ok":true}
- *   {"ok":false,"error":"<reason>"}
- *   {"ok":true,"users":["alice","bob"]}
- *   {"ok":true,"n_clients":N,"bytes_tx":X,"bytes_rx":Y,
- *    "dgram_sent":S,"dgram_recv":R,"dgram_lost":L,"dgram_acked":A,
- *    "uptime_sec":U}
- *   {"ok":true,"version":"0.7.0","scheduler":"backup_fec","fec_enabled":1}
- *   {"ok":true,"user":"alice","enable_fec":1,"mp_state":1,
- *    "mp_state_label":"active_with_standby",
- *    "fec_send_cnt":142,"fec_recover_cnt":17,"lost_dgram_cnt":23,
- *    "total_app_bytes":9123456,"standby_app_bytes":421337}
- *   {"ok":true,"n_clients":N,"clients":[{"user":"alice","enable_fec":1,
- *    "mp_state":1,"mp_state_label":"active_with_standby", ...}, ...]}
- *   {"ok":true,"reorder":{"gap_count":N,"gap_filled_count":N,
- *    "gap_timeout_count":N,"gap_overflow_count":N,"gap_demote_count":N,
- *    "gap_reset_count":N,"ack_demote_count":N,"too_late_drop_count":N,
- *    "too_far_ahead_drop_count":N,"duplicate_drop_count":N,"pool_drop_count":N,
- *    "per_flow_limit_drop_count":N,"reset_discard_count":N,"delivered_count":N,
- *    "window_slide_count":N,
- *    "added_latency_p99_ms":F,"added_latency_max_ms":F,
- *    "added_latency_buffered_p99_ms":F}}
+ * Reply shapes: docs/control-api.md.
  */
 
 #include "control_socket.h"
@@ -47,19 +26,7 @@
 #include "log.h"
 
 #include <event2/event.h>
-#include "mqvpn_internal.h" /* mqvpn_server_scheduler_label,
-                               mqvpn_path_state_label,
-                               mqvpn_internal_fec_stats_t (carries mp_state_label),
-                               mqvpn_server_get_client_fec_stats,
-                               mqvpn_server_get_all_fec_stats,
-                               mqvpn_server_get_reorder_stats,
-                               mqvpn_reorder_stats_t (via reorder.h),
-                               mqvpn_internal_client_reinject_t,
-                               mqvpn_server_get_client_reinject,
-                               mqvpn_internal_client_sched_t,
-                               mqvpn_server_get_client_sched,
-                               mqvpn_internal_client_dedup_t,
-                               mqvpn_server_get_client_dedup */
+#include "mqvpn_internal.h" /* the server's internal stats getters and labels */
 
 #include <stdlib.h>
 #include <string.h>
@@ -96,9 +63,7 @@ struct ctrl_socket_s {
     struct event *ev_accept;
     struct event_base *eb;
     mqvpn_server_t *server;
-    /* Getter into the platform's transport ctx for the RX offload counters;
-     * see ctrl_socket_create's doc for why these do not travel through
-     * mqvpn_stats_t. NULL fn = report 0. */
+    /* RX offload counters getter (see ctrl_rx_stats_fn); NULL fn = report 0. */
     ctrl_rx_stats_fn rx_stats;
     void *rx_ctx;
     int n_conns; /* active control connections */
@@ -257,13 +222,9 @@ ctrl_cmd_get_stats(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t *
     ok &= yyjson_mut_obj_add_uint(doc, root, "dgram_lost", st.dgram_lost);
     ok &= yyjson_mut_obj_add_uint(doc, root, "dgram_acked", st.dgram_acked);
     ok &= json_stats_add_hybrid(doc, root, &st);
-    /* udp_tx_* from the library (it issues those sends); udp_rx_* from the
-     * platform's transport getter (RX offload never crosses the library
-     * ABI). datagrams/sends and datagrams/receives are the achieved
-     * batching and coalescing factors — 1.0 means every datagram cost
-     * its own syscall, which the one-shot "udp-gso:"/"udp-gro:" startup
-     * markers cannot distinguish because they only report the kernel
-     * capability probe. */
+    /* udp_tx_* from the library, udp_rx_* from the transport getter.
+     * datagrams/sends and datagrams/receives are the achieved batching and
+     * coalescing factors (the startup markers only report the capability). */
     ok &= json_stats_add_udp_tx(doc, root, &st);
     ok &= yyjson_mut_obj_add_uint(doc, root, "udp_rx_receives", rx_receives);
     ok &= yyjson_mut_obj_add_uint(doc, root, "udp_rx_datagrams", rx_datagrams);
@@ -289,9 +250,8 @@ ctrl_cmd_get_status(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t 
     int n_clients = 0;
     mqvpn_server_get_client_info(server, clients, MQVPN_ADDR_POOL_MAX, &n_clients);
 
-    /* Index-aligned with clients[] above — contract is on
-     * mqvpn_server_get_client_reinject() in mqvpn_internal.h. Matched by
-     * path_id below anyway, not by array position alone. */
+    /* Index-aligned with clients[] (see mqvpn_server_get_client_reinject);
+     * paths are still matched by path_id. */
     mqvpn_internal_client_reinject_t reinj[MQVPN_ADDR_POOL_MAX];
     int n_reinj = mqvpn_server_get_client_reinject(server, reinj, MQVPN_ADDR_POOL_MAX);
     if (n_reinj < 0) n_reinj = 0;
@@ -349,9 +309,7 @@ ctrl_cmd_get_status(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t 
         for (int p = 0; p < ci->n_paths; p++) {
             mqvpn_path_stats_t *ps = &ci->paths[p];
 
-            /* Emit 0 on mismatch/absence (index out of range, or no path_id
-             * match within reinj[i]) rather than skipping the field — every
-             * path object keeps the same shape. */
+            /* 0 when there is no match: every path object keeps one shape. */
             uint64_t reinject_tx_bytes = 0;
             if (i < n_reinj) {
                 mqvpn_internal_client_reinject_t *re = &reinj[i];
@@ -457,17 +415,13 @@ ctrl_cmd_get_all_fec_stats(yyjson_val *req, char *resp, size_t resp_len,
 {
     mqvpn_server_t *server = cs->server;
     (void)req;
-    /* Bulk variant collapsing the per-user N+1 RPC pattern in scrapers
-     * (Prometheus exporter) to a single call. Same XQC_ENABLE_FEC guard
-     * as get_fec_stats — we surface "fec not built" so the consumer can
-     * stop probing for the rest of the scrape. */
+    /* get_fec_stats for every client in one call (for scrapers). */
     mqvpn_internal_fec_entry_t entries[MQVPN_ADDR_POOL_MAX];
     int n = mqvpn_server_get_all_fec_stats(server, entries, MQVPN_ADDR_POOL_MAX);
     if (n < 0) return ctrl_error(resp, resp_len, "fec not built");
 
-    /* Field name parity with get_status: "n_clients" + "clients[]". A
-     * connected user IS a client in mqvpn nomenclature; "users" is used
-     * by list_users for the registered auth-table users (a superset). */
+    /* "n_clients" + "clients[]" as in get_status; "users" (list_users) means
+     * the configured users. */
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
@@ -504,10 +458,8 @@ ctrl_cmd_get_reorder_stats(yyjson_val *req, char *resp, size_t resp_len,
 {
     mqvpn_server_t *server = cs->server;
     (void)req;
-    /* Aggregate reorder-shim RX counters across all live conns (§17). One
-     * fixed-shape object, no per-conn array. The getter zero-fills when no
-     * conn has reorder enabled, so the JSON is always well-formed (all-zero
-     * counters). */
+    /* Reorder RX counters summed over all connections; all zero when no
+     * connection has reorder enabled. */
     mqvpn_reorder_stats_t rs;
     if (mqvpn_server_get_reorder_stats(server, &rs) < 0)
         return ctrl_error(resp, resp_len, "internal error");
@@ -549,10 +501,8 @@ ctrl_cmd_get_reorder_stats(yyjson_val *req, char *resp, size_t resp_len,
     return ctrl_reply(doc, resp, resp_len);
 }
 
-/* Commands take the whole socket context, not just the server handle: some
- * answers (get_stats' udp_rx_* pair) come from platform-owned state that
- * never crosses the library ABI. Handlers that only need the server open
- * with `mqvpn_server_t *server = cs->server;` and are otherwise unchanged. */
+/* Handlers take the socket context, not just the server: get_stats' udp_rx_*
+ * come from platform-owned state. */
 typedef int (*ctrl_cmd_fn)(yyjson_val *req, char *resp, size_t resp_len,
                            ctrl_socket_t *cs);
 
@@ -603,11 +553,7 @@ dispatch(const char *req, char *resp, size_t resp_len, ctrl_socket_t *cs)
 
 /* ── Connection read handler ─────────────────────────────────────────────── */
 
-/* Common per-connection teardown: unhook the libevent event, close the fd,
- * release the connection's slot in the ctrl-socket's active-connection
- * count, and free the connection struct. conn->fd is set once in
- * ctrl_on_accept() and never changes, so it always matches the fd the
- * caller's event fired on. */
+/* The only connection teardown: event, fd, connection slot, struct. */
 static void
 ctrl_conn_close(ctrl_conn_t *conn)
 {
@@ -686,8 +632,7 @@ ctrl_on_read(evutil_socket_t fd, short what, void *arg)
     if (rlen <= 0) {
         /* no memory, or dispatch failed to format anything — close silently. */
     } else if ((size_t)rlen >= resp_cap - 2) {
-        /* The reply did not fit in resp. Send a small error JSON instead so the
-         * client doesn't see a malformed body, and emit a warning. */
+        /* Did not fit: send the fixed error rather than a cut body. */
         static const char too_large[] =
             "{\"ok\":false,\"error\":\"response too large\"}\n";
         (void)write(fd, too_large, sizeof(too_large) - 1);
@@ -717,12 +662,9 @@ ctrl_on_accept(evutil_socket_t fd, short what, void *arg)
         if (cfd >= 0) {
             const char *msg = "{\"ok\":false,\"error\":\"too many connections\"}\n";
             (void)write(cfd, msg, strlen(msg));
-            /* A client usually sends its request as soon as it connects, so
-             * it is often here already. Closed unread, the kernel would answer
-             * with a reset instead of a FIN, and a client that looks at the
-             * error before the data (OpenBSD nc) would never read the reply:
-             * end the reply with a FIN and drop what arrived (one request's
-             * worth at most) before closing. */
+            /* Closing with unread input sends a reset, and some clients
+             * (OpenBSD nc) then never read the reply: send a FIN and drain
+             * the request first. */
             (void)shutdown(cfd, SHUT_WR);
             char drain[CTRL_MAX_REQ];
             (void)recv(cfd, drain, sizeof(drain), MSG_DONTWAIT);

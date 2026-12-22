@@ -19,10 +19,9 @@
 #include <sys/time.h>
 #include <inttypes.h>
 
-/* Read buffer for one control-API reply. It starts small and doubles up to
- * STATUS_BUF_MAX: the server caps a reply at CTRL_MAX_RESP_BYTES (1 MiB,
- * src/platform/linux/control_socket.h), and get_status reaches ~853 KiB with
- * MQVPN_ADDR_POOL_MAX clients on MQVPN_MAX_PATHS paths each. */
+/* Read buffer for one control-API reply: starts small and doubles up to
+ * STATUS_BUF_MAX, which matches the server's CTRL_MAX_RESP_BYTES
+ * (src/platform/linux/control_socket.h). */
 #define STATUS_BUF_INITIAL 32768
 #define STATUS_BUF_MAX     (1024 * 1024)
 
@@ -255,14 +254,9 @@ print_stats_summary(yyjson_val *root)
 
 /* ── Print the outer-UDP offload summary line ── */
 
-/* Separate line and separately gated: this answers a different question from
- * the lane summary above, and a server can report either without the other
- * (that one needs hybrid mode; these counters are unconditional on a server
- * new enough to have them). Printed as a ratio because that is the form which
- * answers the operator's actual question — whether the offload is batching —
- * and which the startup "udp-gso:"/"udp-gro:" markers cannot, since those
- * only report the kernel capability probe. x1.00 means every datagram cost
- * its own syscall. */
+/* Gated apart from the lane summary (that one needs hybrid mode). Shown as a
+ * ratio, which tells whether the offload actually batches: x1.00 means every
+ * datagram cost its own syscall. */
 static void
 print_offload_summary(yyjson_val *root)
 {
