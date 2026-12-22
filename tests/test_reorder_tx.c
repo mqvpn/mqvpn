@@ -2,11 +2,9 @@
 // Copyright (c) 2026 mp0rta and mqvpn contributors
 
 /*
- * test_reorder_tx.c — unit tests for the TX send_flow table + peek-commit
- * stamping (design spec v2.5 §10, §14.2, §15.1).
- *
- * Build: see CMakeLists.txt (test_reorder_tx target). Links reorder_tx.c +
- * log.c only — never any rx file (tx/rx are zero-coupled).
+ * test_reorder_tx.c — unit tests for the TX send_flow table and peek-commit
+ * stamping (§10, §14.2, §15.1). Links reorder_tx.c + log.c only: tx and rx
+ * share no code.
  */
 #include "reorder_tx.h"
 #include <stdio.h>
@@ -71,7 +69,7 @@ base_cfg(void)
     return c;
 }
 
-/* ─────────────────────────── Task 2.1: table ──────────────────────────── */
+/* ─────────────────────────── table ──────────────────────────── */
 
 static void
 test_tx_flow_create_and_get(void)
@@ -257,7 +255,7 @@ test_tx_evict_backwards_clock_no_evict(void)
     mqvpn_reorder_tx_free(tx);
 }
 
-/* ─────────────────────────── Task 2.2: stamping ───────────────────────── */
+/* ─────────────────────────── stamping ───────────────────────── */
 
 static uint64_t
 hdr_seq(const uint8_t *h)

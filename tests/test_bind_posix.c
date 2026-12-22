@@ -590,14 +590,8 @@ test_get_stats_struct_size_prefix(void)
     mqvpn_bind_posix_path_get_stats(ctx, &st);
     assert(st.struct_size == offsetof(mqvpn_bind_posix_stats_t, rx_receives));
     assert(st.rx_receives == 0xEEEEEEEEEEEEEEEEull); /* beyond the prefix: untouched */
-    /* Below the size field itself. This pins the two properties a caller can
-     * observe: the bind must VALIDATE rather than assert (so a legal older
-     * caller does not abort a Debug build), and it must not fall back to
-     * copying sizeof(*out). The stronger "writes literally nothing" is not
-     * externally observable at any buffer size: dropping the guard makes the
-     * write-back store `copy`, which is exactly the value set here, so the
-     * result is indistinguishable. Do not try to sharpen this loop — sharpen
-     * the bind instead if that ever matters. */
+    /* Smaller than the size field itself: the bind must reject it without
+     * asserting and without falling back to copying sizeof(*out). */
     for (uint32_t tiny = 1; tiny <= 3; tiny++) {
         memset(&st, 0xEE, sizeof(st));
         st.struct_size = tiny;

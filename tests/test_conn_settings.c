@@ -277,12 +277,6 @@ test_path_mtu_sizes_packets(void)
     return 0;
 }
 
-/* The server forces multipath ON unconditionally — mqvpn's client is the active
- * path creator, so the server allows MP regardless of its input flag
- * (mqvpn_build_conn_settings()). test_asymmetry_server_vs_client only feeds
- * the server enable_multipath=true; this pins the "ignore the input flag" half,
- * so a regression that made the server honour in->enable_multipath (silently
- * disabling server-side multipath when a caller passes false) fails here. */
 /* PMTUD: packets start at the base size, probing goes up to the PathMTU
  * size (or the xquic cap), both ends probe, and nothing changes without it */
 static int
@@ -374,6 +368,8 @@ test_pmtud_sizes(void)
     return 0;
 }
 
+/* The server enables multipath whatever its input flag says: the client
+ * creates the paths. test_asymmetry_server_vs_client only passes true. */
 static int
 test_server_forces_multipath_regardless_of_input(void)
 {
@@ -501,21 +497,11 @@ test_reinjection_mapping(void)
     return 0;
 }
 
-/* The escape hatch: with UdpGso=false no batched send callback is
- * registered, so xquic emits one syscall per packet no matter when the flush
- * happens — deferring would only move the flush, for zero benefit. The
- * builder must therefore carry a false input through as 0, which is what
- * keeps "UdpGso=false behaves exactly as it did before the deferral patches"
- * true for both the datagram and the hybrid TCP lane.
- *
- * SCOPE — this pins the BUILDER, not the gating. The builder is handed the
- * flag directly here, so nothing below exercises the registration decision
- * itself; that the callers pass the same stored tx_batch they gated
- * cb_write_mmsg_ex registration on is asserted by neither this test nor the
- * e2e, and stays a review-time invariant (see the field comment in
- * mqvpn_conn_settings.h). What this test does buy is that the builder cannot
- * quietly become the thing that decides: no local condition may widen or
- * narrow the caller's answer. */
+/* The builder carries defer_send_flush through unchanged: with UdpGso=false
+ * no batched send callback is registered, so deferring the flush gains
+ * nothing. This pins the builder only; that callers pass the tx_batch they
+ * registered cb_write_mmsg_ex on is untested (see the defer_send_flush field
+ * comment in mqvpn_conn_settings.h). */
 static int
 test_defer_flush_tracks_batch_registration(void)
 {
@@ -544,14 +530,8 @@ test_defer_flush_tracks_batch_registration(void)
     mqvpn_build_conn_settings(&in, &cs);
     ASSERT_EQ(cs.defer_send_flush, 1);
 
-    /* Carried, not synthesised: the builder must not AND the caller's flag
-     * with any condition of its own.
-     *
-     * The input stays TRUE across these permutations deliberately. Asserting 0
-     * while flipping unrelated inputs would prove nothing — an implementation
-     * like `in->defer_send_flush && in->enable_multipath` satisfies that just
-     * as well. Only a true input that survives every permutation rules it
-     * out. */
+    /* A true input must survive every change of the other inputs, which rules
+     * out the builder ANDing it with a condition of its own. */
     in.defer_send_flush = true;
     in.enable_multipath = false;
     in.scheduler = MQVPN_SCHED_MINRTT;
@@ -568,8 +548,7 @@ test_defer_flush_tracks_batch_registration(void)
     mqvpn_build_conn_settings(&in, &cs);
     ASSERT_EQ(cs.defer_send_flush, 1);
 
-    /* Absent from a designated initializer = 0: a future call site that
-     * forgets the field gets the pre-patch behavior, never deferral. */
+    /* A call site that leaves the field out gets no deferral. */
     mqvpn_conn_settings_input_t unset = {
         .is_server = false,
         .scheduler = MQVPN_SCHED_WLB,
