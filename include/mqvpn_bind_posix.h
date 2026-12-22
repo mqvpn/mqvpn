@@ -98,14 +98,11 @@ MQVPN_API void mqvpn_bind_posix_path_free(void *ctx);
 MQVPN_API int mqvpn_bind_posix_path_gro_enabled(const void *ctx); /* 0/1 */
 /* errno of a failed enable, else 0 */
 MQVPN_API int mqvpn_bind_posix_path_gro_errno(const void *ctx);
-/* out->struct_size must be set by the caller and must be at least
- * sizeof(uint32_t) — the size field itself, since a smaller buffer cannot
- * even carry the size written back. A smaller value writes nothing, in every
- * build (it is ABI input, so it is validated rather than asserted); a NULL
- * ctx or out is a programming error and asserts in Debug builds.
- * Valid only while the ctx is alive: until on_platform_path_released() is
- * CALLED (the ctx is finalised inside it — harvest before, never after), or
- * until client_destroy() returns. */
+/* out->struct_size must be set by the caller and be at least sizeof(uint32_t);
+ * a smaller value writes nothing (checked in every build). A NULL ctx or out
+ * asserts in Debug builds. Valid only while the ctx is alive: until
+ * on_platform_path_released() is called (it finalises the ctx), or until
+ * client_destroy() returns. */
 MQVPN_API void mqvpn_bind_posix_path_get_stats(const void *ctx,
                                                mqvpn_bind_posix_stats_t *out);
 
@@ -113,15 +110,15 @@ MQVPN_API void mqvpn_bind_posix_path_get_stats(const void *ctx,
  * thread) says the fd is readable. recv_one() performs ONE receive (possibly
  * a GRO aggregate) and pushes every segment to mqvpn_client_on_socket_recv
  * (handle < 0: drains without delivering). drain() repeats recv_one() until
- * EAGAIN or `budget` units of work (one unit per delivered datagram, or per
- * dropped/undelivered receive — same soft threshold the Linux platform
- * always used, so a single callback cannot starve the tick path).
+ * EAGAIN or `budget` units of work (one per delivered datagram, or per
+ * dropped/undelivered receive), a soft limit so one callback cannot starve
+ * the tick.
  * Returns: recv_one: 1 = a receive was performed, 0 = nothing available
  * (EAGAIN / zero-length), -1 = hard socket error (errno preserved).
  * drain: number of receives performed (>= 0), or -1 on a hard error. The
  * platform decides what a hard error means (the Linux platform ignores it
- * and relies on netlink for drop detection, as before). client must be
- * non-NULL even when handle < 0 (-1 otherwise). */
+ * and relies on netlink to detect drops). client must be non-NULL even when
+ * handle < 0 (-1 otherwise). */
 MQVPN_API int mqvpn_bind_posix_path_recv_one(void *ctx, mqvpn_client_t *client,
                                              mqvpn_path_handle_t handle);
 MQVPN_API int mqvpn_bind_posix_path_drain(void *ctx, mqvpn_client_t *client,
