@@ -314,15 +314,10 @@ json_read_users(mqvpn_file_config_t *cfg, yyjson_val *v)
 }
 
 /* Parse the "reorder_rules" JSON array of {proto, port, profile} objects into
- * cfg->reorder.rules[], mirroring json_read_users(). Reuses the same value
- * mappers (parse_reorder_proto/parse_reorder_profile) and the same per-rule
- * begin/cap/no-clobber discipline as the INI [ReorderRule] path: each accepted
- * object is seeded with begin-time defaults (proto UDP, profile QUIC_BULK) and
- * over-cap objects are dropped without touching the last accepted rule. An
- * invalid proto/profile/port warns but keeps the begin-time default (the rule
- * is still added), exactly as the INI parser does. Returns 0 on success, -1 if
- * the value is not an array or an element is not an object. Declared here;
- * defined after the reorder mappers below. */
+ * cfg->reorder.rules[], with the same mappers and rules as INI [ReorderRule]:
+ * each rule starts as proto UDP, profile QUIC_BULK; over-cap objects are
+ * dropped; an invalid field warns and keeps its default. Returns -1 if the
+ * value is not an array or an element is not an object. Defined below. */
 static int json_read_reorder_rules(mqvpn_file_config_t *cfg, yyjson_val *arr);
 
 /* [Hybrid] Tcp mapping: stream|raw|auto (case-insensitive). Returns 0 on a
@@ -422,11 +417,8 @@ reorder_rule_begin(mqvpn_file_config_t *cfg, int lineno, const char *path)
 }
 
 /* ── Scalar config key descriptor table ──────────────────────────────────
- * ONE row per scalar key, walked by BOTH the INI parser (cfg_key_apply_ini,
- * called from handle_kv) and the JSON parser (cfg_key_apply_json, called
- * from mqvpn_config_load_json_filecfg). Complex keys (DNS, User, Path,
- * ReorderRule, JSON "mode") stay hand-written in their parsers.
- * Adding a scalar key = adding one row here.
+ * One row per scalar key, walked by cfg_key_apply_ini and cfg_key_apply_json.
+ * Complex keys (DNS, User, Path, ReorderRule, JSON "mode") are hand-written.
  */
 
 typedef enum {
@@ -489,10 +481,8 @@ cfgk_post_mirror_auth_key(mqvpn_file_config_t *cfg)
 static void
 cfgk_post_warn_server_auth_key(mqvpn_file_config_t *cfg)
 {
-    /* JSON-only row (ini_key NULL), so this fires only for JSON configs.
-     * The key was never documented and 'auth_key' serves both roles via the
-     * effective-key fallback in main.c; accepted for compatibility until
-     * removal in a future release. */
+    /* JSON-only row. Never documented; 'auth_key' serves both roles via
+     * main.c's fallback. Accepted for compatibility until it is removed. */
     (void)cfg;
     LOG_WRN("JSON: 'server_auth_key' is deprecated; use 'auth_key'");
 }
@@ -704,10 +694,8 @@ cfg_key_store(mqvpn_file_config_t *cfg, const cfg_key_desc_t *d, const char *v_s
     }
     case CFGK_BOOL: *(int *)base = v_int; break;
     case CFGK_INT:
-        /* forced-invalid sentinel from the walkers. Note: a genuine input of
-         * -2147483648 collides with this sentinel and is rejected too;
-         * acceptable since no legal config int is INT_MIN, but a future
-         * gate-less signed row author must know. */
+        /* The walkers' forced-invalid sentinel. A real input of INT_MIN is
+         * rejected too; no config int accepts it. */
         if (v_int == INT_MIN) {
             if (d->has_invalid_fallback) *(int *)base = d->invalid_fallback;
             return -1;
@@ -1069,11 +1057,9 @@ handle_kv(mqvpn_file_config_t *cfg, int section, const char *key, const char *va
         }
         break;
     case SEC_REORDER_RULE: {
-        /* Keys fill the rule slot pushed by reorder_rule_begin() on section
-         * entry. An over-cap [ReorderRule] is demoted to SEC_NONE at section
-         * entry, so its keys never reach this case. This n_rules==0 guard only
-         * defends against a [ReorderRule] key arriving with no slot ever pushed
-         * (e.g. a key before the first section header). */
+        /* Keys fill the slot reorder_rule_begin() pushed; an over-cap
+         * [ReorderRule] is demoted to SEC_NONE, so the n_rules check is only
+         * defensive. */
         if (cfg->reorder.n_rules == 0) return;
         mqvpn_reorder_rule_t *rule = &cfg->reorder.rules[cfg->reorder.n_rules - 1];
         if (strcasecmp(key, "Proto") == 0) {
@@ -1206,17 +1192,10 @@ mqvpn_config_load_json_filecfg(mqvpn_file_config_t *cfg, const char *json_text)
             cfg->is_server = 0;
     }
 
-    /* [Reorder] equivalent: a "reorder" object holding the same flat scalar
-     * knobs as the INI section (snake_case), plus a "reorder_rules" array of
-     * {proto, port, profile} objects. Rule proto/profile go through the SAME
-     * mappers (parse_reorder_proto/profile) as the INI path so the two surfaces
-     * produce identical mqvpn_reorder_config_t.
-     * Numeric ranges mirror the INI parser; the cross-side invariants
-     * (cap power-of-two, ingress < egress) are enforced by
-     * mqvpn_reorder_config_validate() at apply time, not here. Unknown sub-keys
-     * are simply not found (forward-compat). eval_force_no_demotion is
-     * deliberately NOT parseable (internal/test knob, same as INI). A
-     * non-object "reorder" value is treated as absent. */
+    /* [Reorder] equivalent: a "reorder" object with the INI section's scalar
+     * keys (snake_case) plus a "reorder_rules" array. Cross-field checks are
+     * left to mqvpn_reorder_config_validate(). eval_force_no_demotion is not
+     * parseable (test knob). A non-object value counts as absent. */
     yyjson_val *ro = yyjson_obj_get(root, "reorder");
     if (!yyjson_is_obj(ro)) ro = NULL;
 
@@ -1225,9 +1204,7 @@ mqvpn_config_load_json_filecfg(mqvpn_file_config_t *cfg, const char *json_text)
     yyjson_val *hy = yyjson_obj_get(root, "hybrid");
     if (!yyjson_is_obj(hy)) hy = NULL;
 
-    /* [Advanced] equivalent: an "advanced" object holding the same flat
-     * scalar knobs as the INI section (snake_case). Non-object is absent,
-     * like "reorder"/"hybrid". */
+    /* [Advanced] equivalent, like "hybrid". */
     yyjson_val *adv = yyjson_obj_get(root, "advanced");
     if (!yyjson_is_obj(adv)) adv = NULL;
 
@@ -1428,8 +1405,8 @@ mqvpn_config_defaults(mqvpn_file_config_t *cfg)
     cfg->tun_gro = 1;
     cfg->bbr2_fast_convergence = MQVPN_BBR2_FAST_CONVERGENCE_DEFAULT;
     cfg->bbr2_rttvar_compensation = MQVPN_BBR2_RTTVAR_COMPENSATION_DEFAULT;
-    mqvpn_reorder_config_default(&cfg->reorder); /* §16: reorder defaults (mode OFF) */
-    mqvpn_hybrid_config_default(&cfg->hybrid);   /* H1: hybrid defaults (disabled) */
+    mqvpn_reorder_config_default(&cfg->reorder); /* mode OFF */
+    mqvpn_hybrid_config_default(&cfg->hybrid);   /* disabled */
 }
 
 int

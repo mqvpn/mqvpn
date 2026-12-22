@@ -19,21 +19,14 @@
 
 #include <xquic/xquic.h>
 
-/* Send-queue cap. Same value the previous inline blocks used; kept here
- * so adding new mqvpn-wide xquic-tuning knobs lives next to the builder. */
+/* xquic send-queue cap (sndq_packets_used_max). */
 #define XQC_SNDQ_MAX_PKTS 16384
 
 void
 mqvpn_apply_scheduler(xqc_conn_settings_t *cs, mqvpn_scheduler_t sched)
 {
-    /* Invalid/out-of-range values (e.g. a direct API caller bypassing
-     * mqvpn_config_set_scheduler()'s validation) fall back to MINRTT,
-     * matching the old `default:` case below. Handled up front so the
-     * switch itself can drop `default:` and get compile-time coverage:
-     * with -Werror -Wswitch (see AGENTS.md build gate), a new
-     * mqvpn_scheduler_t enumerator added to libmqvpn.h without a
-     * corresponding case here becomes a build failure instead of a
-     * silently-missed dispatch. */
+    /* Out-of-range values fall back to MINRTT. Checked before the switch so
+     * it needs no `default:` and -Wswitch flags an enumerator without a case. */
     if (!mqvpn_sched_is_valid(sched)) {
         cs->scheduler_callback = xqc_minrtt_scheduler_cb;
         return;
@@ -64,9 +57,9 @@ mqvpn_apply_scheduler(xqc_conn_settings_t *cs, mqvpn_scheduler_t sched)
         /* fec_callback intentionally left zero — xqc_set_valid_*_scheme_cb()
            fills it after FEC scheme negotiation completes. */
 #else
-        /* Built without FEC — silently degrade to MINRTT. main.c parser
-           also rejects "backup_fec" at the CLI surface in this case, so this
-           branch only protects against direct API callers. */
+        /* Built without FEC: fall back to MINRTT. The CLI refuses
+           "backup_fec" in such a build; library callers (JSON config
+           included) get here. */
         cs->scheduler_callback = xqc_minrtt_scheduler_cb;
 #endif
         break;
@@ -74,15 +67,13 @@ mqvpn_apply_scheduler(xqc_conn_settings_t *cs, mqvpn_scheduler_t sched)
     }
 }
 
-/* Wires the stock xquic reinjection ctls. Never touches scheduler_callback:
- * Scheduler and Reinjection are orthogonal axes (see the design doc; the
- * xquic datagram_redundancy switch is NOT used precisely because it would
- * override the scheduler). */
+/* Wires the stock xquic reinjection ctls. Scheduler and reinjection are
+ * independent, so this never touches scheduler_callback, and xquic's
+ * datagram_redundancy switch is not used because it overrides the scheduler. */
 static void
 mqvpn_apply_reinjection(const mqvpn_conn_settings_input_t *in, xqc_conn_settings_t *cs)
 {
-    /* Invalid/out-of-range values fall back to OFF (same treatment as
-     * mqvpn_apply_scheduler above). */
+    /* Out-of-range values fall back to OFF, as in mqvpn_apply_scheduler. */
     mqvpn_reinjection_t mode = in->reinjection;
     if (!mqvpn_reinj_is_valid(mode)) mode = MQVPN_REINJ_OFF;
 
@@ -111,9 +102,8 @@ mqvpn_apply_reinjection(const mqvpn_conn_settings_input_t *in, xqc_conn_settings
                            ? in->reinj_deadline_lower_bound_ms
                            : MQVPN_REINJ_DEADLINE_LOWER_BOUND_MS_DEFAULT) *
             1000;
-        /* xquic computes max(min(factor*min_srtt, hard), lower) — an
-         * unclamped lower > hard would silently dominate the max() and
-         * defeat the documented "hard is the upper clamp" semantics. */
+        /* xquic computes max(min(factor*min_srtt, hard), lower): keep lower
+         * <= hard so hard stays the upper bound. */
         if (cs->reinj_deadline_lower_bound > cs->reinj_hard_deadline) {
             cs->reinj_deadline_lower_bound = cs->reinj_hard_deadline;
         }
@@ -147,11 +137,10 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
      * back the size this side sends. At the cap the default (1500) is kept. */
     if (in->path_mtu > 0 && out->max_pkt_out_size < MQVPN_XQC_MAX_PKT_OUT_SIZE)
         out->max_udp_payload_size = out->max_pkt_out_size + MQVPN_PKT_OUT_OVERHEAD;
-    /* PMTUD: start at the smallest size that still gives an IPv6 inner MTU
-     * of 1280, with the reorder or dedup header when either may be negotiated, and
-     * let xquic grow it while its probes are acknowledged, up to the PathMTU
-     * size, or the xquic cap when no PathMTU is set. It is also the size
-     * xquic goes back to when a path shrinks. */
+    /* PMTUD: start at the smallest size that gives an IPv6 inner MTU of 1280
+     * (plus the reorder or dedup header when either may be negotiated) and let
+     * xquic grow it up to the PathMTU size, or the xquic cap without one.
+     * xquic falls back to this size when a path shrinks. */
     if (in->pmtud) {
         size_t cap =
             in->path_mtu > 0 ? out->max_pkt_out_size : MQVPN_XQC_MAX_PKT_OUT_SIZE;
@@ -168,66 +157,48 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
     out->init_idle_time_out = 10000;
 
     /* --- stream backlog cap ---
-     * A stream write frames data as far as the peer's flow-control window
-     * allows, and xquic's windows (16 MiB per stream) are far above what the
-     * path can carry in one RTT. On the hybrid TCP lane the client lane takes
-     * all lwIP hands it and the server relay all the upstream socket has, so
-     * the excess waits framed but unsent in the send queue, and every packet
-     * sent after it, DATAGRAM-lane traffic included, waits behind it: a
-     * 2026-10-03 speedtest had one upload flow 9 MB ahead of what the server
-     * had received, and eight parallel flows on a 30 Mbit/s pair measured
-     * ~6 s of tunnel ping. Capping the unsent part, rather than shrinking the
-     * windows, leaves throughput to cwnd and the windows.
+     * A stream write frames as much as the peer's window allows (16 MiB per
+     * stream), far more than a path carries in one RTT. On the hybrid TCP
+     * lane the excess waits unsent in the send queue and every later packet,
+     * DATAGRAM lane included, waits behind it (eight flows on a 30 Mbit/s
+     * pair: ~6 s of tunnel ping). Capping the unsent part leaves throughput
+     * to cwnd and the windows.
      *
-     * 1024 packets (~1.4 MB), measured on a shaped two-path pair: eight
-     * flows on 20+10 Mbit/s keep their throughput with ~0.7 s of tunnel ping
-     * instead of ~6 s, and one flow on a lossy 40+100 Mbit/s pair and four
-     * on 300+80 Mbit/s keep theirs too. The known cost is at the top end:
-     * upload over a 1.5 Gbit/s internet path lost 5-10% (ping 70-120 ms
-     * down to ~18 ms); download there was within its run-to-run spread.
-     * 256 cut the ping further but lost 13-46% of the shaped throughput.
-     * These were measured before mqvpn/xquic#85 changed how a multipath
-     * path is marked app-limited, and have not been re-measured since. */
+     * 1024 packets (~1.4 MB), on a shaped two-path pair: eight flows on
+     * 20+10 Mbit/s keep their throughput at ~0.7 s of ping; one lossy flow
+     * on 40+100 and four on 300+80 keep theirs. Cost: upload over a 1.5
+     * Gbit/s path loses 5-10%. 256 cut the ping further but lost 13-46% of
+     * the throughput. Measured before mqvpn/xquic#85 changed app-limited
+     * marking, not re-measured since. */
     out->max_stream_unsent_packets = MQVPN_STREAM_UNSENT_PACKETS;
 
-    /* The same for DATAGRAMs (#447): without a cap one inner UDP flow
-     * faster than the paths fills xquic's send queue, and every other packet
-     * in the tunnel waits ~2.5 s behind it. At the cap xquic refuses the
-     * datagram with -XQC_EAGAIN, so the queue stays short. Both sides then
-     * hold the packet in a per-flow queue (dgram_fq.h) and send it from
-     * dgram_write_notify (half of the cap sent); when that queue is full the
-     * largest flow loses its own packets. */
+    /* The same for DATAGRAMs (#447): one inner UDP flow faster than the paths
+     * would fill the send queue and delay every other packet by ~2.5 s. At
+     * the cap xquic returns -XQC_EAGAIN; both sides then queue the packet per
+     * flow (dgram_fq.h) and send it from dgram_write_notify. When that
+     * queue is full the largest flow loses its own packets. */
     out->max_dgram_unsent_packets = MQVPN_DGRAM_UNSENT_PACKETS;
 
     /* --- connection receive window (hybrid TCP lane) ---
-     * A hybrid flow whose receiving app stops reading keeps up to its 16 MiB
-     * stream window unread in xquic, all of it counted against the
-     * connection window. At xquic's default 32 MiB two such flows use it up
-     * and the other transfers in that direction stop; at two or three, the
-     * request and 2xx that open a new TCP flow stop too, so no new flow
-     * starts in either direction until one is read. At 128 MiB six unread
-     * download flows (netns, 2026-12-16) left the connection open and two
-     * more transfers intact. The cost is memory: one connection can hold up
-     * to 128 MiB unread per direction. Without the lane the only streams are
-     * the HTTP/3 request and control streams, and xquic's default stays. */
+     * A flow whose app stops reading holds up to its 16 MiB stream window
+     * unread, counted against the connection window. At xquic's default
+     * 32 MiB two such flows stop every other transfer in that direction,
+     * and new TCP flows cannot open. 128 MiB keeps the rest going with six
+     * unread flows, at the cost of up to 128 MiB unread per direction.
+     * Without the lane xquic's default stays. */
     if (in->hybrid) out->max_buffered_stream_frames = MQVPN_HYBRID_STREAM_FRAMES;
 
-    /* Caller-gated, never derived here: see the field comment in
-     * mqvpn_conn_settings.h for why this must equal the batched-send
-     * registration decision rather than any locally recomputed condition. */
+    /* Taken as given: see defer_send_flush in mqvpn_conn_settings.h. */
     out->defer_send_flush = in->defer_send_flush ? 1 : 0;
 
     /* --- congestion control ---
-     * Invalid/out-of-range values fall back to BBR2, matching the old
-     * `default:` case. Normalized up front so the switch can drop
-     * `default:` and get -Wswitch coverage (same treatment as
-     * mqvpn_apply_scheduler above). */
+     * Out-of-range values fall back to BBR2, checked before the switch as in
+     * mqvpn_apply_scheduler. */
     mqvpn_cc_t cc = in->cc;
     if (!mqvpn_cc_is_valid(cc)) cc = MQVPN_CC_BBR2;
 #ifndef XQC_ENABLE_UNLIMITED
-    /* Built without UNLIMITED — NONE degrades to BBR2, as the old
-     * default: case did (main.c's CLI gate rejects "none" up front; this
-     * only protects direct API callers). */
+    /* Built without UNLIMITED: NONE falls back to BBR2. The CLI refuses
+     * "none" in such a build; library callers get here. */
     if (cc == MQVPN_CC_NONE) cc = MQVPN_CC_BBR2;
 #endif
     switch (cc) {
@@ -262,20 +233,16 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
      * client's own grant cap (128 when unset). */
     out->max_path_id_grant_max_value = MQVPN_MAX_PATH_ID_GRANT;
 
-    /* --- intentional client/server asymmetry (7) ---
-     * Each branch documents why these fields differ between sides. Do not
-     * collapse without revisiting tests/test_conn_settings.c
-     * test_asymmetry_server_vs_client. */
+    /* --- client/server asymmetry, pinned by test_asymmetry_server_vs_client
+     * (tests/test_conn_settings.c) --- */
     if (in->is_server) {
-        /* server allows multipath unconditionally; client side gates on
-         * cfg->multipath. The draft-21 §3.2.1 ¶7 PATHS_BLOCKED auto-grant
-         * fires only on the server in practice, because mqvpn's client is
-         * the active path creator. */
+        /* The server always allows multipath; the client opts in. The
+         * draft-21 §3.2.1 PATHS_BLOCKED auto-grant fires only here in
+         * practice, since the client creates the paths. */
         out->enable_multipath = 1;
         out->mp_ping_on = 1;
     } else {
-        /* client carries the keep-alive role (ping_on=1) and gates MP on
-         * cfg->multipath. */
+        /* The client sends the keep-alive PINGs. */
         out->enable_multipath = in->enable_multipath ? 1 : 0;
         out->mp_ping_on = in->enable_multipath ? 1 : 0;
         out->ping_on = 1;
@@ -293,8 +260,7 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
     /* --- reinjection --- */
     mqvpn_apply_reinjection(in, out);
 
-    /* --- init_max_path_id: 0 = keep xquic default (XQC_DEFAULT_INIT_MAX_PATH_ID=8) ---
-     */
+    /* init_max_path_id: 0 = xquic default (XQC_DEFAULT_INIT_MAX_PATH_ID, 8) */
     if (in->init_max_path_id > 0) {
         out->init_max_path_id = in->init_max_path_id;
     }
@@ -326,11 +292,9 @@ int
 mqvpn_tx_batch_register(int udp_gso, xqc_send_mmsg_ex_pt cb,
                         xqc_transport_callbacks_t *tcbs, xqc_config_t *xconfig)
 {
-    /* mqvpn_tx_batch_enabled's MQVPN_XQC_MAX_PKT_OUT_SIZE <= 1500 term is a
-     * compatibility guard for the Linux GSO run bound (a full burst of
-     * XQC_MAX_SEND_MSG_ONCE datagrams must stay far below the ~64KB kernel
-     * ceiling so the bind can skip run splitting). It is not an xquic
-     * constraint; it can go once the bind splits runs itself. */
+    /* mqvpn_tx_batch_enabled's MQVPN_XQC_MAX_PKT_OUT_SIZE <= 1500 term keeps a
+     * full burst far below the ~64 KB GSO limit, so the bind need not split
+     * runs. It can go once the bind splits them itself. */
     if (!mqvpn_tx_batch_enabled(udp_gso)) return 0;
     tcbs->write_mmsg_ex = cb;
     xconfig->sendmmsg_on = 1;
