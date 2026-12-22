@@ -437,7 +437,7 @@ test_ini_unknown_key_warns_no_fail(void)
 static void
 test_ini_validate_rejects_idle_inversion(void)
 {
-    /* ingress >= egress must be rejected by validate (§14.2). The parser stores
+    /* ingress >= egress must be rejected by validate. The parser stores
      * the raw values; validate is the gate. */
     const char *ini = "[Reorder]\n"
                       "Enabled = true\n"

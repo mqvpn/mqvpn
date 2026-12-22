@@ -342,7 +342,7 @@ parse_hybrid_tcp_mode(const char *val, mqvpn_hybrid_tcp_mode_t *out)
 }
 
 /* Parse an L4 protocol token for [ReorderRule] Proto. v1 only handles UDP
- * (the only eligible protocol, §4); a bare numeric value is also accepted. */
+ * (the only eligible protocol); a bare numeric value is also accepted. */
 static int
 parse_reorder_proto(const char *val, uint8_t *out)
 {

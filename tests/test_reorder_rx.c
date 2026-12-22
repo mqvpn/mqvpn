@@ -91,7 +91,7 @@ test_ring_empty_when_slots_null(void)
 static void
 test_ring_offbyone(void)
 {
-    /* §13.4 / §24.9: with cap=C, seq==expected+C is beyond the window (>=cap),
+    /* With cap=C, seq==expected+C is beyond the window (>=cap),
      * seq==expected+C-1 inside it. The far-ahead test is a pure cap check that
      * must work even before slots are allocated. */
     uint32_t C = 16;
@@ -116,7 +116,7 @@ test_ring_offbyone(void)
 static void
 test_ring_grow_by_span(void)
 {
-    /* §13.1: grow when span (seq-expected) >= size, NOT based on count. */
+    /* Grow when span (seq-expected) >= size, NOT based on count. */
     uint32_t C = 1024;
     struct ring r;
     ring_init(&r, C);
@@ -145,7 +145,7 @@ test_ring_grow_by_span(void)
 static void
 test_ring_lowest_seq(void)
 {
-    /* §13.3: bounded forward scan from expected returns lowest occupied. */
+    /* Bounded forward scan from expected returns lowest occupied. */
     struct ring r;
     ring_init(&r, 1024);
     uint64_t expected = 200;
@@ -231,8 +231,8 @@ only_flow(mqvpn_reorder_rx_t *rx)
 
 /* Invariants, checked at operation boundaries only (a drain breaks them
  * transiently):
- * - §11.1: gap_timer_active ⟺ buffer non-empty, over all flows.
- * - §12.2: while a period is armed, expected < reord <= rx_next and seq
+ * - gap_timer_active ⟺ buffer non-empty, over all flows.
+ * - While a period is armed, expected < reord <= rx_next and seq
  *   reord-1 is still buffered (the timeout drains up to it).
  * - pool_bytes_used == Σ buffer.bytes over flows: a charge/release mismatch
  *   leaks accounting, not memory, so ASan cannot see it. */
@@ -321,7 +321,7 @@ test_rx_short_payload_dropped(void)
 static void
 test_rx_cold_start_first_observed(void)
 {
-    /* §11.3: uninitialized flow sets expected = first observed seq, delivers. */
+    /* Uninitialized flow sets expected = first observed seq, delivers. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg();
     mqvpn_reorder_rx_t *rx = mqvpn_reorder_rx_new(&c, 0x1, mock_deliver, &rec);
@@ -424,8 +424,8 @@ feed(mqvpn_reorder_rx_t *rx, uint64_t seq, uint16_t tag, uint64_t now_us)
 static void
 test_rx_far_ahead_slides_window(void)
 {
-    /* seq - expected >= cap: the window slides so the arrival is its last slot
-     * (§13.4); the arrival is buffered, not dropped. */
+    /* seq - expected >= cap: the window slides so the arrival is its last slot;
+     * the arrival is buffered, not dropped. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg();
     c.cap_packets_per_flow = 16;
@@ -591,7 +591,7 @@ test_rx_slide_without_delivery_is_not_progress(void)
 static void
 test_rx_duplicate_drop(void)
 {
-    /* already-buffered seq dropped, NOT replaced (§11.3 duplicate rule). */
+    /* already-buffered seq dropped, NOT replaced (duplicate rule). */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg();
     mqvpn_reorder_rx_t *rx = mqvpn_reorder_rx_new(&c, 0x1, mock_deliver, &rec);
@@ -676,7 +676,7 @@ test_rx_lazy_cap_check_before_slots(void)
 
 /* ───────────── gap timeout + overflow flush + limits ─────────── */
 
-/* §17 partial accounting (terms defined through 3.3): every CLOSED armed period
+/* Partial accounting (terms defined through 3.3): every CLOSED armed period
  * ends in exactly one of filled / timeout / overflow. A period currently open
  * (timer still armed) has incremented gap_count but no terminator yet, so it
  * contributes the +1 below. */
@@ -694,7 +694,7 @@ static int accounting_holds_full(mqvpn_reorder_flow_t *f);
 static void
 test_rx_timeout_skip_advances(void)
 {
-    /* §12.1: buffer an ahead packet (arms timer); advance now_us past the wait;
+    /* Buffer an ahead packet (arms timer); advance now_us past the wait;
      * tick → expected jumps to lowest, drains, gap_timeout_count++. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg();
@@ -761,8 +761,8 @@ test_rx_next_deadline_tracks_armed_gap(void)
 static void
 test_rx_timeout_skip_rearms_when_nonempty(void)
 {
-    /* §12.1: timeout that skips but leaves the buffer non-empty REARMS a fresh
-     * period (gap_count++), unlike §12.2 in-order advance. */
+    /* Timeout that skips but leaves the buffer non-empty REARMS a fresh
+     * period (gap_count++), unlike in-order advance. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg();
     c.max_wait_ms = 30;
@@ -795,7 +795,7 @@ test_rx_timeout_skip_rearms_when_nonempty(void)
 static void
 test_rx_anchored_timer_no_rearm(void)
 {
-    /* §12.2: in-order progress that leaves part of the COHORT missing keeps the
+    /* In-order progress that leaves part of the COHORT missing keeps the
      * original deadline (no rearm). Cohort = gaps present when the timer armed:
      * here seq 1,2 are missing when seq 3 arms the timer (reord = 4); seq 1
      * then arrives, expected moves to 2 < reord, and the period continues. */
@@ -874,7 +874,7 @@ test_rx_overflow_flush_reclassify(void)
 static void
 test_rx_overflow_ends_period_and_restarts(void)
 {
-    /* §12.3/§17: an overflow flush that advances expected to (or past) the
+    /* An overflow flush that advances expected to (or past) the
      * mark ENDS the period as overflow — even though the buffer stays non-empty
      * — and a fresh period starts with a new mark. The mark is taken before the
      * arriving packet is inserted (it is still unclassified during the flush),
@@ -923,7 +923,7 @@ test_rx_overflow_ends_period_and_restarts(void)
 static void
 test_rx_overflow_partial_keeps_period(void)
 {
-    /* §12.3: an overflow flush that leaves expected BELOW the mark keeps the
+    /* An overflow flush that leaves expected BELOW the mark keeps the
      * same period alive — no rearm, no terminator counted. Cohort can split:
      * seq5 arms (reord=6), seq3 then lands inside the cohort, so the flush
      * skips only the gap at 1,2 and stops at the gap at 4 (< reord). */
@@ -967,7 +967,7 @@ test_rx_overflow_partial_keeps_period(void)
 static void
 test_rx_filled_cohort_restarts(void)
 {
-    /* §12.2 stop/restart: once expected reaches the mark the period ends as
+    /* Stop/restart: once expected reaches the mark the period ends as
      * FILLED and, with the buffer still non-empty, a new period starts with a
      * fresh mark and a fresh deadline (the old anchored timer never rearmed). */
     recorder_t rec = {0};
@@ -1005,7 +1005,7 @@ test_rx_filled_cohort_restarts(void)
 static void
 test_rx_restart_timeout_folds_cohort(void)
 {
-    /* §12.1: a timeout skips EVERY gap below the mark in one go (one
+    /* A timeout skips EVERY gap below the mark in one go (one
      * gap_timeout increment), not just the head gap. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg();
@@ -1047,7 +1047,7 @@ test_rx_restart_timeout_folds_cohort(void)
 static void
 test_rx_timeout_spares_gap_opened_after_arm(void)
 {
-    /* §12.1/§12.2: a gap that opened AFTER the timer armed is above the mark;
+    /* A gap that opened AFTER the timer armed is above the mark;
      * the timeout does not touch it — it is deferred to the next period and can
      * still be filled. */
     recorder_t rec = {0};
@@ -1094,7 +1094,7 @@ test_rx_timeout_spares_gap_opened_after_arm(void)
 static void
 test_rx_residence_bounded_2w(void)
 {
-    /* §12.2 bound: an adversary that keeps opening gaps and never fills them
+    /* Bound: an adversary that keeps opening gaps and never fills them
      * cannot hold any packet longer than 2W (+ tick). Each ahead packet is
      * either in the current cohort (released at its deadline, <= W after
      * arming) or deferred once (released at the next deadline, <= 2W after it
@@ -1151,7 +1151,7 @@ test_rx_residence_bounded_2w(void)
 static void
 test_rx_reset_clears_rx_next(void)
 {
-    /* §11.6 + §12.2: FLOW_RESET starts a new seq epoch that can be far below
+    /* FLOW_RESET starts a new seq epoch that can be far below
      * the old one; rx_next must restart from 0 or the first mark of the new
      * epoch would be the OLD epoch's rx_next (and reord-1 would not be
      * buffered). Asserted directly on reord: the counters cannot see it. */
@@ -1278,7 +1278,7 @@ test_rx_overflow_does_not_halt(void)
 
 /* ──────────── FLOW_RESET honor + last_progress backstop ────────── */
 
-/* §17 partial accounting (terms defined through 3.4): closed periods end in
+/* Partial accounting (terms defined through 3.4): closed periods end in
  * filled / timeout / overflow / reset; one open (armed) period adds +1. */
 static int
 accounting_holds_34(mqvpn_reorder_flow_t *f)
@@ -1292,7 +1292,7 @@ accounting_holds_34(mqvpn_reorder_flow_t *f)
 static void
 test_rx_reset_reinit(void)
 {
-    /* §11.3 step 1 / §14.2(a): FLOW_RESET with idle-grace satisfied (stale
+    /* FLOW_RESET with idle-grace satisfied (stale
      * last_progress) → reinit expected=seq, deliver. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg();
@@ -1321,7 +1321,7 @@ test_rx_reset_reinit(void)
 static void
 test_rx_reset_burst_no_rollback(void)
 {
-    /* §14.2(a): establish epoch with seq=3 (cold-start), then a FLOW_RESET seq=0
+    /* Establish epoch with seq=3 (cold-start), then a FLOW_RESET seq=0
      * arrives WITHIN grace (now - last_progress < grace) → NOT honored → seq<expected
      * → late drop, NO rollback. */
     recorder_t rec = {0};
@@ -1353,7 +1353,7 @@ test_rx_reset_burst_no_rollback(void)
 static void
 test_rx_short_flow_reset(void)
 {
-    /* §14.2(a): a flow with small expected still resets via idle-grace: the
+    /* A flow with small expected still resets via idle-grace: the
      * honor condition is time-based, not seq magnitude. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg();
@@ -1419,7 +1419,7 @@ test_rx_reset_discard_not_deliver(void)
 static void
 test_rx_backstop_recovery(void)
 {
-    /* §14.2(c): all K reset packets "lost" (flow stuck, no
+    /* All K reset packets "lost" (flow stuck, no
      * progress) → after ingress_idle, tick evicts the stale flow → next packet
      * cold-starts (re-init). */
     recorder_t rec = {0};
@@ -1456,7 +1456,7 @@ test_rx_backstop_recovery(void)
 
 /* ─────────── ACK demotion + 2-mode pass-through ─────────── */
 
-/* Full §17 accounting identity (all five terminators): closed periods end in
+/* Full accounting identity (all five terminators): closed periods end in
  * filled / timeout / overflow / demote / reset; one open (armed) period adds +1. */
 static int
 accounting_holds_full(mqvpn_reorder_flow_t *f)
@@ -1484,7 +1484,7 @@ rx_cfg_demote(uint16_t window, uint16_t max_large)
 static void
 test_rx_ack_demote_small_flow(void)
 {
-    /* §11.6: a flow whose first classify_window packets are (nearly) all small →
+    /* A flow whose first classify_window packets are (nearly) all small →
      * demoted to pass_through; subsequent packets delivered immediately even if
      * out of order. */
     recorder_t rec = {0};
@@ -1517,7 +1517,7 @@ test_rx_ack_demote_small_flow(void)
 static void
 test_rx_demote_tolerates_initial_large(void)
 {
-    /* §11.6 count threshold: 1-2 large (client Initial) among small still demotes. */
+    /* Count threshold: 1-2 large (client Initial) among small still demotes. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg_demote(5, 2); /* allow up to 2 large */
     mqvpn_reorder_rx_t *rx = mqvpn_reorder_rx_new(&c, 0x1, mock_deliver, &rec);
@@ -1539,7 +1539,7 @@ test_rx_demote_tolerates_initial_large(void)
 static void
 test_rx_demote_payload_len_is_udp(void)
 {
-    /* §11.6: classification length is the inner UDP payload, headers
+    /* Classification length is the inner UDP payload, headers
      * excluded. Payload 190 vs threshold 200: with the 28 header bytes it
      * would be 218 (LARGE); without, 190 (SMALL), so the flow demotes. */
     recorder_t rec = {0};
@@ -1697,7 +1697,7 @@ test_rx_demote_current_ahead_order(void)
 static void
 test_rx_passthrough_A_no_state(void)
 {
-    /* §11.5 mode A: policy wait_ms==0 → NO flow state created,
+    /* Mode A: policy wait_ms==0 → NO flow state created,
      * immediate delivery, FLOW_RESET and seq ignored. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c;
@@ -1729,7 +1729,7 @@ test_rx_passthrough_A_no_state(void)
 static void
 test_rx_passthrough_B_undemote_on_reset(void)
 {
-    /* §11.5 mode B: a demoted (B) flow keeps its struct;
+    /* Mode B: a demoted (B) flow keeps its struct;
      * an idle-grace FLOW_RESET (step 1, before pass_through step 2) un-demotes +
      * reinits the classifier. */
     recorder_t rec = {0};
@@ -1762,7 +1762,7 @@ test_rx_passthrough_B_undemote_on_reset(void)
 static void
 test_rx_eval_force_no_demotion(void)
 {
-    /* §24 determinism: with the internal force-no-demotion flag set, no demote
+    /* Determinism: with the internal force-no-demotion flag set, no demote
      * ever, regardless of an all-small flow. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg_demote(3, 3);
@@ -2078,7 +2078,7 @@ test_rx_accounting_identity(void)
 static void
 test_rx_stats_snapshot(void)
 {
-    /* §17: the snapshot accessor reports consistent values, including counters
+    /* The snapshot accessor reports consistent values, including counters
      * from flows that have been evicted. */
     recorder_t rec = {0};
     mqvpn_reorder_config_t c = rx_cfg();
@@ -2173,7 +2173,7 @@ test_rx_double_overflow_flush(void)
     mqvpn_reorder_rx_free(rx);
 }
 
-/* The RX flow table must be bounded by cfg.max_flows (§13.5).
+/* The RX flow table must be bounded by cfg.max_flows.
  * A peer flooding distinct inner 5-tuples must not grow the table without bound. */
 static void
 test_rx_max_flows_cap(void)

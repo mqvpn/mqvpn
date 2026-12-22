@@ -5,7 +5,7 @@
 #define MQVPN_REORDER_RX_H
 
 /*
- * reorder_rx.h — receiver side of the reorder shim (§11, §12, §13).
+ * reorder_rx.h — receiver side of the reorder shim.
  *
  * Packets leave through the injected `deliver` callback, never TUN directly.
  * Shares only reorder.h with the TX side; do not include a tx header here.
@@ -26,7 +26,7 @@ typedef struct mqvpn_reorder_rx mqvpn_reorder_rx_t;
 typedef void (*mqvpn_reorder_deliver_fn)(const uint8_t *pkt, size_t len, void *ctx);
 
 /*
- * Create/destroy. cfg is copied; hash_seed seeds the keyed flow hash (§6.2).
+ * Create/destroy. cfg is copied; hash_seed seeds the keyed flow hash.
  * `deliver` is invoked for every in-order delivery with `deliver_ctx`.
  * Returns NULL on allocation failure or invalid config.
  */
@@ -41,7 +41,7 @@ void mqvpn_reorder_rx_free(mqvpn_reorder_rx_t *rx);
 
 /*
  * Receive one MQVPN_CTX_REORDER payload, [flags][seq48][inner IP], and run the
- * §11.3 dispatch on its flow. Drops a payload shorter than the header, an empty
+ * Dispatch on its flow. Drops a payload shorter than the header, an empty
  * or oversized inner packet, and an inner packet that is not parseable UDP.
  */
 void mqvpn_reorder_rx_on_packet(mqvpn_reorder_rx_t *rx, const uint8_t *payload,
@@ -55,11 +55,11 @@ void mqvpn_reorder_rx_tick(mqvpn_reorder_rx_t *rx, uint64_t now_us);
  * behind a lost datagram has no other event to wake on. */
 uint64_t mqvpn_reorder_rx_next_deadline_us(const mqvpn_reorder_rx_t *rx);
 
-/* §17 lifetime counters over every flow, evicted ones included. No-op if rx or
+/* Lifetime counters over every flow, evicted ones included. No-op if rx or
  * out is NULL. */
 void mqvpn_reorder_rx_get_stats(const mqvpn_reorder_rx_t *rx, mqvpn_reorder_stats_t *out);
 
-/* Internal eval knob (§24): never demote a flow. Not public API or config. */
+/* Internal eval knob: never demote a flow. Not public API or config. */
 void mqvpn_reorder_rx_set_force_no_demotion(mqvpn_reorder_rx_t *rx, int force);
 
 #endif /* MQVPN_REORDER_RX_H */

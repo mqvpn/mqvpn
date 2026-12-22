@@ -3064,7 +3064,7 @@ TEST(reorder_echo_ignored_outside_deciding_200_section)
     mqvpn_client_t *c = make_test_client_with_closed_cb();
     ASSERT_EQ(mqvpn_client_test_conn_alloc(c), 0);
 
-    /* §19.2: the server echoes mqvpn-reorder in its 200 response only. An
+    /* The server echoes mqvpn-reorder in its 200 response only. An
      * echo smuggled into an interim response, followed by a 200 WITHOUT the
      * echo, must not enable TX stamping. */
     const char *n1[] = {":status", "mqvpn-reorder"};

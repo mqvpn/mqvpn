@@ -3,7 +3,7 @@
 
 /*
  * test_reorder_tx.c — unit tests for the TX send_flow table and peek-commit
- * stamping (§10, §14.2, §15.1). Links reorder_tx.c + log.c only: tx and rx
+ * stamping. Links reorder_tx.c + log.c only: tx and rx
  * share no code.
  */
 #include "reorder_tx.h"
@@ -221,7 +221,7 @@ test_tx_evict_only_idle(void)
     mqvpn_reorder_tx_free(tx);
 }
 
-/* §14.2(c): a backwards-clock blip (now_us < a flow's last_activity_us) must NOT
+/* A backwards-clock blip (now_us < a flow's last_activity_us) must NOT
  * make the unsigned (now_us - last_activity_us) underflow to a huge value and
  * spuriously evict a live flow. Mirrors the RX-side wrap-safe guard. */
 static void
@@ -375,7 +375,7 @@ test_tx_mtu_guard_boundary(void)
     mqvpn_reorder_tx_free(tx);
 }
 
-/* n_rules==0, mode==ON → all UDP flows implicitly eligible (§15.1 fallback). */
+/* n_rules==0, mode==ON → all UDP flows implicitly eligible. */
 static void
 test_tx_no_rules_enabled_eligible(void)
 {

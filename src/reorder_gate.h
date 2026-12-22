@@ -5,7 +5,7 @@
 #define MQVPN_REORDER_GATE_H
 
 /*
- * reorder_gate.h — TUN-ingress reorder gating (STAMP / RAW / DROP_MTU, §5/§9)
+ * reorder_gate.h — TUN-ingress reorder gating (STAMP / RAW / DROP_MTU)
  * and the rate-limited ICMP Packet-Too-Big it calls for, shared by the client
  * and server. Header-only with no xquic headers. Callers pass in the clocks
  * and the PTB source address, the parts that differ between them.
@@ -25,9 +25,9 @@ extern "C" {
 
 /* ───────────────────────── reorder-TX gate decision ────────────────────────
  *
- * Until the peer advertises mqvpn-reorder everything stays RAW (§19.3/§19.4).
+ * Until the peer advertises mqvpn-reorder everything stays RAW.
  * udp_mss is the largest inner packet that fits the DATAGRAM without the
- * reorder header; a STAMP spends MQVPN_REORDER_HDR_LEN of it (§9).
+ * reorder header; a STAMP spends MQVPN_REORDER_HDR_LEN of it.
  */
 typedef enum {
     MQVPN_RGATE_STAMP, /* peek->hdr filled: caller stamps and sends */

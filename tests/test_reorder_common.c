@@ -2,8 +2,8 @@
 // Copyright (c) 2026 mp0rta and mqvpn contributors
 
 /*
- * test_reorder_common.c — unit tests for reorder.h: the wire header codec
- * (§8.2/§8.3, §7), the 5-tuple flow key and parser, the config struct,
+ * test_reorder_common.c — unit tests for reorder.h: the wire header codec,
+ * the 5-tuple flow key and parser, the config struct,
  * mqvpn_parse_l3l4() and the advertise decision.
  */
 #include "reorder.h"
@@ -549,7 +549,7 @@ test_parse_5tuple_wrapper_regression(void)
     ASSERT_EQ_INT(memcmp(&k, &direct, sizeof(k)), 0, "wrapper key byte-identical");
 }
 
-/* ─────────────────── §19: mqvpn-reorder header match ─────────────────── */
+/* ─────────────────── mqvpn-reorder header match ──────────────────────── */
 
 static void
 test_header_match_ok(void)
@@ -589,7 +589,7 @@ test_header_match_rejects(void)
     /* Wrong name. */
     ASSERT_EQ_INT(mqvpn_reorder_header_match("mqvpn-reordr", 12, "v2", 2), 0,
                   "header reject wrong name");
-    /* Uppercase name must NOT match (wire name is lowercase, §19.2). */
+    /* Uppercase name must NOT match (wire name is lowercase). */
     ASSERT_EQ_INT(mqvpn_reorder_header_match("MQVPN-REORDER", 13, "v2", 2), 0,
                   "header reject uppercase name");
     /* Length mismatch (prefix of value). */

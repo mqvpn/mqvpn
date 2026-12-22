@@ -107,7 +107,7 @@ test_decide_no_reorder_tx_raw(void)
 }
 
 /* Peer hasn't advertised reorder support: stays RAW even with a live engine
- * and an eligible flow (§19.3/§19.4 peer gate). */
+ * and an eligible flow. */
 static void
 test_decide_peer_unsupported_raw(void)
 {

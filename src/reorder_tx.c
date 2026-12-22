@@ -2,8 +2,7 @@
 // Copyright (c) 2026 mp0rta and mqvpn contributors
 
 /*
- * reorder_tx.c — sender-side send_flow table and peek/commit stamping
- * (§10, §14.2(a'), §15.1).
+ * reorder_tx.c — sender-side send_flow table and peek/commit stamping.
  */
 
 #include "reorder_tx.h"
@@ -11,14 +10,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* §10.1 send_flow. Kept small so the table can be large enough that an active
- * flow never has to be evicted (§14.2(a')). */
+/* send_flow. Kept small so the table can be large enough that an active
+ * flow never has to be evicted. */
 typedef struct mqvpn_send_flow {
     mqvpn_flow_key_t key;         /* 5-tuple */
-    uint64_t next_seq;            /* 0-start, 48-bit, never wraps (§7) */
-    uint64_t last_activity_us;    /* for idle-based eviction (§14.2(a')) */
-    uint32_t reset_marks_left;    /* K on creation; FLOW_RESET budget (§10.5) */
-    uint8_t eligible;             /* cached at creation (port/proto only, §10.1) */
+    uint64_t next_seq;            /* 0-start, 48-bit, never wraps */
+    uint64_t last_activity_us;    /* for idle-based eviction */
+    uint32_t reset_marks_left;    /* K on creation; FLOW_RESET budget */
+    uint8_t eligible;             /* cached at creation (port/proto only) */
     struct mqvpn_send_flow *next; /* hash chain */
 } mqvpn_send_flow_t;
 
@@ -82,7 +81,7 @@ mqvpn_reorder_tx_free(mqvpn_reorder_tx_t *tx)
     free(tx);
 }
 
-/* §15.1: eligible iff the first matching rule (src or dst port) has a profile
+/* Eligible iff the first matching rule (src or dst port) has a profile
  * preset; with no rules, every flow is eligible unless mode is OFF. Uses the
  * same matcher as RX. */
 static uint8_t
@@ -110,7 +109,7 @@ table_lookup(mqvpn_reorder_tx_t *tx, const mqvpn_flow_key_t *key, uint32_t *buck
     return NULL;
 }
 
-/* §14.2(a'): on a full table evict the oldest idle flow, never an active one.
+/* On a full table evict the oldest idle flow, never an active one.
  * Returns 0 if none is idle (the caller sends RAW). */
 static int
 evict_one_idle(mqvpn_reorder_tx_t *tx, uint64_t now_us)
@@ -140,7 +139,7 @@ evict_one_idle(mqvpn_reorder_tx_t *tx, uint64_t now_us)
     return 1;
 }
 
-/* NULL if the table is full with no idle flow (§14.2(a'): caller sends RAW). */
+/* NULL if the table is full with no idle flow (caller sends RAW). */
 static mqvpn_send_flow_t *
 get_or_create(mqvpn_reorder_tx_t *tx, const mqvpn_flow_key_t *key, uint64_t now_us)
 {
@@ -180,13 +179,13 @@ mqvpn_reorder_tx_peek(mqvpn_reorder_tx_t *tx, const uint8_t *pkt, size_t len,
     memset(out, 0, sizeof(*out));
     out->flow = NULL;
 
-    /* §10.2: master gate off → RAW. */
+    /* Master gate off → RAW. */
     if (tx->cfg.mode == MQVPN_REORDER_OFF) {
         out->action = MQVPN_REORDER_TX_RAW;
         return out->action;
     }
 
-    /* §4.1: parse fail / fragment / non-UDP. */
+    /* Parse fail / fragment / non-UDP. */
     mqvpn_flow_key_t key;
     if (mqvpn_reorder_parse_5tuple(pkt, len, &key) != 0) {
         out->action = MQVPN_REORDER_TX_RAW;
@@ -195,19 +194,18 @@ mqvpn_reorder_tx_peek(mqvpn_reorder_tx_t *tx, const uint8_t *pkt, size_t len,
 
     mqvpn_send_flow_t *flow = get_or_create(tx, &key, now_us);
     if (!flow || !flow->eligible) {
-        /* §15.1 / §14.2(a') */
         out->action = MQVPN_REORDER_TX_RAW;
         return out->action;
     }
 
-    /* §9: the packet plus header must fit the DATAGRAM payload. */
+    /* The packet plus header must fit the DATAGRAM payload. */
     if ((uint64_t)MQVPN_REORDER_HDR_LEN + len > (uint64_t)max_inner_without_reorder) {
         out->action = MQVPN_REORDER_TX_DROP_MTU;
         out->flow = flow;
         return out->action;
     }
 
-    /* FLOW_RESET on the first K packets (§10.5); commit advances the flow. */
+    /* FLOW_RESET on the first K packets; commit advances the flow. */
     uint8_t flags = 0;
     if (flow->reset_marks_left > 0) {
         flags |= MQVPN_REORDER_FLAG_RESET;
@@ -227,7 +225,7 @@ mqvpn_reorder_tx_commit(mqvpn_reorder_tx_t *tx, mqvpn_reorder_tx_peek_t *peek,
         return;
     }
     mqvpn_send_flow_t *flow = (mqvpn_send_flow_t *)peek->flow;
-    /* §10.3 peek-commit: advance only on successful send. */
+    /* Peek-commit: advance only on successful send. */
     flow->next_seq++;
     if (flow->reset_marks_left > 0) {
         flow->reset_marks_left--;

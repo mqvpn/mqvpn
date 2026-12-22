@@ -2,7 +2,7 @@
 // Copyright (c) 2026 mp0rta and mqvpn contributors
 
 /*
- * reorder_rx.c — receiver side of the reorder shim (§11, §12, §13): the
+ * reorder_rx.c — receiver side of the reorder shim: the
  * seq-indexed ring, the flow table, dispatch, gap timeout and eviction.
  *
  * Shares only reorder.h with the TX side. The ring is file-local; unit tests
@@ -14,11 +14,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ───────────────────────────── §13: elastic ring ──────────────────────────
+/* ───────────────────────────── elastic ring ───────────────────────────────
  *
  * Buffered seqs always lie in [expected, expected + cap), so a seq-indexed ring
  * gives O(1) contains/insert/remove. It grows by span, not count: when
- * (seq - expected) >= size it doubles and rehashes, up to cap (§13.1). slots is
+ * (seq - expected) >= size it doubles and rehashes, up to cap. slots is
  * allocated on the first out-of-order insert; until then the ring is empty.
  */
 
@@ -74,7 +74,7 @@ ring_empty(const struct ring *r)
     return r->count == 0;
 }
 
-/* §13.4: seq is beyond the window [expected, expected + cap) and needs
+/* Seq is beyond the window [expected, expected + cap) and needs
  * slide_window_to. Valid before slots are allocated; ahead packets only. */
 static int
 ring_far_ahead(const struct ring *r, uint64_t seq, uint64_t expected)
@@ -138,7 +138,7 @@ ring_grow_to_cover(struct ring *r, uint64_t span)
     return 0;
 }
 
-/* §13.1: caller guarantees seq is in the window and not a duplicate. Returns
+/* Caller guarantees seq is in the window and not a duplicate. Returns
  * -1 on OOM. */
 static int
 ring_insert(struct ring *r, uint64_t seq, void *pkt, uint16_t len, uint64_t expected,
@@ -187,7 +187,7 @@ ring_remove(struct ring *r, uint64_t seq, uint16_t *out_len, uint64_t *out_enque
     return pkt;
 }
 
-/* §13.3: lowest buffered seq; the window bounds the scan by size. The ring
+/* Lowest buffered seq; the window bounds the scan by size. The ring
  * must be non-empty. */
 static uint64_t
 ring_lowest_seq(const struct ring *r, uint64_t expected)
@@ -205,7 +205,7 @@ ring_lowest_seq(const struct ring *r, uint64_t expected)
     return expected; /* empty ring: callers never get here */
 }
 
-/* ─────────────────────── §11.2: reorder_flow + stats ──────────────────────
+/* ─────────────────────── reorder_flow + stats ─────────────────────────────
  *
  * Per-flow receiver state. A buffered packet is a heap copy (the caller reuses
  * its datagram buffer) owned by the ring until delivered or discarded, and
@@ -216,13 +216,13 @@ typedef struct mqvpn_reorder_flow {
     mqvpn_flow_key_t key;
     uint64_t expected;
     int initialized;
-    struct ring buffer; /* §13 elastic ring */
+    struct ring buffer; /* elastic ring */
 
     int gap_timer_active;
     uint64_t gap_deadline_us;
     uint64_t gap_armed_us;
-    uint32_t wait_ms; /* receiver-local; v1 = max_wait_ms (§16.3) */
-    /* §12.2 reordering mark (3GPP TS 38.323 RX_NEXT / RX_REORD).
+    uint32_t wait_ms; /* receiver-local; v1 = max_wait_ms */
+    /* Reordering mark (3GPP TS 38.323 RX_NEXT / RX_REORD).
      * rx_next: highest buffered seq + 1 in this epoch, set only on a successful
      * ring_insert so reord-1 is always buffered; cleared by FLOW_RESET.
      * reord: the armed period's mark; the timeout skips every gap below it.
@@ -233,7 +233,7 @@ typedef struct mqvpn_reorder_flow {
     uint64_t last_seen_us;     /* observation time (stats) */
     uint64_t last_progress_us; /* deliver/buffer/advance time (eviction) */
 
-    /* ACK-direction demotion (§11.6). pass_through: demoted, delivered without
+    /* ACK-direction demotion. pass_through: demoted, delivered without
      * reordering (ring freed). classify_*: counts over the first
      * classify_window real-traffic packets. */
     int pass_through;
@@ -244,7 +244,7 @@ typedef struct mqvpn_reorder_flow {
     struct mqvpn_reorder_flow *next; /* hash chain */
 } mqvpn_reorder_flow_t;
 
-/* §11.3 process result. */
+/* Process result. */
 typedef enum {
     REORDER_DELIVERED,     /* in-order / cold-start: delivered immediately */
     REORDER_BUFFERED,      /* ahead: buffered */
@@ -269,11 +269,11 @@ struct mqvpn_reorder_rx {
     uint64_t next_gap_us;
     uint64_t next_idle_us;
 
-    /* §13.2 byte budget shared by all flows' buffered copies, capped at
+    /* Byte budget shared by all flows' buffered copies, capped at
      * cfg.global_max_buffer_bytes. */
     uint64_t pool_bytes_used;
 
-    /* §17 stats of destroyed flows, so mqvpn_reorder_rx_get_stats reports
+    /* Stats of destroyed flows, so mqvpn_reorder_rx_get_stats reports
      * lifetime totals. */
     mqvpn_reorder_stats_t evicted_stats;
 
@@ -307,7 +307,7 @@ mqvpn_reorder_stats_accumulate(mqvpn_reorder_stats_t *dst,
     dst->window_slide_count += src->window_slide_count;
 }
 
-/* ─────────────────────────── flow table (§14.1) ───────────────────────────
+/* ─────────────────────────── flow table ───────────────────────────────────
  *
  * 5-tuple-keyed hash table with chaining.
  */
@@ -332,7 +332,7 @@ flow_lookup(mqvpn_reorder_rx_t *rx, const mqvpn_flow_key_t *key, uint32_t *out_i
 
 static void flow_destroy(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f);
 
-/* §13.5: evict the flow with the oldest last_progress_us, so a peer sending
+/* Evict the flow with the oldest last_progress_us, so a peer sending
  * many distinct 5-tuples cannot grow the table without bound (flow structs are
  * outside the byte budget). Safe on RX: the flow cold-starts on its next
  * packet. Linear scan, run only when the table is full. */
@@ -357,7 +357,7 @@ evict_lru_flow(mqvpn_reorder_rx_t *rx)
     }
 }
 
-/* New flows cold-start on their first packet (§11.3). Returns NULL on OOM. */
+/* New flows cold-start on their first packet. Returns NULL on OOM. */
 static mqvpn_reorder_flow_t *
 flow_get_or_create(mqvpn_reorder_rx_t *rx, const mqvpn_flow_key_t *key)
 {
@@ -366,7 +366,7 @@ flow_get_or_create(mqvpn_reorder_rx_t *rx, const mqvpn_flow_key_t *key)
     if (f) {
         return f;
     }
-    /* §13.5 table cap; 0 = no cap. idx stays valid across the eviction. */
+    /* Table cap; 0 = no cap. idx stays valid across the eviction. */
     if (rx->cfg.max_flows > 0 && rx->n_flows >= rx->cfg.max_flows) {
         evict_lru_flow(rx);
     }
@@ -392,12 +392,12 @@ flow_get_or_create(mqvpn_reorder_rx_t *rx, const mqvpn_flow_key_t *key)
     return f;
 }
 
-/* ─────────────────────────── timer helpers (§12) ──────────────────────────
+/* ─────────────────────────── timer helpers ────────────────────────────────
  *
- * One armed timer is one period (§17): it waits for the gaps below `reord`,
+ * One armed timer is one period: it waits for the gaps below `reord`,
  * keeps its deadline until expected reaches `reord` (filled / overflow) or the
  * deadline passes (timeout), then restarts with a new mark if anything is still
- * buffered (§12.2). These hold between operations, not in the middle of a
+ * buffered. These hold between operations, not in the middle of a
  * drain:
  *
  *   gap_timer_active  ⟺  !ring_empty
@@ -420,9 +420,9 @@ stop_gap_timer(mqvpn_reorder_flow_t *f)
     f->gap_timer_active = 0;
 }
 
-/* §12.2: after expected advanced, end the period on `end_counter` if expected
+/* After expected advanced, end the period on `end_counter` if expected
  * reached the mark or the buffer drained (the latter implies the former, but
- * keeps §11.1 obvious). */
+ * keeps the invariant obvious). */
 static void
 period_end_if_done(mqvpn_reorder_flow_t *f, uint64_t *end_counter)
 {
@@ -432,7 +432,7 @@ period_end_if_done(mqvpn_reorder_flow_t *f, uint64_t *end_counter)
     }
 }
 
-/* §12.2: with the timer stopped and packets still buffered, start a new period
+/* With the timer stopped and packets still buffered, start a new period
  * whose cohort is everything missing below rx_next. */
 static void
 period_start_if_needed(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t now_us)
@@ -444,7 +444,7 @@ period_start_if_needed(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t
     }
 }
 
-/* ───────────────── deliver helpers + contiguous drain (§11.3) ──────────────
+/* ───────────────── deliver helpers + contiguous drain ──────────────────────
  */
 
 /* Record the latency the buffer added to one delivered packet (0 if in order). */
@@ -512,7 +512,7 @@ deliver_pkt(mqvpn_reorder_rx_t *rx, const uint8_t *pkt, size_t len,
     record_residence(f, now_us, enq_us);
 }
 
-/* §13.2: uncharge and free a copy leaving the ring. */
+/* Uncharge and free a copy leaving the ring. */
 static void
 pool_release(mqvpn_reorder_rx_t *rx, void *pkt, uint16_t len)
 {
@@ -524,12 +524,12 @@ pool_release(mqvpn_reorder_rx_t *rx, void *pkt, uint16_t len)
     free(pkt);
 }
 
-/* Free a flow and its buffered copies, keeping its stats (§14 eviction, teardown). */
+/* Free a flow and its buffered copies, keeping its stats (eviction, teardown). */
 static void
 flow_destroy(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f)
 {
     mqvpn_reorder_stats_accumulate(&rx->evicted_stats,
-                                   &f->stats); /* §17: preserve lifetime totals */
+                                   &f->stats); /* preserve lifetime totals */
     if (f->buffer.slots != NULL) {
         for (uint32_t j = 0; j < f->buffer.size; j++) {
             if (f->buffer.slots[j].pkt != NULL) {
@@ -541,7 +541,7 @@ flow_destroy(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f)
     free(f);
 }
 
-/* §11.3: deliver the contiguous run that starts at expected. */
+/* Deliver the contiguous run that starts at expected. */
 static void
 drain_contiguous(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t now_us)
 {
@@ -555,7 +555,7 @@ drain_contiguous(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t now_u
     }
 }
 
-/* ───────────────── §12: timeout handler + overflow flush ───────────────────
+/* ───────────────── timeout handler + overflow flush ────────────────────────
  *
  * Both deliver in ascending order and skip missing seqs. The timeout skips every
  * gap below `reord`; the overflow flush skips only the head gap.
@@ -573,18 +573,18 @@ skip_to_lowest_and_drain(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64
     f->last_progress_us = now_us;
 }
 
-/* §12.1: deliver everything below the mark, skipping gaps, then the run from
- * the mark on; start a new period if anything is still buffered (§12.2). Each
+/* Deliver everything below the mark, skipping gaps, then the run from
+ * the mark on; start a new period if anything is still buffered. Each
  * loop delivers at least one packet, since reord-1 stays buffered while
  * expected < reord. */
 static void
 on_gap_timeout(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t now_us)
 {
-    if (ring_empty(&f->buffer)) { /* unreachable by §11.1 */
+    if (ring_empty(&f->buffer)) { /* unreachable by the invariant */
         stop_gap_timer(f);
         return;
     }
-    f->stats.gap_timeout_count++; /* §17: this period ends by timeout */
+    f->stats.gap_timeout_count++; /* this period ends by timeout */
 
     while (!ring_empty(&f->buffer) && f->expected < f->reord) {
         f->expected =
@@ -597,13 +597,13 @@ on_gap_timeout(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t now_us)
     period_start_if_needed(rx, f, now_us);
 }
 
-/* §12.3: skip the head gap to free space. The buffer must be non-empty (with
+/* Skip the head gap to free space. The buffer must be non-empty (with
  * an empty buffer a limit hit is a drop).
  *
  * The period ends as overflow only if expected reached the mark; otherwise it
  * keeps its deadline. A new mark is taken before the arriving packet is
  * inserted, so a gap that packet opens belongs to the next period (bounded by
- * 2W, §12.2). */
+ * 2W). */
 static void
 overflow_flush(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t now_us)
 {
@@ -612,7 +612,7 @@ overflow_flush(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t now_us)
     period_start_if_needed(rx, f, now_us);
 }
 
-/* §13.4: an arrival at or beyond expected + cap means the sender is a whole
+/* An arrival at or beyond expected + cap means the sender is a whole
  * window ahead, so nothing below `origin` is worth waiting for. Dropping the
  * arrival instead would stall a flow that lost cap packets with nothing
  * buffered until idle eviction.
@@ -651,7 +651,7 @@ slide_window_to(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t origin
     period_start_if_needed(rx, f, now_us);
 }
 
-/* ─────────────────── §11.6: FLOW_RESET buffer discard + reset ──────────────
+/* ─────────────────── FLOW_RESET buffer discard + reset ─────────────────────
  *
  * FLOW_RESET starts a new seq space, so the old epoch's buffered packets are
  * dropped, not delivered (unlike overflow_flush and the demote flush).
@@ -663,26 +663,26 @@ static void
 discard_buffer_for_reset(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f)
 {
     if (f->gap_timer_active) {
-        f->stats.gap_reset_count++; /* §17: armed period ended by reset (usually 0) */
+        f->stats.gap_reset_count++; /* armed period ended by reset (usually 0) */
     }
     if (f->buffer.slots != NULL) {
         for (uint32_t i = 0; i < f->buffer.size; i++) {
             struct slot *s = &f->buffer.slots[i];
             if (s->pkt != NULL) {
-                pool_release(rx, s->pkt, s->len); /* drop, NOT deliver (§11.6) */
+                pool_release(rx, s->pkt, s->len); /* drop, NOT deliver */
                 f->stats.reset_discard_count++;
                 s->pkt = NULL;
             }
         }
     }
     stop_gap_timer(f);
-    f->rx_next = 0; /* §12.2: the new epoch's seqs may be far below the old ones */
+    f->rx_next = 0; /* the new epoch's seqs may be far below the old ones */
     f->reord = 0;
     ring_free(&f->buffer); /* cap preserved */
 }
 
-/* §11.6: discard the old epoch and reclassify the flow from scratch. The
- * caller sets expected / initialized (§11.3 step 1). */
+/* Discard the old epoch and reclassify the flow from scratch. The
+ * caller sets expected / initialized. */
 static void
 reset_reorder_flow(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f)
 {
@@ -692,7 +692,7 @@ reset_reorder_flow(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f)
     f->classify_large = 0;
 }
 
-/* ───────────────── §11.6: ACK-direction demotion classifier ───────────────
+/* ───────────────── ACK-direction demotion classifier ──────────────────────
  *
  * Watches the first `classify_window` real-traffic packets of a flow, sized by
  * inner UDP payload so IPv4/IPv6 header sizes do not skew it. If at most
@@ -702,10 +702,10 @@ reset_reorder_flow(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f)
 
 typedef enum {
     CLASSIFY_UNCHANGED,
-    CLASSIFY_DEMOTED, /* caller flushes and sets pass_through (§11.3 step 4) */
+    CLASSIFY_DEMOTED, /* caller flushes and sets pass_through */
 } classify_result;
 
-/* §11.6: inner UDP payload length of an already-parsed UDP packet; 0 if
+/* Inner UDP payload length of an already-parsed UDP packet; 0 if
  * there is none. */
 static uint32_t
 inner_udp_payload_len(const uint8_t *pkt, uint16_t len)
@@ -734,14 +734,14 @@ inner_udp_payload_len(const uint8_t *pkt, uint16_t len)
     return (uint32_t)((size_t)len - l4);
 }
 
-/* §11.6: count one real-traffic packet; on the window's last packet return
+/* Count one real-traffic packet; on the window's last packet return
  * CLASSIFY_DEMOTED if few were large. Judges only: the caller acts on it. */
 static classify_result
 classify_update(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, const uint8_t *pkt,
                 uint16_t len)
 {
     if (rx->cfg.eval_force_no_demotion) {
-        return CLASSIFY_UNCHANGED; /* §24 eval determinism: never demote */
+        return CLASSIFY_UNCHANGED; /* eval determinism: never demote */
     }
     if (f->classify_seen >= rx->cfg.classify_window) {
         return CLASSIFY_UNCHANGED; /* already judged */
@@ -758,14 +758,14 @@ classify_update(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, const uint8_t *
     return CLASSIFY_UNCHANGED;
 }
 
-/* §11.6: switch an ACK-direction flow to pass-through in the same seq space:
+/* Switch an ACK-direction flow to pass-through in the same seq space:
  * deliver everything buffered in ascending order, skipping gaps, then free the
  * ring. The current packet was already handled by step 3. */
 static void
 flush_buffer_for_demote(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t now_us)
 {
     if (f->gap_timer_active) {
-        f->stats.gap_demote_count++; /* §17: armed period ended by demote flush */
+        f->stats.gap_demote_count++; /* armed period ended by demote flush */
     }
     while (!ring_empty(&f->buffer)) {
         uint64_t lowest = ring_lowest_seq(&f->buffer, f->expected);
@@ -784,10 +784,10 @@ flush_buffer_for_demote(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_
     ring_free(&f->buffer); /* pass-through: ring no longer needed */
 }
 
-/* ─────────────────────── §11.3 buffer_admit + process ─────────────────────
+/* ─────────────────────── buffer_admit + process ───────────────────────────
  */
 
-/* §13.5: would one more packet of `len` exceed the flow's packet or byte limit? */
+/* Would one more packet of `len` exceed the flow's packet or byte limit? */
 static int
 would_exceed_per_flow_limits(const mqvpn_reorder_rx_t *rx, const mqvpn_reorder_flow_t *f,
                              uint16_t len)
@@ -824,9 +824,9 @@ buffer_insert_committed(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_
         f->stats.pool_drop_count++;
         return REORDER_DROPPED_LIMIT;
     }
-    rx->pool_bytes_used += len; /* §13.2 charge after a successful insert */
+    rx->pool_bytes_used += len; /* charge after a successful insert */
     f->last_progress_us = now_us;
-    /* §12.2: only after a successful insert, so reord-1 is always buffered. */
+    /* Only after a successful insert, so reord-1 is always buffered. */
     if (seq + 1 > f->rx_next) {
         f->rx_next = seq + 1;
     }
@@ -834,7 +834,7 @@ buffer_insert_committed(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_
     return REORDER_BUFFERED;
 }
 
-/* Deliver the expected packet and the run behind it (§12.2: ends the period as
+/* Deliver the expected packet and the run behind it (ends the period as
  * filled once the mark is reached). */
 static reorder_process_result
 deliver_in_order(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, const uint8_t *pkt,
@@ -849,7 +849,7 @@ deliver_in_order(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, const uint8_t 
     return REORDER_DELIVERED;
 }
 
-/* §11.3: re-check the packet after an overflow_flush moved expected. It cannot
+/* Re-check the packet after an overflow_flush moved expected. It cannot
  * be beyond the window. REORDER_BUFFERED means "still ahead, admit it". */
 static reorder_process_result
 reclassify_after_flush(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq,
@@ -869,8 +869,8 @@ reclassify_after_flush(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t
     return REORDER_BUFFERED; /* caller falls through to a fresh limit/pool admit */
 }
 
-/* §11.3: admit an in-window ahead packet. Duplicates are dropped. On a limit
- * hit (§13.2/§13.5), flush the head gap and re-check; with an empty buffer
+/* Admit an in-window ahead packet. Duplicates are dropped. On a limit
+ * hit, flush the head gap and re-check; with an empty buffer
  * there is nothing to flush, so drop. */
 static reorder_process_result
 buffer_admit(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq,
@@ -881,7 +881,7 @@ buffer_admit(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq,
         return REORDER_DROPPED_LIMIT; /* believe the first arrival; not classified */
     }
 
-    /* --- per-flow limit (count / bytes), §13.5 --- */
+    /* --- per-flow limit (count / bytes) --- */
     if (would_exceed_per_flow_limits(rx, f, len)) {
         if (ring_empty(&f->buffer)) { /* overflow_flush needs a non-empty buffer */
             f->stats.per_flow_limit_drop_count++;
@@ -895,7 +895,7 @@ buffer_admit(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq,
         /* still an in-window ahead packet → fall through to pool + insert below */
     }
 
-    /* --- global pool (§13.2) --- */
+    /* --- global pool --- */
     if (pool_would_exhaust(rx, len)) {
         if (ring_empty(&f->buffer)) { /* no room to free by flushing self */
             f->stats.pool_drop_count++;
@@ -915,7 +915,7 @@ buffer_admit(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq,
     return buffer_insert_committed(rx, f, seq, pkt, len, now_us);
 }
 
-/* §11.3: cold start / in order / late / ahead. */
+/* Cold start / in order / late / ahead. */
 static reorder_process_result
 process_reorder_packet(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq,
                        const uint8_t *pkt, uint16_t len, uint64_t now_us)
@@ -949,7 +949,7 @@ process_reorder_packet(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t
     return buffer_admit(rx, f, seq, pkt, len, now_us);
 }
 
-/* §11.3 dispatch, in spec order: 1. FLOW_RESET, 2. pass-through, 3. reorder,
+/* Dispatch, in order: 1. FLOW_RESET, 2. pass-through, 3. reorder,
  * 4. classify and demote. */
 static void
 on_reordered(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq, uint8_t flags,
@@ -957,7 +957,7 @@ on_reordered(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq, uint
 {
     f->last_seen_us = now_us;
 
-    /* 1. FLOW_RESET (§14.2(a)): honored only on a new flow or after the
+    /* 1. FLOW_RESET: honored only on a new flow or after the
      *    idle grace. A genuine reset follows sender idle eviction; a reset mark
      *    inside a burst is ignored (and late-dropped if seq < expected). */
     if (flags & MQVPN_REORDER_FLAG_RESET) {
@@ -975,7 +975,7 @@ on_reordered(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq, uint
         }
     }
 
-    /* 2. Demoted flow (§11.5 mode B): deliver without looking at seq. After
+    /* 2. Demoted flow (mode B): deliver without looking at seq. After
      *    step 1 so a reset can un-demote it. */
     if (f->pass_through) {
         deliver_pkt(rx, pkt, len, f, now_us, now_us);
@@ -985,7 +985,7 @@ on_reordered(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq, uint
 
     reorder_process_result res = process_reorder_packet(rx, f, seq, pkt, len, now_us);
 
-    /* 4. ACK demotion (§11.6). Limit, pool and duplicate drops are not real
+    /* 4. ACK demotion. Limit, pool and duplicate drops are not real
      *    traffic and do not feed the classifier. */
     if (res == REORDER_DELIVERED || res == REORDER_BUFFERED ||
         res == REORDER_DROPPED_LATE) {
@@ -1054,7 +1054,7 @@ rx_on_packet(mqvpn_reorder_rx_t *rx, const uint8_t *payload, size_t len, uint64_
     uint8_t flags = 0;
     uint64_t seq = 0;
     if (mqvpn_reorder_wire_decode(payload, len, &flags, &seq) != 0) {
-        return; /* datagram shorter than header (§21) */
+        return; /* datagram shorter than header */
     }
     const uint8_t *inner = payload + MQVPN_REORDER_HDR_LEN;
     size_t inner_len = len - MQVPN_REORDER_HDR_LEN;
@@ -1062,20 +1062,20 @@ rx_on_packet(mqvpn_reorder_rx_t *rx, const uint8_t *payload, size_t len, uint64_
         return; /* nothing to deliver / oversized */
     }
 
-    /* §11.5 mode A: wait 0 passes through with no flow state. With rules this
+    /* Mode A: wait 0 passes through with no flow state. With rules this
      * is decided per flow below, since a rule may set a non-zero wait. */
     if (rx->cfg.max_wait_ms == 0 && rx->cfg.n_rules == 0) {
         rx->deliver(inner, inner_len, rx->deliver_ctx);
         return;
     }
 
-    /* §6: TX stamps only parseable UDP, so anything else is dropped. */
+    /* TX stamps only parseable UDP, so anything else is dropped. */
     mqvpn_flow_key_t key;
     if (mqvpn_reorder_parse_5tuple(inner, inner_len, &key) != 0) {
         return;
     }
 
-    /* §11.5 mode A, per flow. */
+    /* Mode A, per flow. */
     {
         const mqvpn_reorder_rule_t *r = mqvpn_reorder_match_rule(&rx->cfg, &key);
         uint32_t wait_ms = r ? r->resolved_wait_ms : rx->cfg.max_wait_ms;
@@ -1101,7 +1101,7 @@ rx_tick(mqvpn_reorder_rx_t *rx, uint64_t now_us)
         return;
     }
 
-    /* §12.1: (a) gap timeouts, once next_gap_us has passed. */
+    /* (a) gap timeouts, once next_gap_us has passed. */
     if (now_us >= rx->next_gap_us) {
         rx->next_gap_us = UINT64_MAX;
         for (uint32_t i = 0; i < rx->n_buckets; i++) {
@@ -1116,7 +1116,7 @@ rx_tick(mqvpn_reorder_rx_t *rx, uint64_t now_us)
         }
     }
 
-    /* §14.2(c): (b) idle eviction, once next_idle_us has passed. This is the
+    /* (b) idle eviction, once next_idle_us has passed. This is the
      * reset backstop: a stuck flow (e.g. all K reset marks lost) is evicted and
      * cold-starts on its next packet. */
     uint64_t idle_us = (uint64_t)rx->cfg.ingress_idle_timeout_sec * 1000000ULL;
@@ -1172,7 +1172,7 @@ mqvpn_reorder_rx_get_stats(const mqvpn_reorder_rx_t *rx, mqvpn_reorder_stats_t *
     if (!rx || !out) {
         return;
     }
-    /* §17 lifetime totals: evicted flows plus live ones. */
+    /* Lifetime totals: evicted flows plus live ones. */
     *out = rx->evicted_stats;
     for (uint32_t i = 0; i < rx->n_buckets; i++) {
         for (const mqvpn_reorder_flow_t *f = rx->buckets[i]; f; f = f->next) {
@@ -1185,6 +1185,6 @@ void
 mqvpn_reorder_rx_set_force_no_demotion(mqvpn_reorder_rx_t *rx, int force)
 {
     if (rx) {
-        rx->cfg.eval_force_no_demotion = force ? 1 : 0; /* §24 eval determinism */
+        rx->cfg.eval_force_no_demotion = force ? 1 : 0; /* eval determinism */
     }
 }

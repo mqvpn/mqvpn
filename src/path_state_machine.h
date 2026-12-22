@@ -19,10 +19,10 @@
 #include "path_entry_internal.h"
 #include <stdint.h>
 
-/* path_on_event() picks the next state (spec §5.1/§5.1.1), updates the
+/* path_on_event() picks the next state, updates the
  * lifecycle fields, logs the transition and fires the public path_event
  * callback. Lifecycle fields are not assigned outside path_state_machine.c
- * (lint-enforced, spec §7.1).
+ * (lint-enforced).
  */
 typedef enum {
     PATH_EVENT_ACTIVATE_REQUESTED = 0,
@@ -37,7 +37,7 @@ typedef enum {
     PATH_EVENT_TRANSPORT_RELEASED, /* platform stopped I/O; ctx finalised by the caller */
 } path_event_t;
 
-/* Activation attempt classification (spec §6.6). */
+/* Activation attempt classification. */
 typedef enum {
     ACTIVATE_OK = 0,
     ACTIVATE_TRANSIENT_FAIL, /* retry counter consumed */
@@ -62,7 +62,6 @@ typedef struct {
 
 struct mqvpn_client_s; /* forward decl - full type lives in mqvpn_client.c */
 
-/* Spec §5.0-§5.3, §6. */
 MQVPN_INTERNAL void path_on_event(struct mqvpn_client_s *c, path_entry_t *p,
                                   path_event_t ev, const path_event_ctx_t *ctx);
 
@@ -160,7 +159,7 @@ MQVPN_INTERNAL void path_fsm_fire_path_event(struct mqvpn_client_s *c,
                                              const path_entry_t *p);
 
 /* Per-tick retry-budget reset for a stable path, called per slot from
- * tick_path_recovery. Lives here because it writes lifecycle fields (§7.1). */
+ * tick_path_recovery. Lives here because it writes lifecycle fields. */
 MQVPN_INTERNAL void path_fsm_tick_confirm_stable(struct mqvpn_client_s *c,
                                                  path_entry_t *p, uint64_t now_us);
 

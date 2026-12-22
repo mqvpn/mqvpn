@@ -11,9 +11,9 @@
  * This header is header-only (static inline) and dependency-light so it can be
  * unit-tested and linked into both the library and platform layers.
  *
- *   - wire header codec (§8.2/§8.3, §7)
- *   - flow identity: 5-tuple key, compare, and keyed hash (§6)
- *   - phase-1 config struct, defaults, and validation (§16)
+ *   - wire header codec
+ *   - flow identity: 5-tuple key, compare, and keyed hash
+ *   - phase-1 config struct, defaults, and validation
  */
 
 #include <stddef.h>
@@ -24,7 +24,7 @@
  * the public header so config setters can take them. Do not redefine here. */
 #include "libmqvpn.h"
 
-/* ─────────────────────────── §8: wire format ──────────────────────────────
+/* ─────────────────────────── wire format ──────────────────────────────────
  *
  *  0                   1                   2                   3
  *  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
@@ -34,21 +34,21 @@
  * |                  Sequence Number (lo, 32 bits)                |
  * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
  *
- * Flags (1B): §8.3; bits other than FLOW_RESET are written as 0 and ignored
+ * Flags (1B): bits other than FLOW_RESET are written as 0 and ignored
  * Seq   (6B): 48-bit per-flow sequence number, big-endian
  * header = 7 bytes; inner IP packet follows at offset 7. It travels in a
  * CONNECT-IP datagram with Context ID MQVPN_CTX_REORDER (dgram_ctx.h), so
  * the receiver dispatches on the Context ID, not on the first payload byte.
  */
 
-#define MQVPN_REORDER_FLAG_RESET 0x01 /* §8.3 bit 0: FLOW_RESET */
-#define MQVPN_REORDER_HDR_LEN    7    /* §8.2 fixed header length */
+#define MQVPN_REORDER_FLAG_RESET 0x01 /* bit 0: FLOW_RESET */
+#define MQVPN_REORDER_HDR_LEN    7    /* fixed header length */
 
 /*
  * Encode a 7-byte reorder header into out7; only the low 48 bits of seq are
- * written (§7).
+ * written.
  *
- * §7 invariant: a flow sends fewer than 2^48 packets. RX does not reconstruct
+ * Invariant: a flow sends fewer than 2^48 packets. RX does not reconstruct
  * the seq mod 2^48, so a wrap would late-drop everything after it. That takes
  * years of saturation on one 5-tuple; add windowed seq reconstruction on RX if
  * that ever becomes real.
@@ -66,8 +66,8 @@ mqvpn_reorder_wire_encode(uint8_t *out7, uint8_t flags, uint64_t seq)
 }
 
 /*
- * Decode a 7-byte reorder header. Returns 0 on success, -1 if len < 7 (§21
- * "datagram length < header"). seq is the 48-bit big-endian value (high 16
+ * Decode a 7-byte reorder header. Returns 0 on success, -1 if len < 7
+ * ("datagram length < header"). seq is the 48-bit big-endian value (high 16
  * bits of the uint64_t are always 0).
  */
 static inline int
@@ -82,14 +82,14 @@ mqvpn_reorder_wire_decode(const uint8_t *in, size_t len, uint8_t *flags, uint64_
     return 0;
 }
 
-/* ─────────────────── §19: capability negotiation (mqvpn-reorder) ───────────
+/* ─────────────────── capability negotiation (mqvpn-reorder) ────────────────
  *
- * §19.2: the capability is advertised as an HTTP header on the CONNECT-IP
+ * The capability is advertised as an HTTP header on the CONNECT-IP
  * exchange. Wire name is lowercase "mqvpn-reorder" with value "v2". The client
  * sends it in its request when reorder is locally enabled; the server echoes it
  * in its 200 response only when it also has reorder enabled AND the client
- * advertised. §19.3: a sender MUST observe the peer's advertisement before it
- * stamps any datagram (pre-negotiation traffic is RAW, §19.4).
+ * advertised. A sender MUST observe the peer's advertisement before it
+ * stamps any datagram (pre-negotiation traffic is RAW).
  */
 #define MQVPN_REORDER_HDR_NAME  "mqvpn-reorder"
 #define MQVPN_REORDER_HDR_VALUE "v2"
@@ -113,7 +113,7 @@ mqvpn_reorder_header_match(const void *name, size_t name_len, const void *value,
            memcmp(value, MQVPN_REORDER_HDR_VALUE, v) == 0;
 }
 
-/* §19.3: advertise or echo mqvpn-reorder only when this side can receive
+/* Advertise or echo mqvpn-reorder only when this side can receive
  * reordered packets. Without an rx engine (bad config, OOM) the peer would stamp
  * packets we then drop, so both ends fall back to RAW instead.
  * `rx_engine` is the opaque mqvpn_reorder_rx_t *. */
@@ -123,11 +123,11 @@ mqvpn_reorder_should_advertise(mqvpn_reorder_mode_t mode, const void *rx_engine)
     return mode != MQVPN_REORDER_OFF && rx_engine != NULL;
 }
 
-/* ─────────────────────────── §6: flow identity ────────────────────────────
+/* ─────────────────────────── flow identity ────────────────────────────────
  *
- * Flow identity is the inner 5-tuple (§6.1). Addresses/ports are NOT
+ * Flow identity is the inner 5-tuple. Addresses/ports are NOT
  * normalized: forward and reverse directions are distinct flows, and IPv4 and
- * IPv6 are distinct flows. The key is never put on the wire (§6.2); each
+ * IPv6 are distinct flows. The key is never put on the wire; each
  * endpoint keys its local hash table by the full 5-tuple and may mix in a
  * per-process random seed for hash-flooding resistance (the seed need not
  * match the peer's).
@@ -150,7 +150,7 @@ _Static_assert(
     sizeof(mqvpn_flow_key_t) == 38,
     "mqvpn_flow_key_t must be padding-free: flow_key_hash reads raw struct bytes");
 
-/* Returns 1 if the two 5-tuples are identical, 0 otherwise (§6.3: logical flow
+/* Returns 1 if the two 5-tuples are identical, 0 otherwise (logical flow
  * distinction is a full 5-tuple compare). */
 static inline int
 mqvpn_flow_key_eq(const mqvpn_flow_key_t *a, const mqvpn_flow_key_t *b)
@@ -162,7 +162,7 @@ mqvpn_flow_key_eq(const mqvpn_flow_key_t *a, const mqvpn_flow_key_t *b)
 }
 
 /*
- * Keyed hash over the 5-tuple with a per-process seed (§6.2): FNV-1a over the
+ * Keyed hash over the 5-tuple with a per-process seed: FNV-1a over the
  * raw struct bytes, which relies on the padding-free layout asserted above.
  * SipHash would be stronger against hash flooding.
  */
@@ -179,25 +179,25 @@ mqvpn_flow_key_hash(const mqvpn_flow_key_t *k, uint64_t seed)
     return h;
 }
 
-/* ─────────────────── §4 / §10.2: inner-IP L3/L4 parser ─────────────────────
+/* ─────────────────── inner-IP L3/L4 parser ─────────────────────────────────
  *
  * mqvpn_parse_l3l4() walks a bare inner IP packet once and classifies it;
  * mqvpn_reorder_parse_5tuple() wraps it for the reorder TX gating path
- * (§10.2) and RX dispatch: 0 only for a parseable, non-fragmented UDP packet;
- * -1 for anything that must be sent RAW (§4 / §4.1).
+ * and RX dispatch: 0 only for a parseable, non-fragmented UDP packet;
+ * -1 for anything that must be sent RAW.
  */
 #define MQVPN_IPPROTO_UDP 17
 #define MQVPN_IPPROTO_TCP 6
 
-/* IPv6 extension headers we walk through to reach the UDP/TCP header (§4.1). */
+/* IPv6 extension headers we walk through to reach the UDP/TCP header. */
 #define MQVPN_IP6_HOPOPTS  0  /* Hop-by-Hop Options */
 #define MQVPN_IP6_ROUTING  43 /* Routing */
-#define MQVPN_IP6_FRAGMENT 44 /* Fragment → not eligible (§4.1) */
+#define MQVPN_IP6_FRAGMENT 44 /* Fragment → not eligible */
 #define MQVPN_IP6_DSTOPTS  60 /* Destination Options */
 
 /* Inner L3/L4 parse verdict. Reorder uses it through
  * mqvpn_reorder_parse_5tuple(); the hybrid classifier reads it directly.
- * *out is written only for the UDP/TCP verdicts (§6.1 layout). */
+ * *out is written only for the UDP/TCP verdicts. */
 typedef enum {
     MQVPN_L4_UDP,
     MQVPN_L4_TCP,
@@ -224,7 +224,7 @@ mqvpn_parse_l3l4(const uint8_t *pkt, size_t len, mqvpn_flow_key_t *out)
         if (ihl < 5 || len < hdr_len) {
             return MQVPN_L4_MALFORMED;
         }
-        /* §4.1: MF (0x2000) or a non-zero offset (low 13 bits) → FRAGMENT.
+        /* MF (0x2000) or a non-zero offset (low 13 bits) → FRAGMENT.
          * Checked before the protocol so a fragmented TCP/UDP packet is never
          * a TCP/UDP verdict. */
         uint16_t frag = (uint16_t)((pkt[6] << 8) | pkt[7]);
@@ -276,7 +276,7 @@ mqvpn_parse_l3l4(const uint8_t *pkt, size_t len, mqvpn_flow_key_t *out)
                 return next == MQVPN_IPPROTO_TCP ? MQVPN_L4_TCP : MQVPN_L4_UDP;
             }
             if (next == MQVPN_IP6_FRAGMENT) {
-                return MQVPN_L4_FRAGMENT; /* §4.1: fragmented */
+                return MQVPN_L4_FRAGMENT; /* fragmented */
             }
             if (next == MQVPN_IP6_HOPOPTS || next == MQVPN_IP6_ROUTING ||
                 next == MQVPN_IP6_DSTOPTS) {
@@ -309,15 +309,15 @@ mqvpn_reorder_parse_5tuple(const uint8_t *pkt, size_t len, mqvpn_flow_key_t *out
     return mqvpn_parse_l3l4(pkt, len, out) == MQVPN_L4_UDP ? 0 : -1;
 }
 
-/* ───────────────────────────── §16: config ────────────────────────────────
+/* ───────────────────────────── config ─────────────────────────────────────
  *
- * Values and semantics follow §16.1 / §16.2. The builder API, INI and JSON
+ * The builder API, INI and JSON
  * surfaces all translate into this struct.
  */
 
 #define MQVPN_REORDER_MAX_RULES 16
 
-/* A single port/protocol → profile rule (§15.1 / §16.1 repeated [ReorderRule]). */
+/* A single port/protocol → profile rule (repeated [ReorderRule]). */
 typedef struct {
     uint8_t proto; /* L4 protocol (UDP = 17) */
     uint16_t port; /* matched against src or dst (host order) */
@@ -350,9 +350,9 @@ mqvpn_reorder_profile_preset(mqvpn_reorder_profile_t profile, uint32_t *wait_ms,
 }
 
 typedef struct {
-    mqvpn_reorder_mode_t mode; /* master gate (§16.2 enabled) */
+    mqvpn_reorder_mode_t mode; /* master gate (enabled) */
 
-    /* receiver-side (§16.2) */
+    /* receiver-side */
     uint32_t max_wait_ms;               /* v1 fixed gap wait */
     uint32_t cap_packets_per_flow;      /* ring.cap, must be power of two */
     uint64_t max_buffer_bytes_per_flow; /* per-flow byte limit */
@@ -360,11 +360,11 @@ typedef struct {
     uint16_t ack_demote_max_large_packets; /* demote threshold (count) */
     uint32_t small_packet_threshold_bytes; /* inner UDP payload small/large split */
 
-    /* sender + receiver reset coordination (§10.5 / §14.2) */
+    /* sender + receiver reset coordination */
     uint32_t reset_mark_packets;  /* K: FLOW_RESET marks on new flow */
     uint32_t reset_idle_grace_ms; /* honor FLOW_RESET when idle > this */
 
-    /* table + pool limits (§13.5 / §14) */
+    /* table + pool limits */
     uint32_t max_flows;                /* per-table cap (both sides) */
     uint64_t global_max_buffer_bytes;  /* shared pool limit */
     uint32_t ingress_idle_timeout_sec; /* inbound (receiver) idle eviction */
@@ -435,10 +435,10 @@ mqvpn_reorder_config_finalize(mqvpn_reorder_config_t *cfg)
     }
 }
 
-/* ─────────────────────────── §17: RX statistics ───────────────────────────
+/* ─────────────────────────── RX statistics ────────────────────────────────
  *
- * Receiver counters (§17), returned by mqvpn_reorder_rx_get_stats. One wait
- * period is one run of the gap timer (§12.2): it starts when the buffer goes
+ * Receiver counters, returned by mqvpn_reorder_rx_get_stats. One wait
+ * period is one run of the gap timer: it starts when the buffer goes
  * non-empty, or restarts when a period ends with packets still buffered, and
  * covers every gap below the reordering mark at that moment. Each period ends
  * in exactly one of filled / timeout / overflow / demote / reset:
@@ -458,19 +458,19 @@ typedef struct {
     uint64_t duplicate_drop_count;
     uint64_t per_flow_limit_drop_count;
     uint64_t pool_drop_count;
-    uint64_t reset_discard_count; /* §17: old-epoch buffered packets discarded on reset */
-    uint64_t gap_count;         /* §17: wait periods started (arm or restart, §12.2) */
-    uint64_t gap_filled_count;  /* §17: periods ended by in-order delivery to the mark */
-    uint64_t gap_timeout_count; /* §17: periods ended by timeout skip (§12.1) */
-    uint64_t gap_overflow_count; /* §17: periods ended by overflow_flush (§12.3)
-                                  * or by a window slide (§13.4) */
-    uint64_t gap_demote_count;   /* §17: periods ended by ACK demote flush (§11.6) */
-    uint64_t gap_reset_count;    /* §17: periods ended by FLOW_RESET discard (§11.6) */
-    uint64_t ack_demote_count;   /* §17: flows demoted to pass-through (§11.6) */
+    uint64_t reset_discard_count; /* old-epoch buffered packets discarded on reset */
+    uint64_t gap_count;           /* wait periods started (arm or restart) */
+    uint64_t gap_filled_count;    /* periods ended by in-order delivery to the mark */
+    uint64_t gap_timeout_count;   /* periods ended by timeout skip */
+    uint64_t gap_overflow_count;  /* periods ended by overflow_flush
+                                   * or by a window slide */
+    uint64_t gap_demote_count;    /* periods ended by ACK demote flush */
+    uint64_t gap_reset_count;     /* periods ended by FLOW_RESET discard */
+    uint64_t ack_demote_count;    /* flows demoted to pass-through */
     uint64_t residence_bucket[MQVPN_REORDER_LAT_BUCKETS]; /* added-latency histogram */
     uint64_t residence_max_us;                            /* exact max residence */
-    /* Arrivals at or beyond expected + cap, each of which slid the window
-     * (§13.4). Counts arrivals, not losses: one outage adds up to cap. Steady
+    /* Arrivals at or beyond expected + cap, each of which slid the window.
+     * Counts arrivals, not losses: one outage adds up to cap. Steady
      * growth under load means the window is too small for rate x hold time
      * (raise CapPackets and MaxBytesPerFlow). Kept last in the struct. */
     uint64_t window_slide_count;
@@ -506,7 +506,7 @@ double mqvpn_reorder_latency_buffered_percentile(const mqvpn_reorder_stats_t *st
 void mqvpn_reorder_stats_accumulate(mqvpn_reorder_stats_t *dst,
                                     const mqvpn_reorder_stats_t *src);
 
-/* Populate cfg with the §16.1 default values. */
+/* Populate cfg with the default values. */
 static inline void
 mqvpn_reorder_config_default(mqvpn_reorder_config_t *cfg)
 {
@@ -532,9 +532,9 @@ mqvpn_reorder_config_default(mqvpn_reorder_config_t *cfg)
 
 /*
  * Validate cross-side invariants. Returns 0 if valid, -1 otherwise.
- *   - ingress_idle must be strictly less than egress_idle (§14.2: receiver idle
+ *   - ingress_idle must be strictly less than egress_idle (receiver idle
  *     eviction must fire before the sender's, so the reset backstop holds).
- *   - cap_packets_per_flow must be a non-zero power of two (§13.1 ring index).
+ *   - cap_packets_per_flow must be a non-zero power of two (ring index).
  */
 static inline int
 mqvpn_reorder_config_validate(const mqvpn_reorder_config_t *cfg)

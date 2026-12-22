@@ -184,7 +184,7 @@ path_invariant_check(const path_entry_t *p)
         break;
     case PATH_LC_CLOSED_DROPPED:
         /* Other fields clear lazily as the xquic-removed and
-         * transport-released events arrive (spec §5.1). */
+         * transport-released events arrive. */
         assert(p->transport_attached == 0);
         assert(p->recreate_after_us == 0);
         assert(p->path_stable_since_us == 0);
@@ -321,7 +321,7 @@ path_entry_init(path_entry_t *p)
 
 /* Count a transient failure and move to `retry_target` (CREATE_WAIT if never
  * validated, DEGRADED if it was) with backoff, or to CLOSED_RECOVERABLE once
- * retries reach the max (spec §5.1). */
+ * retries reach the max. */
 static void
 apply_failure_with_retry_check(mqvpn_client_t *c, path_entry_t *p,
                                path_lifecycle_t retry_target,
@@ -476,7 +476,7 @@ path_on_validation_ok(mqvpn_client_t *c, path_entry_t *p, const path_event_ctx_t
 static void
 path_on_xquic_removed(mqvpn_client_t *c, path_entry_t *p, const path_event_ctx_t *ctx)
 {
-    /* Spec §5.2: VALIDATING retries via CREATE_WAIT, ACTIVE/STANDBY via
+    /* VALIDATING retries via CREATE_WAIT, ACTIVE/STANDBY via
      * DEGRADED; in CLOSED_DROPPED this is part of the cleanup. */
     switch (p->state) {
     case PATH_LC_VALIDATING:
@@ -503,7 +503,7 @@ path_on_xquic_removed(mqvpn_client_t *c, path_entry_t *p, const path_event_ctx_t
 static void
 path_on_manual_reactivate(mqvpn_client_t *c, path_entry_t *p, const path_event_ctx_t *ctx)
 {
-    /* Spec §5.1 / §6.5: reactivation is allowed from CLOSED_RECOVERABLE,
+    /* Reactivation is allowed from CLOSED_RECOVERABLE,
      * CREATE_WAIT and DEGRADED. reactivate_slot_eligible() in mqvpn_client.c
      * gates the API, so any other state here is a caller bug. */
     if (p->state != PATH_LC_CLOSED_RECOVERABLE && p->state != PATH_LC_CREATE_WAIT &&
@@ -514,7 +514,7 @@ path_on_manual_reactivate(mqvpn_client_t *c, path_entry_t *p, const path_event_c
                    p->name, path_lifecycle_name(p->state));
         return;
     }
-    /* spec §6.5: the retry counter is left unchanged. */
+    /* The retry counter is left unchanged. */
     switch (ctx->result) {
     case ACTIVATE_OK:
         p->xqc_path_id = ctx->new_xqc_path_id;
@@ -538,13 +538,13 @@ static void
 path_on_platform_drop(mqvpn_client_t *c, path_entry_t *p, const path_event_ctx_t *ctx)
 {
     (void)ctx;
-    /* Spec §4.3 CLOSED_DROPPED: transport_attached=0 strict, lazy xquic clear */
+    /* CLOSED_DROPPED: transport_attached=0 strict, lazy xquic clear */
     if (p->state == PATH_LC_CLOSED_DROPPED) return; /* idempotent */
     if (p->state == PATH_LC_CLOSED_FREE) return;    /* idempotent */
     p->transport_attached = 0;
     p->recreate_after_us = 0;
     p->path_stable_since_us = 0;
-    /* Spec §5.0: the caller emitted PATH_ABANDON before this event. */
+    /* The caller emitted PATH_ABANDON before this event. */
     set_path_state_with_log(c, p, PATH_LC_CLOSED_DROPPED, PATH_REASON_PLATFORM_DROPPED);
 }
 
@@ -552,7 +552,7 @@ static void
 path_on_remove_api(mqvpn_client_t *c, path_entry_t *p, const path_event_ctx_t *ctx)
 {
     (void)ctx;
-    /* Spec §5.0: the caller already called xqc_conn_close_path(). */
+    /* The caller already called xqc_conn_close_path(). */
     if (p->state == PATH_LC_CLOSED_DROPPED) return;
     if (p->state == PATH_LC_CLOSED_FREE) return;
     p->transport_attached = 0;
@@ -622,7 +622,7 @@ maybe_transition_dropped_to_free(mqvpn_client_t *c, path_entry_t *p,
     set_path_state_with_log(c, p, PATH_LC_CLOSED_FREE, reason);
 }
 
-/* Spec §6.3: after a reset, restart the window at now rather than 0 (which
+/* After a reset, restart the window at now rather than 0 (which
  * would disarm it until the path revalidates), so the budget resets every 30 s
  * while the path stays up. */
 void

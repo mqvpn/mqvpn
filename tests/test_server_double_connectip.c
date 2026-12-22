@@ -67,7 +67,7 @@ typedef struct {
 
 static cli_req_ctx_t g_req1 = {.status = -1};
 static cli_req_ctx_t g_req2 = {.status = -1};
-/* Third connect-ip request, sent in the re-establishment phase (§3b) after
+/* Third connect-ip request, sent in the re-establishment phase after
  * request #1's stream is closed and its session is eagerly released. */
 static cli_req_ctx_t g_req3 = {.status = -1};
 
