@@ -227,7 +227,8 @@ object NativeBridge {
 
     /**
      * close(2) on a path fd the SDK owns → 0, or the errno. Untagged on
-     * purpose: an fd already closed elsewhere gives EBADF, where
+     * purpose: an fd already closed elsewhere gives EBADF (while its number
+     * is unused), where
      * ParcelFileDescriptor.adoptFd(fd).close() would abort on API 30+ (fdsan).
      * Any thread.
      */

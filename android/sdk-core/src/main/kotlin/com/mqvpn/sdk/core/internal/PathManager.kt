@@ -120,9 +120,9 @@ internal class PathManager(
         val network = event.path.network
         val name = event.path.name
 
-        // remove → close → released in one engine-thread block, so the fd
-        // number cannot be reused in between. If refused, the session's
-        // cleanup closes every fd.
+        // remove → close → released in one engine-thread block, so the
+        // reactor never polls the fd between the close and the release. If
+        // refused, the session's cleanup closes every fd.
         val handle = handOver {
             val h = pathHandles.remove(network) ?: return@handOver -1L
             val fd = pathFds.remove(h)
