@@ -6,9 +6,8 @@
 #
 # An nft rule in the server's output hook drops the next three datagrams
 # the server sends to the client, so those sends fail with EPERM. Pings
-# through the tunnel go on, the server logs the drop, and the client keeps
-# its connection; the server used to take the EPERM as a socket error, and
-# xquic closed the connection. Then the same rule on the client's output.
+# through the tunnel must go on, the server logs the drop, and the client
+# keeps its connection. Then the same rule on the client's output.
 #
 # Usage: sudo ./run_send_drop_test.sh [path-to-mqvpn] [--log-level LEVEL]
 

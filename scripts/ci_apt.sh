@@ -6,16 +6,12 @@
 # GitHub's Ubuntu runners. Run as root:
 #   sudo scripts/ci_apt.sh install -y <package>...
 #
-# The package lists come from the Ubuntu archive only. The runner image also
-# lists packages.microsoft.com, which serves nothing these jobs install and
-# can fail apt-get update: it answered 403 for its InRelease file, and
-# apt-get update exited with status 100 ("The repository ... is no longer
-# signed"). So every source file that names neither the Ubuntu archive nor
-# the runner's mirror list is deleted first.
+# Only the Ubuntu archive is used: every source file that names neither it
+# nor the runner's mirror list is deleted first, since e.g.
+# packages.microsoft.com can fail apt-get update (403 on InRelease).
 #
-# apt retries a failed download and gives up on a stalled connection after
-# 30 s; the update and the apt-get command as a whole (a mirror caught in
-# the middle of a sync, say) run again, three times at most.
+# apt retries a download and drops a connection stalled for 30 s; the
+# update and the command as a whole are tried up to three times.
 set -euo pipefail
 
 opts=(

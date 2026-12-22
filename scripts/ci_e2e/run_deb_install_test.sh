@@ -7,8 +7,7 @@
 # Run only on a disposable host with systemd (a CI runner): the test installs
 # and purges packages, starts mqvpn-server on UDP 10443, changes iptables and
 # sysctls, adds a dummy interface, and enables an mqvpn-client@ci instance
-# that runs a sleep. The numbers in the phase names are the assertion numbers
-# of the packaging plan.
+# that runs a sleep. The numbers in the phase names are assertion IDs.
 #
 # Usage: sudo scripts/ci_e2e/run_deb_install_test.sh DEB_DIR OLD_MQVPN_DEB
 #   DEB_DIR        the three debs of this build
