@@ -38,6 +38,7 @@
 #include "mqvpn_bind_posix.h"
 #include "mqvpn_internal.h"
 #include "mqvpn_server_internal.h"
+#include "mqvpn_conn_settings.h"
 #include "dgram_ctx.h"
 #include <xquic/xquic.h>
 
@@ -3579,7 +3580,7 @@ TEST(server_status_lists_live_paths_after_path_churn)
  * Every remove/add of a path (a WAN that failed and came back) takes a new
  * path ID, closed paths keep theirs until the connection ends, and the
  * server grants more on PATHS_BLOCKED (8 at a time) only up to its lifetime
- * cap (max_path_id_grant_max_value, 128). Past the cap the re-added path can
+ * cap (MQVPN_MAX_PATH_ID_GRANT, 255). Past the cap the re-added path can
  * never be created on this connection, so the client must reconnect for it
  * to join a new one; while a grant is merely on its way it must not. */
 
@@ -3688,22 +3689,24 @@ status_churn_teardown(status_churn_t *f)
 
 /* Past the server's cap: the path, tried once more 15 s after the first
  * refusal, is refused again, the client reconnects, and the path joins the
- * new connection. Both ends start at 128 path IDs so the cap is reached
- * without grant round trips. */
+ * new connection. Both ends start at 128 path IDs, the most InitMaxPathId
+ * allows; grants take the rest up to the cap. The cap must end the grant
+ * below xquic's own path limit, or the last path is refused as a failed
+ * creation and the client never reconnects. */
 TEST(client_reconnects_when_path_ids_run_out)
 {
     status_churn_t f;
     status_churn_setup(&f, 128);
 
     int cycles = 0;
-    for (; cycles < 200; cycles++) {
+    for (; cycles < 400; cycles++) {
         status_churn_remove_path(&f);
         status_churn_open_path(&f, 1);
         /* No path ID left: the path stays out (it would be up within ms). */
         if (!status_churn_pump_until_active(&f, 2, 2000)) break;
     }
     /* Paths 0 and 1 plus one ID per cycle: the cycle that found none. */
-    ASSERT_EQ(cycles, 127);
+    ASSERT_EQ(cycles, MQVPN_MAX_PATH_ID_GRANT - 1);
     ASSERT_EQ(g_cli_tunnel_ready_called, 1);
 
     /* No grant comes: the path is refused again 15 s later, the client
@@ -3786,12 +3789,12 @@ TEST(client_forgets_a_refusal_when_no_path_waits)
     status_churn_setup(&f, 128);
 
     int cycles = 0;
-    for (; cycles < 200; cycles++) {
+    for (; cycles < 400; cycles++) {
         status_churn_remove_path(&f);
         status_churn_open_path(&f, 1);
         if (!status_churn_pump_until_active(&f, 2, 2000)) break;
     }
-    ASSERT_EQ(cycles, 127);
+    ASSERT_EQ(cycles, MQVPN_MAX_PATH_ID_GRANT - 1);
     status_churn_remove_path(&f);
 
     uint64_t removed_us = mqvpn_clock_us();
@@ -3820,12 +3823,12 @@ TEST(client_reconnects_when_a_retrying_path_runs_out_of_path_ids)
     status_churn_setup(&f, 128);
 
     int cycles = 0;
-    for (; cycles < 200; cycles++) {
+    for (; cycles < 400; cycles++) {
         status_churn_remove_path(&f);
         status_churn_open_path(&f, 1);
         if (!status_churn_pump_until_active(&f, 2, 2000)) break;
     }
-    ASSERT_EQ(cycles, 127);
+    ASSERT_EQ(cycles, MQVPN_MAX_PATH_ID_GRANT - 1);
     ASSERT_EQ(
         mqvpn_client_apply_path_activation_failure(f.cli, f.ph[1], mqvpn_clock_us()), 0);
 
@@ -3848,12 +3851,12 @@ TEST(client_reconnects_when_path_ids_run_out_and_its_close_cannot_be_sent)
     status_churn_setup(&f, 128);
 
     int cycles = 0;
-    for (; cycles < 200; cycles++) {
+    for (; cycles < 400; cycles++) {
         status_churn_remove_path(&f);
         status_churn_open_path(&f, 1);
         if (!status_churn_pump_until_active(&f, 2, 2000)) break;
     }
-    ASSERT_EQ(cycles, 127);
+    ASSERT_EQ(cycles, MQVPN_MAX_PATH_ID_GRANT - 1);
 
     /* Path 0's socket now fails every send to the IPv4 server (ENETUNREACH). */
     int dead = socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK, 0);
@@ -3884,12 +3887,12 @@ TEST(client_keeps_connection_when_the_refused_path_goes_before_the_watchdog)
     status_churn_setup(&f, 128);
 
     int cycles = 0;
-    for (; cycles < 200; cycles++) {
+    for (; cycles < 400; cycles++) {
         status_churn_remove_path(&f);
         status_churn_open_path(&f, 1);
         if (!status_churn_pump_until_active(&f, 2, 2000)) break;
     }
-    ASSERT_EQ(cycles, 127);
+    ASSERT_EQ(cycles, MQVPN_MAX_PATH_ID_GRANT - 1);
     /* The refused path waits on its retry timer, its first retry pushed a
      * minute out, so nothing tries it before the reactivation below. */
     uint64_t refused_us = mqvpn_clock_us();
@@ -3923,12 +3926,12 @@ TEST(client_gives_a_path_added_back_before_the_next_tick_its_own_wait)
     status_churn_setup(&f, 128);
 
     int cycles = 0;
-    for (; cycles < 200; cycles++) {
+    for (; cycles < 400; cycles++) {
         status_churn_remove_path(&f);
         status_churn_open_path(&f, 1);
         if (!status_churn_pump_until_active(&f, 2, 2000)) break;
     }
-    ASSERT_EQ(cycles, 127);
+    ASSERT_EQ(cycles, MQVPN_MAX_PATH_ID_GRANT - 1);
     /* The refusal came about 2 s ago; stay clear of its 15 s. */
     uint64_t start_us = mqvpn_clock_us();
     while (mqvpn_clock_us() - start_us < 11000000)
@@ -3957,12 +3960,12 @@ TEST(client_keeps_connection_when_a_path_id_turns_usable_before_the_watchdog)
     status_churn_setup(&f, 128);
 
     int cycles = 0;
-    for (; cycles < 200; cycles++) {
+    for (; cycles < 400; cycles++) {
         status_churn_remove_path(&f);
         status_churn_open_path(&f, 1);
         if (!status_churn_pump_until_active(&f, 2, 2000)) break;
     }
-    ASSERT_EQ(cycles, 127);
+    ASSERT_EQ(cycles, MQVPN_MAX_PATH_ID_GRANT - 1);
     /* As in client_keeps_connection_when_the_refused_path_goes_before_the_watchdog:
      * the path waits on its retry timer, nothing tries it before the call
      * below. */

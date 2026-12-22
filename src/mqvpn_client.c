@@ -4891,7 +4891,7 @@ mqvpn_client_get_path_fail(const mqvpn_client_t *c, mqvpn_path_handle_t h,
 /* ─── Tick: path ID watchdog ─── */
 
 /* A server grants new path IDs only up to its lifetime cap for the
- * connection (an mqvpn server: max_path_id_grant_max_value = 128), and a
+ * connection (an mqvpn server: MQVPN_MAX_PATH_ID_GRANT, 255), and a
  * closed path keeps its ID until the connection ends, so every remove/add of
  * a path (a WAN that failed and came back) uses one up. Past the cap a path
  * can no longer be added to this connection; reconnect so it can join a new

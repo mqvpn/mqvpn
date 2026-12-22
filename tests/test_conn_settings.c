@@ -65,19 +65,19 @@ test_asymmetry_server_vs_client(void)
     c_off.enable_multipath = false;
     mqvpn_build_conn_settings(&c_off, &cli_mp_off);
 
-    /* Server side: MP always on, grant capped at 64, ping_on absent. */
+    /* Server side: MP always on, ping_on absent. */
     ASSERT_EQ(srv.enable_multipath, 1);
     ASSERT_EQ(srv.mp_ping_on, 1);
-    ASSERT_EQ(srv.max_path_id_grant_max_value, 128);
+    ASSERT_EQ(srv.max_path_id_grant_max_value, MQVPN_MAX_PATH_ID_GRANT);
     ASSERT_EQ(srv.ping_on, 0);
     ASSERT_EQ(srv.enable_stream_rate_limit, 0);
     ASSERT_EQ(srv.init_recv_window, 0);
 
-    /* Client side mp-on: MP gated, ping_on set, no grant cap. */
+    /* Client side mp-on: MP gated, ping_on set, the server's grant cap. */
     ASSERT_EQ(cli_mp_on.enable_multipath, 1);
     ASSERT_EQ(cli_mp_on.mp_ping_on, 1);
     ASSERT_EQ(cli_mp_on.ping_on, 1);
-    ASSERT_EQ(cli_mp_on.max_path_id_grant_max_value, 0);
+    ASSERT_EQ(cli_mp_on.max_path_id_grant_max_value, MQVPN_MAX_PATH_ID_GRANT);
     ASSERT_EQ(cli_mp_on.enable_stream_rate_limit, 1);
     ASSERT_EQ(cli_mp_on.init_recv_window, MQVPN_STREAM_INIT_RECV_WINDOW);
 
@@ -389,7 +389,7 @@ test_server_forces_multipath_regardless_of_input(void)
 
     ASSERT_EQ(cs.enable_multipath, 1);
     ASSERT_EQ(cs.mp_ping_on, 1);
-    ASSERT_EQ(cs.max_path_id_grant_max_value, 128);
+    ASSERT_EQ(cs.max_path_id_grant_max_value, MQVPN_MAX_PATH_ID_GRANT);
     ASSERT_EQ(cs.ping_on, 0); /* server never takes the client keep-alive role */
     return 0;
 }

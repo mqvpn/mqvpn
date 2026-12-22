@@ -256,18 +256,23 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
 
     out->max_body_buf_per_stream = MQVPN_STREAM_BODY_BUF_BYTES;
 
+    /* Both ends grant path IDs up to the same cap. The server's grant is
+     * what the client creates paths against; the client needs the value
+     * too, because xquic mirrors the server's MAX_PATH_ID only up to the
+     * client's own grant cap (128 when unset). */
+    out->max_path_id_grant_max_value = MQVPN_MAX_PATH_ID_GRANT;
+
     /* --- intentional client/server asymmetry (7) ---
      * Each branch documents why these fields differ between sides. Do not
      * collapse without revisiting tests/test_conn_settings.c
      * test_asymmetry_server_vs_client. */
     if (in->is_server) {
         /* server allows multipath unconditionally; client side gates on
-         * cfg->multipath. draft-21 §3.2.1 ¶7 PATHS_BLOCKED auto-grant
-         * (max_path_id_grant_max_value) is server-only because mqvpn's
-         * client is the active path creator. */
+         * cfg->multipath. The draft-21 §3.2.1 ¶7 PATHS_BLOCKED auto-grant
+         * fires only on the server in practice, because mqvpn's client is
+         * the active path creator. */
         out->enable_multipath = 1;
         out->mp_ping_on = 1;
-        out->max_path_id_grant_max_value = 128;
     } else {
         /* client carries the keep-alive role (ping_on=1) and gates MP on
          * cfg->multipath. */

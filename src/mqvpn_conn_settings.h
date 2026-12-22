@@ -41,6 +41,17 @@
 #  define MQVPN_DGRAM_UNSENT_PACKETS 256
 #endif
 
+/* Highest path ID either end grants (xqc_conn_settings_t.
+ * max_path_id_grant_max_value), its lifetime cap for the connection: every
+ * remove/add of a path takes a new ID, and a closed path keeps its own.
+ * xquic refuses a connection's 257th path (XQC_PATH_HARD_CAP counts every
+ * path it created, the first one included), so IDs 0-255 are all a
+ * connection can use. A grant of 256 would let the client take ID 256 and
+ * have xquic refuse the path (-XQC_EMP_CREATE_PATH), which the path ID
+ * watchdog does not take for the end of the grant; at 255 the next path
+ * finds no ID (-XQC_EMP_NO_AVAIL_PATH_ID) and the client reconnects. */
+#define MQVPN_MAX_PATH_ID_GRANT (XQC_PATH_HARD_CAP - 1)
+
 /* STREAM frames a connection may buffer unread, with the hybrid TCP lane on
  * (xqc_conn_settings_t.max_buffered_stream_frames). xquic sizes the
  * connection receive window from it, 512 bytes a frame (mqvpn/xquic#190):
