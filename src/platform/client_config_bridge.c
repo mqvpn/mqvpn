@@ -4,16 +4,10 @@
 /*
  * CLI → library config bridge, shared by every platform run loop.
  *
- * Single source of truth for forwarding the platform-independent
- * mqvpn_client_cfg_t fields into a mqvpn_config_t. Keep ALL common setters
- * here: when this block lived as three per-platform copies, a knob added to
- * one copy could be silently dropped by the others (InitMaxPathId never
- * reached the wire on Windows until the copies were re-synced by hand).
- * tests/test_config_bridge.c pins the forwarding of every field.
- *
- * Platform-only knobs stay at the call sites (Linux: UdpGso — a Linux
- * sendmsg-offload toggle; the other platforms deliberately leave the
- * library default untouched).
+ * Forwards the platform-independent mqvpn_client_cfg_t fields into a
+ * mqvpn_config_t. Keep every common setter here, so no platform can miss one;
+ * tests/test_config_bridge.c checks each field. Platform-only knobs (Linux:
+ * UdpGso) stay at the call sites.
  */
 
 #include "vpn_client.h"

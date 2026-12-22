@@ -17,7 +17,7 @@
 #include "libmqvpn.h"          /* for MQVPN_MAX_PATHS, MQVPN_MAX_USERS */
 #include "user_spec.h"         /* mqvpn_user_spec_t */
 #include "mqvpn_pin.h"         /* MQVPN_PIN_STR_LEN */
-#include "reorder.h"           /* for embedded mqvpn_reorder_config_t (§16.1 INI) */
+#include "reorder.h"           /* for embedded mqvpn_reorder_config_t ([Reorder]) */
 #include "hybrid/classifier.h" /* for embedded mqvpn_hybrid_config_t ([Hybrid]) */
 
 #define MQVPN_CONFIG_MAX_PATHS 8
@@ -96,9 +96,8 @@ typedef struct mqvpn_file_config_s {
     unsigned long long init_max_path_id;
 
     /* [Multipath] Bbr2FastConvergence / Bbr2RttvarCompensation — xquic's two
-     * BBRv2 extensions that mqvpn has always enabled. 1 (default) = enabled,
-     * unchanged; 0 = standard BBRv2 behaviour for that aspect. Ignored
-     * unless CC is bbr2. */
+     * BBRv2 extensions. 1 (default) = on, 0 = standard BBRv2 for that aspect.
+     * Ignored unless CC is bbr2. */
     int bbr2_fast_convergence;
     int bbr2_rttvar_compensation;
 
@@ -112,36 +111,31 @@ typedef struct mqvpn_file_config_s {
     int path_mtu; /* [Interface] PathMTU — 0=default packet size */
     int pmtud;    /* [Interface] PMTUD — discover the path MTU, PathMTU is the cap */
 
-    /* [Reorder] / repeated [ReorderRule] — flow-aware reorder shim (§16.1).
+    /* [Reorder] / repeated [ReorderRule] — flow-aware reorder shim.
      * Seeded with mqvpn_reorder_config_default() in mqvpn_config_defaults(). */
     mqvpn_reorder_config_t reorder;
 
-    /* [Hybrid] — hybrid-mode ingress classifier policy (H1).
+    /* [Hybrid] — hybrid-mode ingress classifier policy.
      * Seeded with mqvpn_hybrid_config_default() in mqvpn_config_defaults(). */
     mqvpn_hybrid_config_t hybrid;
 
-    /* [Advanced] — cross-cutting QUIC transport knobs. recv_rate_limit:
-     * conn-level receive-rate cap in bytes/sec, 0 = library default (off).
-     * CLIENT-ONLY by policy — see mqvpn_conn_settings.c. */
+    /* [Advanced] RecvRateLimit — connection receive-rate cap in bytes/sec,
+     * 0 = off. Client only (see mqvpn_conn_settings_build). */
     uint64_t recv_rate_limit;
 
-    /* [Advanced] UdpGso — Linux TX UDP GSO/batched send; 1 (default) =
-     * engage when the kernel supports it, 0 = per-packet send path. Applies
-     * to both client and server (unlike recv_rate_limit). */
+    /* [Advanced] UdpGso — Linux UDP GSO/batched send; 1 (default) = use it
+     * when the kernel supports it, 0 = one packet per send. Both sides. */
     int udp_gso;
 
-    /* [Advanced] UdpGro — Linux RX UDP GRO (kernel-coalesced receive);
-     * 1 (default) = set SOL_UDP/UDP_GRO on every path/listen socket when the
-     * kernel supports it, 0 = one datagram per recvmsg. Applies to both
-     * client and server. Platform-side only: unlike udp_gso it never crosses
-     * the library ABI. */
+    /* [Advanced] UdpGro — Linux UDP GRO on every path/listen socket;
+     * 1 (default) = on when the kernel supports it, 0 = one datagram per
+     * recvmsg. Both sides; platform-side only, not in the library ABI. */
     int udp_gro;
 
     /* [Advanced] TunOffload — Linux TUN with the virtio header and TSO/USO
-     * reads; 1 (default) = use it when the kernel accepts it, 0 = plain TUN.
-     * TunGro — coalesce TCP and UDP written to that TUN; no effect when
-     * tun_offload is 0. Both apply to client and server and stay
-     * platform-side. */
+     * reads; 1 (default) = on when the kernel accepts it, 0 = plain TUN.
+     * TunGro — coalesce TCP and UDP written to that TUN; needs tun_offload.
+     * Both sides; platform-side only. */
     int tun_offload;
     int tun_gro;
 

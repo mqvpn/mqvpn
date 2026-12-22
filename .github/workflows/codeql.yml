@@ -35,9 +35,8 @@ jobs:
           languages: c-cpp
           queries: security-and-quality
 
-      # xquic is third-party; we don't analyze it. Skipping the traced
-      # build on cache hit is fine — only the mqvpn build below needs to
-      # be CodeQL-traced for analysis.
+      # xquic is not analyzed, so a cache hit may skip its build; only the
+      # mqvpn build below is traced.
       - name: xquic (gcc Release, CodeQL traced on a cache miss)
         uses: ./.github/actions/xquic-gcc-release
 

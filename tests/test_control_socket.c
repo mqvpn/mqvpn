@@ -10,11 +10,9 @@
  * (shape, escaping, the worst-case get_status size bound, the too-large
  * envelope) without sudo/netns.
  *
- * dispatch() is static, so — following the test_reorder_rx / test_tcp_lane
- * idiom — this file #include's the .c directly and satisfies the mqvpn_server_*
- * / mqvpn_* symbols the handlers call with configurable stubs (no mqvpn_server.c
- * linked). Uses an always-active CHECK (not assert()) so a Release build cannot
- * no-op the assertions.
+ * dispatch() is static, so this file #includes the .c and stubs the
+ * mqvpn_server_* / mqvpn_* symbols the handlers call (no mqvpn_server.c
+ * linked). Own CHECK, not assert(): a Release build must not drop the checks.
  */
 
 #include "libmqvpn.h"
@@ -564,12 +562,9 @@ test_get_stats(void)
     CHECK_HAS("\"bytes_tx\":111");
     CHECK_HAS("\"tcp_flows_total\":7");
     CHECK_HAS("\"uptime_sec\":4242");
-    /* Offload counters reach the JSON from BOTH sources: udp_tx_* through
-     * mqvpn_stats_t (the library issues those sends), udp_rx_* from the
-     * platform's transport getter (RX offload never crosses the library ABI).
-     * The get_stats body is a hand-written field-by-field list, so a new
-     * mqvpn_stats_t field silently reads 0 here unless it is added in both
-     * places — that is exactly the failure this pins. */
+    /* udp_tx_* come from mqvpn_stats_t, udp_rx_* from the platform's
+     * transport getter. get_stats lists fields by hand, so a field missing
+     * there would read 0. */
     CHECK_HAS("\"udp_tx_sends\":1234");
     CHECK_HAS("\"udp_tx_datagrams\":5678");
     CHECK_HAS("\"udp_rx_receives\":61");
@@ -670,10 +665,8 @@ test_get_status_reinject_matched_path_id(void)
     CHECK_HAS("\"reinject_tx_bytes\":99999");
 }
 
-/* Alignment semantics (b): a mismatched or wholly absent path_id in the
- * reinject snapshot both emit "reinject_tx_bytes":0 — the field is always
- * present so the JSON shape stays constant regardless of match. Two phases
- * pin the same constant-shape outcome from two different snapshot states. */
+/* A mismatched or absent path_id in the reinject snapshot both give
+ * "reinject_tx_bytes":0: the field is always present. */
 static void
 test_get_status_reinject_mismatched_path_id(void)
 {
@@ -1014,11 +1007,11 @@ test_exact_shapes(void)
     CHECK_EQ_STR(want);
 }
 
-/* The 9th connection gets "too many connections" even when its request is
- * already there when the server accepts it, as with nc, which sends as soon
- * as it connects. Closed with the request unread, the socket used to answer
- * with a reset, which OpenBSD nc sees (POLLERR) before the reply and then
- * drops the reply; it must see the reply and an orderly end instead. */
+/* The 9th connection gets "too many connections" even when its request
+ * arrived before the accept (nc sends as soon as it connects). Closing with
+ * the request unread would send a reset, which OpenBSD nc sees (POLLERR)
+ * before the reply and then drops the reply; it must get the reply and an
+ * orderly end. */
 static void
 test_too_many_connections_reply_survives_an_early_request(void)
 {

@@ -3,7 +3,7 @@
 # Copyright (c) 2026 mp0rta and mqvpn contributors
 # benchmark_multipath_scheduler.sh — Multipath scheduler comprehensive benchmark
 #
-# Compares MinRTT vs WLB across 6 network scenarios including jitter and loss.
+# Compares MinRTT vs WLB across 8 network scenarios including jitter and loss.
 # Collects throughput (Mbps) and retransmissions for each scheduler.
 #
 # Scenarios:

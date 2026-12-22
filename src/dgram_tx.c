@@ -329,7 +329,7 @@ mqvpn_dgram_tx_send(mqvpn_dgram_tx_t *tx, const uint8_t *pkt, size_t len,
         return MQVPN_ERR_ENGINE;
     }
 
-    /* §10.3: only advance the send_flow sequence on a successful datagram. */
+    /* Only advance the send_flow sequence on a successful datagram. */
     if (stamp && tx->gen == gen) mqvpn_reorder_tx_commit(tx->reorder_tx, stamp, now);
     if (dedup) tx->dedup_next_seq++;
 

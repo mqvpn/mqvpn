@@ -2438,7 +2438,7 @@ test_resolve_port_leading_junk(void)
     ASSERT_EQ_INT(rc, -1, "empty port returns -1");
 }
 
-/* ── [Hybrid] section (H1) ──────────────────────────────────────────────── */
+/* ── [Hybrid] section ───────────────────────────────────────────────────── */
 
 static void
 test_hybrid_defaults_when_absent(void)
@@ -2535,10 +2535,9 @@ test_advanced_recv_rate_limit(void)
     unlink(p);
     ASSERT_EQ_INT(cfg.recv_rate_limit == 125000000ULL, 1, "json recv_rate_limit");
 
-    /* Range cap (MQVPN_RECV_RATE_LIMIT_MAX): values above it must be
-     * rejected (warn-and-continue, field keeps its default) — an
-     * over-range rate would overflow xquic's rate x srtt(us) u64 window
-     * product and pin the window at the MINIMUM, the opposite of intent. */
+    /* Values above MQVPN_RECV_RATE_LIMIT_MAX warn and keep the default: they
+     * would overflow xquic's rate x srtt(us) u64 product and pin the window at
+     * its minimum. */
     char over[128];
     snprintf(over, sizeof(over), "[Advanced]\nRecvRateLimit = %llu\n",
              (unsigned long long)MQVPN_RECV_RATE_LIMIT_MAX + 1);
@@ -2711,10 +2710,8 @@ test_hybrid_egress_acl_json(void)
                   "tcp_max_global_flows (json)");
 }
 
-/* [Hybrid] EgressAllow/EgressDeny is a hand-coded repeated key (config.c's
- * SEC_HYBRID case), NOT a cfg_keys[] scalar descriptor row — so this is the
- * only place a v6 entry needs its own parse-path test; there is no
- * scalar-parity row to add alongside it (see the table refactor, PR #185). */
+/* [Hybrid] EgressAllow/EgressDeny is a repeated key parsed in config.c's
+ * SEC_HYBRID case, not a cfg_keys[] row, so no scalar-parity row covers it. */
 static void
 test_hybrid_egress_acl_ini_v6(void)
 {
@@ -3220,10 +3217,8 @@ test_ini_json_scalar_parity(void)
 static void
 test_ini_json_invalid_scalar_parity(void)
 {
-    /* Invalid values must leave the same struct outcome on both surfaces.
-     * (Warnings differ historically; only the resulting struct is pinned.)
-     * Every INI load must return 0: invalid scalars warn-and-continue, they
-     * never fail the load. */
+    /* Invalid values must leave the same struct on both surfaces (warnings may
+     * differ). Every INI load returns 0: invalid scalars warn and continue. */
     mqvpn_file_config_t a, b;
     int rc;
 
@@ -3249,12 +3244,7 @@ test_ini_json_invalid_scalar_parity(void)
     ASSERT_EQ_INT(a.max_clients, 64, "invalid max_clients ini -> 64");
     ASSERT_EQ_INT(b.max_clients, 64, "invalid max_clients json -> 64");
 
-    /* MaxClients PARSE-FAIL → 64 on both sides. NOTE: on the JSON side this
-     * passes against pre-refactor code for a coincidental reason (old code
-     * silently skips the write and the default happens to be 64); after A3
-     * the table writes the 64 fallback explicitly + warns (accepted
-     * deviation (2) in the plan background). The struct outcome is pinned
-     * either way, so this block stays in the A1 listing unconditionally. */
+    /* MaxClients parse failure → 64 on both sides. */
     p = write_tmp("[Auth]\nMaxClients = abc\n");
     mqvpn_config_defaults(&a);
     rc = mqvpn_config_load(&a, p);
@@ -3418,11 +3408,9 @@ test_user_spec_mistyped_ip_fails_load(void)
     ASSERT_EQ_STR(cfg.users[0].ip, "10.0.0.9", "INI spaced fixed IP");
 }
 
-/* Table-driven round-trip test over MQVPN_SCHED_LIST / MQVPN_CC_LIST
- * (src/mqvpn_sched_names.h): every row must survive from_name(name) ==
- * enum and to_name(enum) == name. This is the mechanical parity check the
- * X-macro table exists for — a future row addition/removal is exercised
- * here automatically without editing this test. */
+/* Every row of MQVPN_SCHED_LIST / MQVPN_CC_LIST (src/mqvpn_sched_names.h)
+ * must round-trip through from_name and to_name; new rows are covered
+ * automatically. */
 static void
 test_sched_cc_name_roundtrip(void)
 {
