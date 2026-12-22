@@ -3,9 +3,14 @@ name: Formal
 # The TLA+ models, the transition oracle generated from them, and the CBMC
 # harnesses (formal/README.md). The exhaustive oracle test itself
 # (test_path_slot_oracle) is a unit test and runs with ctest in ci.yml's
-# build, sanitizer, msan and hybrid-egress-off jobs, as is the client-glue
-# test (test_path_slot_mbt); this workflow checks the models and catches an
-# oracle or a trace table that was not regenerated after a model change.
+# build, armhf, sanitizer, msan and hybrid-egress-off jobs, as do the
+# client-glue test (test_path_slot_mbt) and the hand-written path table
+# sequences (test_path_table_seq); this workflow checks the models and
+# catches an oracle or a trace table that was not regenerated after a model
+# change.
+# Of the path table model (MqvpnPathTable.tla) it checks only the two small
+# configurations that run_tlc.sh all includes; the larger ones are run by
+# hand (run_tlc.sh table, table-live and table-deep).
 # Path-filtered: never make it a required check (it stays pending on PRs that
 # do not touch these paths).
 
@@ -81,7 +86,7 @@ jobs:
             exit 1
           fi
 
-      - name: TLC (parse, safety, liveness, oracle, client-glue traces)
+      - name: TLC (parse, safety, liveness, oracle, client-glue traces, small path table)
         env:
           TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
         run: formal/run_tlc.sh all

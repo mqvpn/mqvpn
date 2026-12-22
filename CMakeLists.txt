@@ -1497,6 +1497,24 @@ if(BUILD_TESTING)
     set_target_properties(test_path_slot_mbt PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_path_slot_mbt COMMAND test_path_slot_mbt)
 
+    # Hand-written sequences over several path slots, on the same private
+    # client copy and fake xquic as test_path_slot_mbt.
+    add_executable(test_path_table_seq tests/test_path_table_seq.c tests/mbt_client_tu.c
+        tests/mbt_dgram_tx_tu.c
+        tests/fake_xquic.c tests/fake_transport.c src/path_state_machine.c
+        ${MBT_LIB_SOURCES} ${MQVPN_BIND_SOURCES})
+    target_include_directories(test_path_table_seq PRIVATE ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    target_link_libraries(test_path_table_seq ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB}
+        pthread dl m stdc++)
+    if(MQVPN_HYBRID_TCP_LANE_BUILD)
+        target_link_libraries(test_path_table_seq lwip_core)
+        target_compile_definitions(test_path_table_seq PRIVATE MQVPN_HYBRID_TCP_LANE_ENABLED)
+    endif()
+    target_compile_options(test_path_table_seq PRIVATE -UNDEBUG)
+    set_target_properties(test_path_table_seq PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_path_table_seq COMMAND test_path_table_seq)
+
     # Server API test (links libmqvpn + xquic)
     add_executable(test_server tests/test_server.c tests/fake_transport.c)
     target_link_libraries(test_server mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
