@@ -1155,7 +1155,7 @@ The table adds:
   never ends, where nothing reads the mark;
 - the peer keeps granting path ids (`EnvIdGrant`); with `EnvIdReady`
   below, this replaces the one-slot model's fair `EnvMpReady`. The mqvpn
-  server stops at 128 (see Scope), far above the 6 that the configurations
+  server stops at 255 (see Scope), far above the 6 that the configurations
   use. Runs where the peer grants none are explored too (`mpCredit`
   false). A server that stops granting part way leads, with reconnect on,
   to the path ID watchdog's close, once a refusal comes 15 s or more after
@@ -1418,9 +1418,9 @@ count, for example that the ready notification is armed again
   - the server's limit on path ids. The model's peer grants them without
     end (`EnvIdGrant` is fair), but the mqvpn server raises the limit 8 at
     a time, when the client reports itself blocked (PATHS_BLOCKED, at most
-    once per PTO), and stops at 128 (`max_path_id_grant_max_value`, set in
+    once per PTO), and stops at 255 (`MQVPN_MAX_PATH_ID_GRANT`, set in
     `mqvpn_build_conn_settings`). A connection never uses a path id twice,
-    so once its paths have used every id up to 128, it can create no path
+    so once its paths have used every id up to 255, it can create no path
     until a reconnect, which the path ID watchdog starts on a refusal
     `PATH_ID_GRANT_TIMEOUT_US` (15 s) or more after the first one when
     reconnect is on. The configurations allow 6 ids per connection and

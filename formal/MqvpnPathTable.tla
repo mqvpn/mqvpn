@@ -1168,7 +1168,7 @@ Spec == Init /\ [][Next]_vars
 \* receive path, where the ready check runs in the same engine pass as the
 \* packet that makes a path id usable; formal/README.md names the
 \* exceptions. The mqvpn server's grants are bounded (it raises the
-\* path-id limit to 128 at most), far above the ids used here. A server
+\* path-id limit to 255 at most), far above the ids used here. A server
 \* that stops granting does not leave the client waiting for good: once a
 \* refusal comes PATH_ID_GRANT_TIMEOUT_US or more after the first (the
 \* watchdog's own retry, or a later retry-timer or manual attempt),
