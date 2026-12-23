@@ -12,6 +12,7 @@
 /* Physical slots: load <= 0.5, so a probe always meets an empty slot. */
 #define RTX_SLOTS       (2 * RTX_CAP)
 #define RTX_LAG         250000u   /* us a path may queue beyond the least-queued one */
+#define RTX_PROBE_IV    500000u   /* us between probes of a left-out path */
 #define RTX_RTT_UNKNOWN 10000000u /* us: at or above, no min RTT sample (UINT32_MAX) */
 /* us per rate bucket; the last complete bucket estimates the current rate */
 #define RTX_RATE_BUCKET 100000u
@@ -120,6 +121,9 @@ typedef struct {
     uint64_t acked;            /* copies acked since the judgement window start */
     uint64_t est_bw, inflight; /* bytes/s (congestion estimate), bytes in flight */
     int hit;                   /* select left it out in the window */
+    int left;                  /* select leaves it out, since left_us */
+    uint64_t left_us;          /* or since its last probe */
+    int probe;                 /* a probe is due (take_probes) */
 } rtx_path_t;
 
 struct mqvpn_redundant_tx_s {
@@ -233,6 +237,7 @@ void
 mqvpn_redundant_tx_detach_path(mqvpn_redundant_tx_t *t, int path)
 {
     if (!t || !path_ok(path)) return;
+    t->path[path].probe = 0;
     /* outstanding counts exactly the copies with b == path, so an idle slot
      * (the common call) needs no scan. shortcut: a real detach scans the whole
      * table; index copies per path if detaches become frequent. */
@@ -318,17 +323,46 @@ mqvpn_redundant_tx_select(mqvpn_redundant_tx_t *t, const int *usable, int n_usab
     if (best < 0) return 0;
     /* copies more than RTX_LAG behind another path's rarely arrive in time to fill a
      * loss, and if that path drops, every fresh packet waits behind them */
+    /* A left-out path is due a probe every RTX_PROBE_IV. Its oldest copies may be
+     * dead (sent while the link was down): xquic resolves them only once
+     * something sent later on that path is acked, and select alone would never
+     * send it anything, leaving the path out until xquic's own backed-off probe.
+     * The probe is a PING outside the congestion window, which the dead copies
+     * may still fill: a copy would wait behind them. */
     int n = 0;
     for (int i = 0; i < n_usable; i++) {
         int p = usable[i];
         if (!path_ok(p)) continue;
-        if (q[best] > RTX_LAG ? p == best : q[p] <= q[best] + RTX_LAG)
+        rtx_path_t *pp = &t->path[p];
+        if (q[best] > RTX_LAG ? p == best : q[p] <= q[best] + RTX_LAG) {
             out[n++] = p;
-        else
-            t->path[p].hit = 1;
+            pp->left = 0;
+            continue;
+        }
+        pp->hit = 1;
+        if (!pp->left || now_us < pp->left_us) {
+            pp->left = 1;
+            pp->left_us = now_us;
+        } else if (now_us - pp->left_us >= RTX_PROBE_IV) {
+            pp->probe = 1;
+            pp->left_us = now_us;
+        }
     }
     int room = RTX_CAP - t->copies.n;
     return n < room ? n : room;
+}
+
+int
+mqvpn_redundant_tx_take_probes(mqvpn_redundant_tx_t *t, int *out)
+{
+    if (!t || !out) return 0;
+    int n = 0;
+    for (int p = 0; p < MQVPN_MAX_PATHS; p++) {
+        if (!t->path[p].probe) continue;
+        t->path[p].probe = 0;
+        out[n++] = p;
+    }
+    return n;
 }
 
 /* Count one original toward the stream rate: the whole second and the 100 ms bucket. */

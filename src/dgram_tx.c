@@ -181,6 +181,19 @@ tx_usable_paths(mqvpn_dgram_tx_t *tx, int *out, uint64_t *path_id)
     return n;
 }
 
+/* Probe each path select has left out long enough (mqvpn_redundant_tx_select):
+ * its oldest copies may have been sent while its link was down, and only
+ * something acked later on that path resolves them. Not under the test seam. */
+static void
+tx_send_probes(mqvpn_dgram_tx_t *tx, const uint64_t *path_id)
+{
+    int probe[MQVPN_MAX_PATHS];
+    int np = mqvpn_redundant_tx_take_probes(tx->redundant_tx, probe);
+    if (tx->test_send || !tx->ops->probe_path) return;
+    for (int i = 0; i < np; i++)
+        tx->ops->probe_path(tx->owner, path_id[probe[i]]);
+}
+
 /* Send one framed redundant packet on every selected path. Returns 1 when at
  * least one copy was accepted (counted), -1 when xquic took none and there is
  * no queue, 0 to fall back to the ordinary send. */
@@ -213,6 +226,7 @@ tx_send_redundant(mqvpn_dgram_tx_t *tx, const uint8_t *frame, size_t n, uint64_t
         }
     }
     mqvpn_redundant_tx_commit(tx->redundant_tx, ids, paths, accepted, now, n);
+    if (nu) tx_send_probes(tx, path_id);
     if (accepted) {
         (*tx->sent_total)++;
         return 1;

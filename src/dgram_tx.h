@@ -28,8 +28,9 @@
 #include "redundant_tx.h"
 #include "dgram_fq.h"
 
-/* paths and send_ptb serve redundant copies only: an owner that never sends
- * one (redundant always 0, no mqvpn_dgram_tx_refresh) may leave them NULL. */
+/* paths, send_ptb and probe_path serve redundant copies only: an owner that
+ * never sends one (redundant always 0, no mqvpn_dgram_tx_refresh) may leave
+ * them NULL. */
 typedef struct mqvpn_dgram_tx_ops_s {
     /* Fills xqc_path_id[i] and live[i] for each path slot (live: a redundant
      * copy may use it) and returns the slot count. Called for redundant
@@ -40,6 +41,10 @@ typedef struct mqvpn_dgram_tx_ops_s {
     void (*send_ptb)(void *owner, uint8_t ip_ver, size_t mtu, const uint8_t *pkt,
                      size_t len);
     void (*log)(void *owner, mqvpn_log_level_t level, const char *msg);
+    /* Send a PING outside the congestion window on xquic path xqc_path_id
+     * (xqc_conn_probe_path), for a path redundant copies have left out
+     * (mqvpn_redundant_tx_take_probes). NULL: no probes. */
+    void (*probe_path)(void *owner, uint64_t xqc_path_id);
 } mqvpn_dgram_tx_ops_t;
 
 typedef struct mqvpn_dgram_tx_s {
