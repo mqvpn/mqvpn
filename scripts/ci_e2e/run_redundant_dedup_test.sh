@@ -35,6 +35,19 @@
 #                 and multipath.redundant_resumed. Prints the time to each.
 #                 Opt-in (MQVPN_E2E_PAUSE=1), not in CI: over 20 local runs
 #                 (sanitizer build) the time to the pause ranged from 3 s to 94 s.
+#   7. download   Download copies: numbered UDP server -> client.
+#                 Both logs carry the mqvpn-redundant-ports markers,
+#                 duplicate == 0, and the client's closing line reports
+#                 duplicates dropped > 0 (the copies were sent and removed).
+#   8. path_drop  numbered UDP both ways at once while path 0 (the one
+#                 the connection started on) goes silent (100% loss, link up)
+#                 for P8_OUTAGE_SECS, then comes back. Both directions:
+#                 duplicate == 0, missing <= P8_MAX_MISS, the server's
+#                 dedup_too_old == 0, and path 0 carries copies again within
+#                 P8_RECOVER_SECS: in a 0.5 s window the far end of path 0
+#                 receives at least half the bytes the far end of path 1 does.
+#                 Bytes, not packets: UDP GSO/GRO batch many datagrams per skb.
+#                 Prints the loss and the time to recover.
 #
 # MQVPN_E2E_SKIP_PHASES="2 4" skips scenarios by number.
 #
@@ -91,6 +104,15 @@ P6_NETEM="${P6_NETEM:-limit 100}"
 # scenario is opt-in; the load (iperf3 -t 120) runs at most this long.
 P6_PAUSE_SECS="${P6_PAUSE_SECS:-120}"
 P6_RESUME_SECS="${P6_RESUME_SECS:-15}"
+# Scenario 8: rate and length of each direction's stream, when path 0 goes
+# silent and for how long, the loss allowed (default 0.1% of the stream) and
+# how long path 0 may take to carry copies again after it returns.
+P8_PPS="${P8_PPS:-1000}"
+P8_SECS="${P8_SECS:-30}"
+P8_CUT_AT="${P8_CUT_AT:-5}"
+P8_OUTAGE_SECS="${P8_OUTAGE_SECS:-10}"
+P8_MAX_MISS="${P8_MAX_MISS:-$(( P8_PPS * P8_SECS / 1000 ))}"
+P8_RECOVER_SECS="${P8_RECOVER_SECS:-15}"
 
 cleanup() {
     local _rc=$?
@@ -302,6 +324,42 @@ send_numbered() {
         return 1
     fi
     return 0
+}
+
+# send_numbered_down <tag> <count> <size> <pps>
+# As send_numbered, the other way: receiver on the client's tunnel address,
+# sender in the server namespace. Sets R_RECV, R_MISS and R_DUP.
+send_numbered_down() {
+    local tag="$1" count="$2" size="$3" pps="$4"
+    local out="${LOG_DIR}/${tag}_recv.out" err="${LOG_DIR}/${tag}_recv.err"
+    local sent="${LOG_DIR}/${tag}_send.out" cip
+    cip=$(ip netns exec "$NS_CLIENT" ip -4 -o addr show |
+        awk '$4 ~ /^10\.0\.0\./ { split($4, a, "/"); print a[1]; exit }')
+    if [[ -z "$cip" ]]; then
+        echo "  ERROR: no tunnel address in the client namespace"
+        return 1
+    fi
+    ip netns exec "$NS_CLIENT" python3 "$SEQGEN" recv --port "$UDP_PORT" \
+        --count "$count" --bind "$cip" --idle 3 --timeout $(( 2 * count / pps + 60 )) \
+        >"$out" 2>"$err" &
+    local rpid=$!
+    if ! wait_for 10 grep -F "ready" "$err"; then
+        echo "  ERROR: receiver never became ready"; cat "$err"
+        kill "$rpid" 2>/dev/null || true
+        return 1
+    fi
+    ip netns exec "$NS_SERVER" python3 "$SEQGEN" send --dst "$cip" --port "$UDP_PORT" \
+        --count "$count" --size "$size" --pps "$pps" >"$sent" 2>&1 || {
+        echo "  ERROR: sender failed: $(cat "$sent")"; kill "$rpid" 2>/dev/null; return 1; }
+    wait "$rpid" || { echo "  ERROR: receiver failed: $(cat "$err")"; return 1; }
+    local line
+    line=$(cat "$out")
+    echo "  sender:   $(cat "$sent")"
+    echo "  receiver: $line"
+    R_RECV=$(kv "$line" received)
+    R_MISS=$(kv "$line" missing)
+    R_DUP=$(kv "$line" duplicate)
+    (( R_RECV >= 0 && R_MISS >= 0 && R_DUP >= 0 ))
 }
 
 # expect_marker <file> <fixed string> <what>
@@ -627,6 +685,196 @@ test_pause() {
     return "$rc"
 }
 
+# --- Scenario 7: download copies ---
+
+test_download() {
+    local rc=0
+    setup_tunnel download "$BASE_A" "$BASE_B" "$S_INI_DEFAULT" "$C_INI_ON" || rc=1
+    if (( rc == 0 )); then
+        expect_marker "$SLOG" "download copies on every path: ports=all" server || rc=1
+        expect_marker "$CLOG" "server sends download copies on every path" client || rc=1
+        send_numbered_down download "$COUNT_SMALL" 100 "$PPS_SMALL" || rc=1
+        if (( rc == 0 && R_DUP != 0 )); then
+            echo "  FAIL: duplicate=$R_DUP with download copies, expected 0"
+            rc=1
+        fi
+        if (( rc == 0 && R_MISS > 2 )); then
+            echo "  FAIL: missing=$R_MISS, expected <= 2"
+            rc=1
+        fi
+    fi
+    teardown_tunnel download
+    if (( rc == 0 )); then
+        local dd
+        dd=$(grep -oE "download copies: delivered=[0-9]+ duplicates dropped=[0-9]+" "$CLOG" |
+            tail -1 | sed -E 's/.*dropped=//')
+        echo "  client: duplicates dropped=${dd:-none}"
+        if [[ -z "$dd" ]] || (( dd <= 0 )); then
+            echo "  FAIL: the client removed no download copies"
+            rc=1
+        fi
+    fi
+    return "$rc"
+}
+
+# --- Scenario 8: path 0 goes silent and comes back ---
+
+# rx_bytes of a device inside a namespace
+rx_bytes() {
+    ip netns exec "$1" cat "/sys/class/net/$2/statistics/rx_bytes"
+}
+
+# p8_sample: far-end rx bytes of path 0 and path 1, upload (server side) then
+# download (client side). Sets P8_U0 P8_U1 P8_D0 P8_D1.
+p8_sample() {
+    P8_U0=$(rx_bytes "$NS_SERVER" "$(bench_path_veth_server 0)")
+    P8_U1=$(rx_bytes "$NS_SERVER" "$(bench_path_veth_server 1)")
+    P8_D0=$(rx_bytes "$NS_CLIENT" "$(bench_path_veth_client 0)")
+    P8_D1=$(rx_bytes "$NS_CLIENT" "$(bench_path_veth_client 1)")
+}
+
+# p8_result <file>: parse a seqgen receiver line. Sets R_RECV, R_MISS, R_DUP.
+p8_result() {
+    local line
+    line=$(cat "$1")
+    R_RECV=$(kv "$line" received)
+    R_MISS=$(kv "$line" missing)
+    R_DUP=$(kv "$line" duplicate)
+    (( R_RECV >= 0 && R_MISS >= 0 && R_DUP >= 0 ))
+}
+
+test_path_drop() {
+    local rc=0 count=$(( P8_PPS * P8_SECS ))
+    local cip
+    echo "  path_drop: ${P8_PPS} pps each way for ${P8_SECS} s; path 0 silent at ${P8_CUT_AT} s" \
+         "for ${P8_OUTAGE_SECS} s; allowed loss ${P8_MAX_MISS} per direction"
+    setup_tunnel path_drop "$BASE_A" "$BASE_B" "$S_INI_DEFAULT" "$C_INI_ON" || return 1
+    cip=$(ip netns exec "$NS_CLIENT" ip -4 -o addr show |
+        awk '$4 ~ /^10\.0\.0\./ { split($4, a, "/"); print a[1]; exit }')
+    if [[ -z "$cip" ]]; then
+        echo "  ERROR: no tunnel address in the client namespace"
+        teardown_tunnel path_drop
+        return 1
+    fi
+    local d="${LOG_DIR}/path_drop" tmo=$(( 2 * P8_SECS + 60 ))
+    ip netns exec "$NS_SERVER" python3 "$SEQGEN" recv --port "$UDP_PORT" --count "$count" \
+        --bind "$TUNNEL_SERVER_IP" --idle 3 --timeout "$tmo" >"${d}_up.out" 2>"${d}_up.err" &
+    local urpid=$!
+    ip netns exec "$NS_CLIENT" python3 "$SEQGEN" recv --port "$UDP_PORT" --count "$count" \
+        --bind "$cip" --idle 3 --timeout "$tmo" >"${d}_down.out" 2>"${d}_down.err" &
+    local drpid=$!
+    if ! wait_for 10 grep -F "ready" "${d}_up.err" || ! wait_for 10 grep -F "ready" "${d}_down.err"; then
+        echo "  ERROR: a receiver never became ready"
+        kill "$urpid" "$drpid" 2>/dev/null
+        teardown_tunnel path_drop
+        return 1
+    fi
+    ip netns exec "$NS_CLIENT" python3 "$SEQGEN" send --dst "$TUNNEL_SERVER_IP" --port "$UDP_PORT" \
+        --count "$count" --size 100 --pps "$P8_PPS" >"${d}_up.send" 2>&1 &
+    local uspid=$!
+    ip netns exec "$NS_SERVER" python3 "$SEQGEN" send --dst "$cip" --port "$UDP_PORT" \
+        --count "$count" --size 100 --pps "$P8_PPS" >"${d}_down.send" 2>&1 &
+    local dspid=$!
+
+    # Before the cut: path 0 must be carrying copies both ways.
+    sleep $(( P8_CUT_AT - 1 ))
+    local a_u0 a_u1 a_d0 a_d1
+    p8_sample; a_u0=$P8_U0; a_u1=$P8_U1; a_d0=$P8_D0; a_d1=$P8_D1
+    sleep 1
+    p8_sample
+    local bu0=$(( P8_U0 - a_u0 )) bu1=$(( P8_U1 - a_u1 )) bd0=$(( P8_D0 - a_d0 )) bd1=$(( P8_D1 - a_d1 ))
+    echo "  before the cut, bytes per second received on path 0 / path 1:" \
+         "upload $bu0 / $bu1, download $bd0 / $bd1"
+    if (( 2 * bu0 < bu1 || 2 * bd0 < bd1 || bu1 == 0 || bd1 == 0 )); then
+        echo "  FAIL: path 0 was not carrying copies before the cut"
+        rc=1
+    fi
+
+    apply_path_netem 0 "${BASE_A} loss 100%" || rc=1
+    echo "  path 0 silent"
+    sleep 1   # packets already inside netem's delay still land
+    p8_sample; a_u0=$P8_U0; a_d0=$P8_D0
+    sleep $(( P8_OUTAGE_SECS - 1 ))
+    p8_sample
+    echo "  bytes received on path 0 during the rest of the outage: upload $(( P8_U0 - a_u0 ))," \
+         "download $(( P8_D0 - a_d0 ))"
+    if (( P8_U0 != a_u0 || P8_D0 != a_d0 )); then
+        echo "  FAIL: path 0 still delivered during the outage (the cut did not take)"
+        rc=1
+    fi
+    apply_path_netem 0 "$BASE_A" || rc=1
+    echo "  path 0 back"
+
+    # Recovery: the end of the first 0.5 s window in which the far end of
+    # path 0 receives at least half the bytes path 1 does, per direction.
+    local t0 now up_ms="" down_ms="" pu0 pu1 pd0 pd1
+    t0=$(date +%s%3N)
+    p8_sample; pu0=$P8_U0; pu1=$P8_U1; pd0=$P8_D0; pd1=$P8_D1
+    while :; do
+        sleep 0.5
+        now=$(date +%s%3N)
+        p8_sample
+        if [[ -z "$up_ms" ]] && (( P8_U1 > pu1 && 2 * (P8_U0 - pu0) >= P8_U1 - pu1 )); then
+            up_ms=$(( now - t0 ))
+        fi
+        if [[ -z "$down_ms" ]] && (( P8_D1 > pd1 && 2 * (P8_D0 - pd0) >= P8_D1 - pd1 )); then
+            down_ms=$(( now - t0 ))
+        fi
+        pu0=$P8_U0; pu1=$P8_U1; pd0=$P8_D0; pd1=$P8_D1
+        [[ -n "$up_ms" && -n "$down_ms" ]] && break
+        (( now - t0 >= P8_RECOVER_SECS * 1000 )) && break
+    done
+    echo "  path 0 carries copies again: upload after ${up_ms:-never} ms, download after ${down_ms:-never} ms" \
+         "(0.5 s sampling)"
+    if [[ -z "$up_ms" || -z "$down_ms" ]]; then
+        echo "  FAIL: path 0 not carrying copies within ${P8_RECOVER_SECS} s of coming back"
+        rc=1
+    fi
+
+    wait "$uspid"; wait "$dspid"
+    wait "$urpid" || { echo "  ERROR: upload receiver failed: $(cat "${d}_up.err")"; rc=1; }
+    wait "$drpid" || { echo "  ERROR: download receiver failed: $(cat "${d}_down.err")"; rc=1; }
+    echo "  upload sender:   $(cat "${d}_up.send")"
+    echo "  download sender: $(cat "${d}_down.send")"
+    local dropped too_old
+    dropped=$(server_stat dedup_dropped) || dropped=-1
+    too_old=$(server_stat dedup_too_old) || too_old=-1
+    local dir
+    for dir in up down; do
+        if ! p8_result "${d}_${dir}.out"; then
+            echo "  ERROR: unparseable ${dir} receiver output: '$(cat "${d}_${dir}.out")'"
+            rc=1
+            continue
+        fi
+        echo "  ${dir}load: received=$R_RECV missing=$R_MISS duplicate=$R_DUP"
+        if (( R_DUP != 0 )); then
+            echo "  FAIL: ${dir}load duplicate=$R_DUP, expected 0"
+            rc=1
+        fi
+        if (( R_MISS > P8_MAX_MISS )); then
+            echo "  FAIL: ${dir}load missing=$R_MISS, above P8_MAX_MISS=$P8_MAX_MISS"
+            rc=1
+        fi
+    done
+    echo "  server: dedup_dropped=$dropped dedup_too_old=$too_old"
+    if (( too_old != 0 )); then
+        echo "  FAIL: dedup_too_old=$too_old, expected 0"
+        rc=1
+    fi
+    teardown_tunnel path_drop
+    local dl
+    dl=$(grep -oE "download copies: delivered=[0-9]+ duplicates dropped=[0-9]+ too old=[0-9]+" "$CLOG" | tail -1)
+    echo "  client: ${dl:-no download copy line}"
+    if [[ -z "$dl" ]]; then
+        echo "  FAIL: the client logged no download copy counts"
+        rc=1
+    elif [[ "${dl##*too old=}" != "0" ]]; then
+        echo "  FAIL: the client dropped download copies as too old"
+        rc=1
+    fi
+    return "$rc"
+}
+
 maybe_run() {
     local n="$1"; shift
     if [[ "$SKIP_PHASES" == *" $n "* ]]; then
@@ -665,6 +913,8 @@ maybe_run 3 "scenario 3 server_off — client falls back to copies"   test_serve
 maybe_run 4 "scenario 4 stress — window under delay gap and loss"   test_stress
 maybe_run 5 "scenario 5 ipv6_mtu — dedup off, tunnel stays up"      test_ipv6_mtu
 maybe_run 6 "scenario 6 pause — copies stop and resume, reported by the endpoint" test_pause
+maybe_run 7 "scenario 7 download — server copies, client keeps one"  test_download
+maybe_run 8 "scenario 8 path_drop — path 0 silent then back, both ways" test_path_drop
 
 echo ""
 echo "================================================================"

@@ -109,6 +109,20 @@ struct svr_conn_s {
     uint64_t dedup_dropped_cnt;
     uint64_t dedup_too_old_cnt;
 
+    /* Download copies [DD §17]: tx.redundant_tx (with tx.dedup_on) exists
+     * while the tunnel negotiated mqvpn-dedup and the client asked with
+     * mqvpn-redundant-ports; freed with the session. Copies go to UDP from
+     * down_ports (none: all UDP). Copy slot i carries xquic path
+     * down_path_id[i] while down_live[i], refreshed from the connection's
+     * stats at most every 100 ms, at once after a path came or went
+     * (down_paths_us = 0): the server does not manage paths. */
+    uint16_t down_ports[MQVPN_REDUNDANT_MAX_PORTS];
+    int down_n_ports;
+    uint64_t down_paths_us;
+    uint64_t down_path_id[MQVPN_MAX_PATHS];
+    int down_live[MQVPN_MAX_PATHS];
+    int down_n_slots;
+
     /* Whether a client request already swapped the scheduler this connection
      * runs, tx.sched (at most one swap per connection). Per connection: NOT
      * reset by svr_session_release, so a re-established tunnel keeps both. */
@@ -432,8 +446,80 @@ svr_tx_log(void *owner, mqvpn_log_level_t level, const char *msg)
     server_log(((svr_conn_t *)owner)->server, level, "%s", msg);
 }
 
-/* The server sends no redundant copies, so paths and send_ptb stay NULL. */
+/* Download copies [DD §17]: the connection's active paths that are neither
+ * standby nor frozen, each kept in the copy slot it had. */
+static void
+svr_down_paths_update(svr_conn_t *conn, uint64_t now)
+{
+    if (conn->down_paths_us && now - conn->down_paths_us < 100000) return;
+    conn->down_paths_us = now ? now : 1;
+    xqc_conn_stats_t st = xqc_conn_get_stats(conn->server->engine, &conn->cid);
+    int keep[MQVPN_MAX_PATHS] = {0};
+    uint64_t fresh[MQVPN_MAX_PATHS];
+    int n_fresh = 0;
+    for (uint32_t i = 0; i < st.paths_info_count; i++) {
+        const xqc_path_metrics_t *pm = &st.paths_info[i];
+        if (pm->path_state != MQVPN_XQC_PATH_STATE_ACTIVE ||
+            pm->path_app_status == XQC_APP_PATH_STATUS_STANDBY ||
+            pm->path_app_status == XQC_APP_PATH_STATUS_FROZEN)
+            continue;
+        int slot = -1;
+        for (int j = 0; j < conn->down_n_slots; j++)
+            if (conn->down_live[j] && conn->down_path_id[j] == pm->path_id) slot = j;
+        if (slot >= 0)
+            keep[slot] = 1;
+        else if (n_fresh < MQVPN_MAX_PATHS)
+            fresh[n_fresh++] = pm->path_id;
+    }
+    free(st.paths_info);
+    for (int j = 0; j < conn->down_n_slots; j++)
+        if (!keep[j]) conn->down_live[j] = 0;
+    for (int k = 0, j = 0; k < n_fresh; k++) {
+        while (j < MQVPN_MAX_PATHS && conn->down_live[j])
+            j++;
+        if (j == MQVPN_MAX_PATHS) break;
+        conn->down_live[j] = 1;
+        conn->down_path_id[j] = fresh[k];
+        if (j >= conn->down_n_slots) conn->down_n_slots = j + 1;
+    }
+}
+
+static int
+svr_tx_paths(void *owner, uint64_t *xqc_path_id, int *live)
+{
+    svr_conn_t *conn = owner;
+    svr_down_paths_update(conn, now_us());
+    for (int i = 0; i < conn->down_n_slots; i++) {
+        xqc_path_id[i] = conn->down_path_id[i];
+        live[i] = conn->down_live[i];
+    }
+    return conn->down_n_slots;
+}
+
+/* A queued download copy no longer fits: a Packet Too Big back to the TUN
+ * side, as for a packet too big to send at all. */
+static void
+svr_tx_send_ptb(void *owner, uint8_t ip_ver, size_t mtu, const uint8_t *pkt, size_t len)
+{
+    mqvpn_server_t *s = ((svr_conn_t *)owner)->server;
+    if (ip_ver == 4) {
+        struct in_addr srv;
+        mqvpn_addr_pool_server_addr(&s->pool, &srv);
+        mqvpn_rgate_send_ptb(&s->ptb_bucket, mqvpn_clock_mono_ms(), 4, /*addr_ok=*/1,
+                             (const uint8_t *)&srv.s_addr, mtu, s->cbs.tun_output,
+                             s->user_ctx, pkt, len);
+    } else {
+        struct in6_addr srv6;
+        mqvpn_addr_pool_server_addr6(&s->pool, &srv6);
+        mqvpn_rgate_send_ptb(&s->ptb_bucket, mqvpn_clock_mono_ms(), 6, /*addr_ok=*/1,
+                             srv6.s6_addr, mtu, s->cbs.tun_output, s->user_ctx, pkt, len);
+    }
+}
+
+/* paths and send_ptb serve download copies [DD §17] only. */
 static const mqvpn_dgram_tx_ops_t svr_tx_ops = {
+    .paths = svr_tx_paths,
+    .send_ptb = svr_tx_send_ptb,
     .log = svr_tx_log,
 };
 
@@ -642,6 +728,7 @@ cb_path_created(xqc_connection_t *conn, const xqc_cid_t *cid, uint64_t path_id,
     (void)conn;
     (void)cid;
     svr_conn_t *sc = (svr_conn_t *)conn_user_data;
+    sc->down_paths_us = 0;
     LOG_I(sc->server, "new path created: path_id=%" PRIu64, path_id);
     return 0;
 }
@@ -651,6 +738,7 @@ cb_path_removed(const xqc_cid_t *cid, uint64_t path_id, void *conn_user_data)
 {
     (void)cid;
     svr_conn_t *sc = (svr_conn_t *)conn_user_data;
+    sc->down_paths_us = 0;
     LOG_I(sc->server, "path removed: path_id=%" PRIu64, path_id);
 }
 
@@ -713,6 +801,22 @@ cb_h3_conn_create(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, void *conn_user_
 /* Free what the conn owns (datagram queue, reorder and dedup engines,
  * transport scope) and the conn. The session and pool address are released
  * first, by svr_session_release. */
+/* Download copies end with the tunnel [DD §17]. */
+static void
+svr_down_release(svr_conn_t *conn)
+{
+    mqvpn_redundant_tx_free(conn->tx.redundant_tx);
+    conn->tx.redundant_tx = NULL;
+    conn->tx.dedup_on = 0;
+    conn->tx.dedup_next_seq = 0;
+    conn->tx.redundant_refresh_us = 0;
+    conn->tx.redundant_full_warned = 0;
+    conn->down_n_ports = 0;
+    conn->down_paths_us = 0;
+    conn->down_n_slots = 0;
+    memset(conn->down_live, 0, sizeof(conn->down_live));
+}
+
 static void
 svr_conn_free(svr_conn_t *conn)
 {
@@ -729,6 +833,7 @@ svr_conn_free(svr_conn_t *conn)
     }
     mqvpn_dedup_rx_free(conn->dedup_rx);
     conn->dedup_rx = NULL;
+    svr_down_release(conn);
     /* Clear before calling out, so a re-entrant call cannot release it
      * twice. Scope 0 is transient and never released. */
     mqvpn_server_tx_scope_t scope = conn->tx_scope;
@@ -811,6 +916,7 @@ svr_session_release(mqvpn_server_t *s, svr_conn_t *conn)
     conn->tx.dgram_fq = NULL;
     conn->tx.dgram_fq_dropped_logged = 0;
     conn->dgram_fq_dropped_counted = 0;
+    svr_down_release(conn);
 
     /* Free the reorder engines with the session, so packets buffered for
      * this tunnel cannot flush into a later one. */
@@ -1125,6 +1231,43 @@ svr_notify_client_connected(mqvpn_server_t *s, svr_conn_t *conn, uint32_t ip_off
 static void svr_negotiate_scheduler(mqvpn_server_t *s, svr_conn_t *conn,
                                     const svr_req_headers_t *hdrs);
 
+/* Download copies [DD §17]: only on a tunnel that negotiated mqvpn-dedup (the
+ * client then numbers its own copies and keeps a window for ours), and not
+ * under backup_fec, whose standby paths carry repair data instead. An
+ * unreadable port list is ignored: the tunnel comes up without copies. */
+static void
+svr_down_enable(svr_conn_t *conn, const svr_req_headers_t *hdrs)
+{
+    svr_down_release(conn);
+    size_t len = hdrs->down_ports_len;
+    if (!conn->dedup_rx || !hdrs->down_ports || !len ||
+        conn->tx.sched == MQVPN_SCHED_BACKUP_FEC)
+        return;
+    int n = 0;
+    if (len != 3 || memcmp(hdrs->down_ports, "all", 3) != 0) {
+        char buf[MQVPN_REDUNDANT_PORTS_BUFSIZE];
+        if (len >= sizeof(buf) || memchr(hdrs->down_ports, 0, len)) return;
+        memcpy(buf, hdrs->down_ports, len);
+        buf[len] = 0;
+        n = mqvpn_redundant_parse_ports(buf, conn->down_ports, MQVPN_REDUNDANT_MAX_PORTS);
+        if (n <= 0) {
+            LOG_W(conn->server, "unreadable %s value; no download copies",
+                  MQVPN_REDUNDANT_PORTS_HDR_NAME);
+            return;
+        }
+    }
+    conn->tx.redundant_tx = mqvpn_redundant_tx_new();
+    if (!conn->tx.redundant_tx) {
+        LOG_W(conn->server, "download copies: allocation failed; sending once");
+        return;
+    }
+    conn->tx.dedup_on = 1;
+    conn->down_n_ports = n;
+    char ports[MQVPN_REDUNDANT_PORTS_BUFSIZE];
+    mqvpn_redundant_format_ports(conn->down_ports, n, ports);
+    LOG_I(conn->server, "download copies on every path: ports=%s", ports);
+}
+
 static int
 svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
                          const svr_req_headers_t *req_hdrs)
@@ -1142,9 +1285,10 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
     /* Only a connection that gets the 200 may swap its scheduler; the echo
      * below carries the post-swap value. */
     svr_negotiate_scheduler(s, conn, req_hdrs);
+    svr_down_enable(conn, req_hdrs);
 
     /* 1. Send 200 response headers */
-    xqc_http_header_t resp_hdrs[5] = {
+    xqc_http_header_t resp_hdrs[6] = {
         {.name = {.iov_base = ":status", .iov_len = 7},
          .value = {.iov_base = "200", .iov_len = 3},
          .flags = 0},
@@ -1180,6 +1324,14 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
         resp_count++;
         LOG_I(s, "client advertised mqvpn-dedup");
     }
+    if (conn->tx.redundant_tx) {
+        resp_hdrs[resp_count].name =
+            (struct iovec){.iov_base = MQVPN_REDUNDANT_PORTS_HDR_NAME,
+                           .iov_len = sizeof(MQVPN_REDUNDANT_PORTS_HDR_NAME) - 1};
+        resp_hdrs[resp_count].value = (struct iovec){.iov_base = "1", .iov_len = 1};
+        resp_hdrs[resp_count].flags = 0;
+        resp_count++;
+    }
     /* Always echo the scheduler this connection runs, whether or not the
      * client asked: lets a client tell "server default" from "applied". */
     const char *eff_name = mqvpn_sched_to_name(conn->tx.sched);
@@ -1192,7 +1344,7 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
     xqc_http_headers_t hdrs = {
         .headers = resp_hdrs,
         .count = resp_count,
-        .capacity = 5,
+        .capacity = 6,
     };
     ret = xqc_h3_request_send_headers(h3_request, &hdrs, 0);
     if (ret < 0) {
@@ -1344,6 +1496,12 @@ svr_parse_request_headers(mqvpn_server_t *s, xqc_http_headers_t *headers,
         if (mqvpn_dedup_header_match(h->name.iov_base, h->name.iov_len, h->value.iov_base,
                                      h->value.iov_len))
             out->has_dedup_hdr = 1;
+        if (h->name.iov_len == sizeof(MQVPN_REDUNDANT_PORTS_HDR_NAME) - 1 &&
+            memcmp(h->name.iov_base, MQVPN_REDUNDANT_PORTS_HDR_NAME, h->name.iov_len) ==
+                0) {
+            out->down_ports = (const char *)h->value.iov_base;
+            out->down_ports_len = h->value.iov_len;
+        }
     }
 }
 
@@ -2189,9 +2347,10 @@ static void
 cb_dgram_acked(xqc_h3_conn_t *h, uint64_t id, void *ud)
 {
     (void)h;
-    (void)id;
     svr_conn_t *conn = (svr_conn_t *)ud;
     if (conn) {
+        /* a download copy counts once per original, as on the client */
+        if (!mqvpn_dgram_tx_on_ack(&conn->tx, id, 1)) return;
         conn->dgram_acked_cnt++;
         conn->server->dgram_acked++;
     }
@@ -2204,6 +2363,7 @@ cb_dgram_lost(xqc_h3_conn_t *h, uint64_t id, void *ud)
     svr_conn_t *conn = (svr_conn_t *)ud;
     if (!conn) return 0;
     mqvpn_server_t *s = conn->server;
+    if (!mqvpn_dgram_tx_on_ack(&conn->tx, id, 0)) return 0;
     conn->dgram_lost_cnt++;
     conn->server->dgram_lost++;
     if ((conn->dgram_lost_cnt % 256) == 0) {
@@ -2722,11 +2882,28 @@ mqvpn_server_on_tun_packet(mqvpn_server_t *s, const uint8_t *pkt, size_t len)
                                             target->tx.masque_stream_id, MQVPN_CTX_IP);
 
     const uint64_t now = now_us();
+    /* Download copies [DD §17]: a packet from a listed port that fits with the
+     * dedup header goes out on every path, numbered, never reorder-stamped. One
+     * that does not fit takes the ordinary path below: sent once, or a PTB. */
+    const int down =
+        target->tx.redundant_tx && udp_mss >= len + MQVPN_DEDUP_HDR_LEN &&
+        mqvpn_redundant_match_src(target->down_ports, target->down_n_ports, pkt, len);
+    if (down) {
+        int mode = mqvpn_dgram_tx_refresh(&target->tx, s->engine, &target->cid, now);
+        if (mode > 0)
+            LOG_I(s, "download copies: no path can carry the stream alone; sending "
+                     "without copies");
+        else if (mode < 0)
+            LOG_I(s, "download copies: sending copies on every path again");
+    }
     mqvpn_reorder_tx_peek_t peek = {0};
     size_t ptb_mtu = 0;
-    mqvpn_rgate_verdict_t rv = mqvpn_rgate_decide(
-        target->tx.reorder_tx, target->tx.peer_reorder_supported, s->config.reorder.mode,
-        pkt, len, now, (uint32_t)udp_mss, &peek, &ptb_mtu);
+    mqvpn_rgate_verdict_t rv =
+        down
+            ? MQVPN_RGATE_RAW
+            : mqvpn_rgate_decide(target->tx.reorder_tx, target->tx.peer_reorder_supported,
+                                 s->config.reorder.mode, pkt, len, now, (uint32_t)udp_mss,
+                                 &peek, &ptb_mtu);
     int do_stamp = (rv == MQVPN_RGATE_STAMP);
     if (rv == MQVPN_RGATE_DROP_REORDER_MTU || rv == MQVPN_RGATE_DROP_RAW_MTU) {
         int sent;
@@ -2781,7 +2958,7 @@ mqvpn_server_on_tun_packet(mqvpn_server_t *s, const uint8_t *pkt, size_t len)
     }
 
     int r = mqvpn_dgram_tx_send(&target->tx, pkt, len, do_stamp ? &peek : NULL,
-                                /*redundant=*/0, now);
+                                /*redundant=*/down, now);
     svr_fq_count_drops(target);
     if (r == MQVPN_ERR_AGAIN) {
         /* No queue (allocation failed): drop it, as the client does. The TUN

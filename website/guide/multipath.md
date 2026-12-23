@@ -222,14 +222,15 @@ Notes:
 
 ## Redundant Mode
 
-Redundant mode sends copies of outgoing UDP packets over more than one path at
-once. If one connection drops for a few seconds, the copies on the others
-usually keep a live stream going. Off by default.
+Redundant mode sends copies of UDP packets over more than one path at once, both
+what the client sends and, with a server that supports it, what it receives. If
+one connection drops for a few seconds, the copies on the others usually keep a
+live stream going. Off by default.
 
 ```ini
 [Multipath]
 Redundant = true
-# optional: only UDP to these destination ports
+# optional: only UDP to these ports (upload) and from them (download)
 RedundantPorts = 4200
 # recommended with redundant mode
 CC = bbr
@@ -288,14 +289,28 @@ On Android, turn on the **Redundant Mode** switch (the port list is the
   delay difference between your connections (in seconds) must stay below
   262144: for example 250,000 packets per second with 1 second of difference,
   or 50,000 packets per second with 5 seconds, both just under the limit.
-- **Using Reorder together with redundant mode**: outgoing UDP packets covered
-  by redundant mode bypass Reorder, so Reorder neither puts them in order nor
-  removes their duplicates. With an empty `RedundantPorts` list, all outgoing
-  UDP bypasses Reorder. Reorder still follows its settings and rules for other
-  traffic and downloads.
-- **Upload only**: it applies to what the client sends. Download traffic is
-  unchanged. The server ignores `Redundant`; its only role is removing copies,
-  which `RedundantDedup` controls.
+- **Using Reorder together with redundant mode**: UDP packets covered by
+  redundant mode, in either direction, bypass Reorder, so Reorder neither puts
+  them in order nor removes their duplicates. With an empty `RedundantPorts`
+  list, all UDP bypasses Reorder. Reorder still follows its settings and rules
+  for other traffic.
+- **Downloads too**: the client also asks the server to copy what it sends
+  back: UDP packets coming from the `RedundantPorts` ports (all UDP with an
+  empty list), for example the stream the client receives. The server sends
+  them on every path with the same 4-byte numbered header, and the client keeps
+  the first copy of each. This needs copy removal on both ends
+  (`RedundantDedup`) and a server that supports download copies; otherwise
+  downloads are sent once, as before. The client logs
+  `server sends download copies on every path` or
+  `server does not send download copies` after connecting, and the server
+  logs `download copies on every path: ports=...`. The rules above apply to
+  downloads in the same way: each connection needs enough download speed for
+  the stream, the server stops copying when no connection can carry it (its
+  log notes `download copies: ...`), and the client remembers the last 262144
+  numbers. A download packet too large for the 4-byte header is sent once.
+  The client's counts are in its log when the connection ends
+  (`download copies: delivered=...`). The server's `Redundant` setting is
+  ignored; the client decides.
 - A path that is still starting up or has gone down gets no copies. A path
   that falls behind the others gets none until it catches up. If only one path
   is usable, packets are sent once on it.

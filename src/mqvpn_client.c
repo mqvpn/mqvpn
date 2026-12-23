@@ -42,6 +42,7 @@
 #include <xquic/xquic.h>
 #include <xquic/xqc_http3.h>
 
+#include "dedup_rx.h"
 #include "dgram_ctx.h"
 #include "dgram_frame.h"
 #include "flow_sched.h"
@@ -142,6 +143,13 @@ struct cli_conn_s {
      * known capacity has room for the header; when it has none, dedup_off
      * keeps it off for the rest of the connection. */
     int dedup_off;
+    /* Download copies [DD §17]: this request asked with mqvpn-redundant-ports;
+     * down_rx is the window for the server's Context ID 4 copies, allocated
+     * when the deciding 200 echoed both mqvpn-dedup and mqvpn-redundant-ports.
+     * Counters are this connection's. */
+    int down_advertised;
+    mqvpn_dedup_rx_t *down_rx;
+    uint64_t down_passed, down_dup, down_too_old;
     /* Server's mqvpn-scheduler echo from the deciding 200 (0 = none reported). */
     int has_peer_sched;
     int peer_sched;
@@ -766,6 +774,27 @@ mqvpn_client_test_set_dedup_advertised(mqvpn_client_t *c, int v)
 {
     if (!c || !c->conn) return -1;
     c->conn->dedup_advertised = v;
+    return 0;
+}
+
+MQVPN_INTERNAL
+int
+mqvpn_client_test_set_down_advertised(mqvpn_client_t *c, int v)
+{
+    if (!c || !c->conn) return -1;
+    c->conn->down_advertised = v;
+    return 0;
+}
+
+/* -1 without a download-copy window; otherwise out = passed, dup, too old. */
+MQVPN_INTERNAL
+int
+mqvpn_client_test_down_counts(const mqvpn_client_t *c, uint64_t out[3])
+{
+    if (!c || !c->conn || !c->conn->down_rx) return -1;
+    out[0] = c->conn->down_passed;
+    out[1] = c->conn->down_dup;
+    out[2] = c->conn->down_too_old;
     return 0;
 }
 
@@ -1525,7 +1554,8 @@ cli_masque_start_tunnel(cli_conn_t *conn)
 
     char auth_value[300];
 
-    xqc_http_header_t hdrs[10] = {
+    char down_ports[MQVPN_REDUNDANT_PORTS_BUFSIZE];
+    xqc_http_header_t hdrs[11] = {
         {.name = {.iov_base = ":method", .iov_len = 7},
          .value = {.iov_base = "CONNECT", .iov_len = 7},
          .flags = 0},
@@ -1573,6 +1603,21 @@ cli_masque_start_tunnel(cli_conn_t *conn)
         hdrs[hdr_count].flags = 0;
         hdr_count++;
     }
+    /* Ask for download copies [DD §17] only with dedup: the server sends
+     * them numbered, and a server that does not echo sends none. */
+    conn->down_advertised =
+        conn->dedup_advertised && c->config.scheduler != MQVPN_SCHED_BACKUP_FEC;
+    if (conn->down_advertised) {
+        mqvpn_redundant_format_ports(c->config.redundant_ports,
+                                     c->config.n_redundant_ports, down_ports);
+        hdrs[hdr_count].name =
+            (struct iovec){.iov_base = MQVPN_REDUNDANT_PORTS_HDR_NAME,
+                           .iov_len = sizeof(MQVPN_REDUNDANT_PORTS_HDR_NAME) - 1};
+        hdrs[hdr_count].value =
+            (struct iovec){.iov_base = down_ports, .iov_len = strlen(down_ports)};
+        hdrs[hdr_count].flags = 0;
+        hdr_count++;
+    }
     if (c->config.request_server_scheduler) {
         const char *sn = mqvpn_sched_to_name(c->config.scheduler);
         hdrs[hdr_count].name =
@@ -1584,7 +1629,7 @@ cli_masque_start_tunnel(cli_conn_t *conn)
         hdr_count++;
         c->hold_extra_paths = 1;
     }
-    xqc_http_headers_t headers = {.headers = hdrs, .count = hdr_count, .capacity = 10};
+    xqc_http_headers_t headers = {.headers = hdrs, .count = hdr_count, .capacity = 11};
 
     ssize_t ret = xqc_h3_request_send_headers(req, &headers, 0);
     if (ret < 0) {
@@ -1940,6 +1985,7 @@ cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
     int decided_200 = 0;  /* THIS section carried the deciding 200 */
     int reorder_echo = 0; /* THIS section carried the mqvpn-reorder echo */
     int dedup_echo = 0;   /* THIS section carried the mqvpn-dedup echo */
+    int down_echo = 0;    /* THIS section carried the mqvpn-redundant-ports echo */
     int sched_echo = -1;  /* THIS section's mqvpn-scheduler value, -1 = none/invalid */
 
     for (int i = 0; i < (int)headers->count; i++) {
@@ -1982,6 +2028,11 @@ cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
                                      h->value.iov_len)) {
             dedup_echo = 1;
         }
+        if (h->name.iov_len == sizeof(MQVPN_REDUNDANT_PORTS_HDR_NAME) - 1 &&
+            memcmp(h->name.iov_base, MQVPN_REDUNDANT_PORTS_HDR_NAME, h->name.iov_len) ==
+                0) {
+            down_echo = 1;
+        }
         if (h->name.iov_len == sizeof(MQVPN_SCHED_HDR_NAME) - 1 &&
             memcmp(h->name.iov_base, MQVPN_SCHED_HDR_NAME, h->name.iov_len) == 0) {
             sched_echo = mqvpn_sched_from_name_n(h->value.iov_base, h->value.iov_len);
@@ -2009,6 +2060,18 @@ cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
                      "number");
         } else if (!dedup_echo && conn->dedup_advertised) {
             LOG_I(c, "server did not accept mqvpn-dedup; copies reach the application");
+        }
+        /* Download copies [DD §17]: a fresh window per establishment. */
+        mqvpn_dedup_rx_free(conn->down_rx);
+        conn->down_rx = NULL;
+        if (down_echo && conn->down_advertised && conn->peer_dedup_supported) {
+            conn->down_rx = mqvpn_dedup_rx_new();
+            if (conn->down_rx)
+                LOG_I(c, "server sends download copies on every path");
+            else
+                LOG_W(c, "download copies: window allocation failed; dropping them");
+        } else if (conn->down_advertised && conn->peer_dedup_supported) {
+            LOG_I(c, "server does not send download copies");
         }
     }
     /* Same rule for the scheduler echo: deciding 200 section only. */
@@ -2486,6 +2549,23 @@ cb_dgram_read(xqc_h3_conn_t *h3_conn, const void *data, size_t data_len, void *u
         }
         mqvpn_reorder_rx_on_packet(conn->reorder_rx, payload, payload_len,
                                    client_now_us(c));
+        return;
+    case MQVPN_CTX_DEDUP:
+        /* download copies [DD §17]; without the window the context is unknown */
+        if (!conn->down_rx) {
+            LOG_D(c, "dgram: dedup context not registered; dropping");
+            return;
+        }
+        if (payload_len <= MQVPN_DEDUP_HDR_LEN) return;
+        switch (mqvpn_dedup_rx_check(conn->down_rx, mqvpn_dedup_get_seq(payload))) {
+        case MQVPN_DEDUP_PASS:
+            conn->down_passed++;
+            forward_inner_ip(conn, payload + MQVPN_DEDUP_HDR_LEN,
+                             payload_len - MQVPN_DEDUP_HDR_LEN);
+            break;
+        case MQVPN_DEDUP_DUP: conn->down_dup++; break;
+        case MQVPN_DEDUP_TOO_OLD: conn->down_too_old++; break;
+        }
         return;
     default: LOG_D(c, "dgram: unknown context ID %" PRIu64 "; dropping", ctx_id); return;
     }
@@ -2982,6 +3062,13 @@ cli_conn_destroy(mqvpn_client_t *c)
         mqvpn_reorder_rx_free(conn->reorder_rx);
         conn->reorder_rx = NULL;
     }
+    if (conn->down_rx)
+        LOG_I(c,
+              "download copies: delivered=%" PRIu64 " duplicates dropped=%" PRIu64
+              " too old=%" PRIu64,
+              conn->down_passed, conn->down_dup, conn->down_too_old);
+    mqvpn_dedup_rx_free(conn->down_rx);
+    conn->down_rx = NULL;
     mqvpn_redundant_tx_free(conn->tx.redundant_tx);
     conn->tx.redundant_tx = NULL;
     mqvpn_dgram_fq_free(conn->tx.dgram_fq);
