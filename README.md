@@ -44,9 +44,14 @@
 
 mqvpn is an open-source VPN that combines multiple internet connections—such as Wi-Fi, cellular, Starlink, and multiple ISPs—for bandwidth aggregation and seamless failover.
 
-Example: an 8 Mbps SRT live stream over two 6 Mbit uplinks — a single connection (left) vs the same two connections bonded by mqvpn (right):
-
-https://github.com/user-attachments/assets/9862b717-a00f-4faf-a098-0e10d912b8a5
+<p align="center">
+  <img
+    src="website/public/img/app-android-two-connections.gif"
+    alt="The mqvpn Android app, connected. The Home screen shows a download using 2 of 2 connections, with the speed on Wi-Fi and on cellular. The Statistics screen charts the total above the two connections."
+    width="250">
+  <br>
+  <sub><b>Bandwidth aggregation</b> — the Android app downloading over Wi-Fi and cellular at the same time.</sub>
+</p>
 
 ## Table of Contents
 
@@ -739,7 +744,14 @@ Data: [`bench_results/hybrid_mode/`](bench_results/hybrid_mode/) · charts: [`do
 
 ### SRT live streaming
 
-SRT contribution feeds over mqvpn, netns-emulated impaired links, mqvpn defaults (WLB, BBRv2) + SRT `lossmaxttl=32`. The starved-uplinks comparison video is shown at the top of this page; per-scenario results:
+SRT contribution feeds over mqvpn, netns-emulated impaired links, mqvpn defaults (WLB, BBRv2) + SRT `lossmaxttl=32`. Below, an 8 Mbps stream over two 6 Mbit uplinks: a single connection (left) vs the same two connections bonded by mqvpn (right):
+
+<p align="center">
+  <img
+    src="website/public/img/srt-single-vs-bonded.gif"
+    alt="The same live stream side by side. Over a single link the picture breaks up. Over two links bonded by mqvpn it plays cleanly."
+    width="560">
+</p>
 
 | Scenario | Direct (single link) | mqvpn (2-path) |
 |---|---|---|
@@ -753,7 +765,12 @@ Full report: [`bench_results/srt/REPORT.md`](bench_results/srt/REPORT.md) — da
 
 RTMP runs over a single TCP connection and cannot bond links by itself (commercial bonding products work around this with proprietary protocols and cloud-side conversion). Through mqvpn's [TCP boost](#tcp-boost) it bonds transparently — the encoder and the streaming service stay unmodified. Below, one of two bonded links is cut for 30 seconds mid-stream: direct (left) stops for ~33 s, mqvpn (right) never stops:
 
-https://github.com/user-attachments/assets/04d3b4f9-be82-4a85-857d-474e503bfa94
+<p align="center">
+  <img
+    src="website/public/img/rtmp-link-cut.gif"
+    alt="The same live stream side by side while one link is cut. The direct stream shows signal lost for about 33 seconds. The stream over mqvpn keeps playing."
+    width="560">
+</p>
 
 | Scenario | Direct (single link) | mqvpn (2-path) |
 |---|---|---|
