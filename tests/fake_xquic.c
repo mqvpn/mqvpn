@@ -500,6 +500,21 @@ xqc_conn_mark_path_standby(xqc_engine_t *engine, const xqc_cid_t *cid, uint64_t 
     return XQC_OK;
 }
 
+/* Records the probe; never scripted. Refuses as xquic does for a closed
+ * connection, no multipath or an unknown path, without modelling the PING. */
+xqc_int_t
+xqc_conn_probe_path(xqc_engine_t *engine, const xqc_cid_t *cid, uint64_t path_id)
+{
+    (void)engine;
+    (void)cid;
+    fake_xqc_cmds.probe_path++;
+    fake_xqc_cmds.last_probe_path_id = path_id;
+    if (!F.conn_open) return -XQC_ECONN_NFOUND;
+    if (!F.mp_negotiated) return -XQC_EMP_NOT_SUPPORT_MP;
+    if (!find_path(path_id)) return -XQC_EMP_PATH_NOT_FOUND;
+    return XQC_OK;
+}
+
 /* paths_info is malloc'd on every call (the caller frees it): the decoy
  * first, then every path xquic lists. Consumes no script. */
 xqc_conn_stats_t

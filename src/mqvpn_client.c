@@ -3861,10 +3861,19 @@ cli_tx_log(void *owner, mqvpn_log_level_t level, const char *msg)
     client_log(((cli_conn_t *)owner)->client, level, "%s", msg);
 }
 
+static void
+cli_tx_probe_path(void *owner, uint64_t xqc_path_id)
+{
+    cli_conn_t *conn = owner;
+    mqvpn_client_t *c = conn->client;
+    if (c->engine) xqc_conn_probe_path(c->engine, &conn->cid, xqc_path_id);
+}
+
 static const mqvpn_dgram_tx_ops_t cli_tx_ops = {
     .paths = cli_tx_paths,
     .send_ptb = cli_tx_send_ptb,
     .log = cli_tx_log,
+    .probe_path = cli_tx_probe_path,
 };
 
 static void

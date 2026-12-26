@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "libmqvpn.h" /* MQVPN_MAX_PATHS */
 #include "redundant_tx.h"
 
 static int g_run = 0;
@@ -308,6 +309,82 @@ test_select_burst_not_skipped_for_size(void)
     for (int i = 0; i < 1000; i++)
         add_copy(t, 0, 5000000);
     assert(sel_is(t, U01, 2, 5000000, U01, 2)); /* fresh copies do not queue a path */
+    mqvpn_redundant_tx_free(t);
+}
+
+/* The paths due a probe: exactly exp[0..n). */
+static int
+probes_are(mqvpn_redundant_tx_t *t, const int *exp, int n)
+{
+    int got[MQVPN_MAX_PATHS];
+    int k = mqvpn_redundant_tx_take_probes(t, got);
+    if (k != n) return 0;
+    for (int i = 0; i < n; i++)
+        if (got[i] != exp[i]) return 0;
+    return 1;
+}
+
+/* A path left out for 500 ms is due a probe, every 500 ms; it gets no copy. */
+static void
+test_select_probes_left_out_path(void)
+{
+    mqvpn_redundant_tx_t *t = mqvpn_redundant_tx_new();
+    static const int P0[] = {0};
+    uint64_t stale = add_copy(t, 0, 0);
+    assert(sel_is(t, U01, 2, 300000, P1, 1)); /* left out from 300 ms */
+    assert(sel_is(t, U01, 2, 799999, P1, 1));
+    assert(probes_are(t, NULL, 0));
+    assert(sel_is(t, U01, 2, 800000, P1, 1)); /* 500 ms left out: probe */
+    assert(probes_are(t, P0, 1));
+    assert(probes_are(t, NULL, 0)); /* taken once */
+    assert(sel_is(t, U01, 2, 800001, P1, 1));
+    assert(sel_is(t, U01, 2, 1299999, P1, 1));
+    assert(probes_are(t, NULL, 0));
+    assert(sel_is(t, U01, 2, 1300000, P1, 1)); /* every 500 ms */
+    assert(sel_is(t, U01, 2, 1300001, P1, 1));
+    assert(probes_are(t, P0, 1)); /* still due after later selects */
+    /* the probe's ACK has the stale copy declared lost: back in at once */
+    assert(mqvpn_redundant_tx_on_lost(t, stale) == 1);
+    assert(sel_is(t, U01, 2, 1300100, U01, 2));
+    assert(probes_are(t, NULL, 0));
+    mqvpn_redundant_tx_free(t);
+}
+
+/* Being chosen again restarts the wait; a clock step back restarts it too. */
+static void
+test_select_probe_wait_restarts(void)
+{
+    mqvpn_redundant_tx_t *t = mqvpn_redundant_tx_new();
+    static const int P0[] = {0};
+    uint64_t a = add_copy(t, 0, 0);
+    assert(sel_is(t, U01, 2, 300000, P1, 1)); /* left out from 300 ms */
+    assert(mqvpn_redundant_tx_on_lost(t, a) == 1);
+    assert(sel_is(t, U01, 2, 400000, U01, 2)); /* chosen again */
+    add_copy(t, 0, 400000);
+    assert(sel_is(t, U01, 2, 700000, P1, 1)); /* left out again from 700 ms */
+    assert(sel_is(t, U01, 2, 800000, P1, 1)); /* not 500 ms since 300 ms */
+    assert(sel_is(t, U01, 2, 1199999, P1, 1));
+    assert(probes_are(t, NULL, 0));
+    assert(sel_is(t, U01, 2, 1200000, P1, 1));
+    assert(probes_are(t, P0, 1));
+    assert(sel_is(t, U01, 2, 1000000, P1, 1)); /* clock back: wait from here */
+    assert(sel_is(t, U01, 2, 1499999, P1, 1));
+    assert(probes_are(t, NULL, 0));
+    assert(sel_is(t, U01, 2, 1500000, P1, 1));
+    assert(probes_are(t, P0, 1));
+    mqvpn_redundant_tx_free(t);
+}
+
+/* A detach drops a due probe (the slot may next carry another path). */
+static void
+test_detach_clears_probe(void)
+{
+    mqvpn_redundant_tx_t *t = mqvpn_redundant_tx_new();
+    add_copy(t, 0, 0);
+    assert(sel_is(t, U01, 2, 300000, P1, 1));
+    assert(sel_is(t, U01, 2, 800000, P1, 1)); /* probe due on 0 */
+    mqvpn_redundant_tx_detach_path(t, 0);
+    assert(probes_are(t, NULL, 0));
     mqvpn_redundant_tx_free(t);
 }
 
@@ -810,6 +887,9 @@ main(void)
     RUN(test_select_tie_fewer_outstanding);
     RUN(test_select_single_path);
     RUN(test_select_burst_not_skipped_for_size);
+    RUN(test_select_probes_left_out_path);
+    RUN(test_select_probe_wait_restarts);
+    RUN(test_detach_clears_probe);
     RUN(test_queue_follows_resolution);
     RUN(test_queue_unknown_min_rtt);
     RUN(test_stream_pps);

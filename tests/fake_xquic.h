@@ -66,9 +66,9 @@ void fake_xqc_abandon_path(uint64_t id);
 
 typedef struct {
     unsigned h3_connect, conn_close, h3_conn_close, create_path, close_path;
-    unsigned mark_standby;
+    unsigned mark_standby, probe_path;
     int last_path_status;
-    uint64_t last_close_path_id;
+    uint64_t last_close_path_id, last_probe_path_id;
 } fake_xqc_cmds_t;
 extern fake_xqc_cmds_t fake_xqc_cmds; /* zeroed by the driver before each step */
 

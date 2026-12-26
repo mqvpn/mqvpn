@@ -39,11 +39,18 @@ void mqvpn_redundant_tx_detach_path(mqvpn_redundant_tx_t *t, int path);
  * path's queue is how long its oldest unresolved copy has waited beyond its min
  * RTT. Returns each path queued at most 250 ms more than the least-queued one;
  * when even that one is queued more than 250 ms, only it (fewer copies, then the
- * lowest index, on a tie). Marks every path it leaves out (an input of
- * update_mode). Truncated to the free copy-table capacity; 0 when the original
- * table is full. Reserves nothing: call commit before the next select. */
+ * lowest index, on a tie). A path left out for 500 ms is due a probe, then
+ * every 500 ms while it stays left out (take_probes). Marks every path it leaves
+ * out (an input of update_mode). Truncated to the free copy-table capacity; 0
+ * when the original table is full. Reserves nothing: call commit before the
+ * next select. */
 int mqvpn_redundant_tx_select(mqvpn_redundant_tx_t *t, const int *usable, int n_usable,
                               int *out, uint64_t now_us);
+
+/* The paths due a probe since the last call (ascending), cleared as returned;
+ * the caller sends each a PING outside its congestion window
+ * (xqc_conn_probe_path). A detach clears a path's due probe. */
+int mqvpn_redundant_tx_take_probes(mqvpn_redundant_tx_t *t, int *out);
 
 /* Record one original and its k >= 1 accepted copies, each len bytes (the framed packet,
  * weighed against the path's bytes in flight); k == 0 is a no-op. */
