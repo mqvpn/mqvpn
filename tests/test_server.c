@@ -359,7 +359,7 @@ TEST(server_lifecycle)
     /* get_interest() should return valid values */
     mqvpn_interest_t interest;
     ASSERT_EQ(mqvpn_server_get_interest(s, &interest), MQVPN_OK);
-    ASSERT_NE(interest.next_timer_ms, 0);
+    ASSERT_EQ(interest.next_timer_ms, 1000); /* no connection, no 1 ms wake-ups */
     ASSERT_EQ(interest.tun_readable, 1);
 
     /* get_stats() should work */
