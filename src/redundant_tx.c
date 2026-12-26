@@ -5,6 +5,7 @@
 
 #include "libmqvpn.h" /* MQVPN_MAX_PATHS */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -66,8 +67,10 @@ mqvpn_redundant_parse_ports(const char *s, uint16_t *out, int max)
     }
 }
 
-int
-mqvpn_redundant_match(const uint16_t *ports, int n_ports, const uint8_t *pkt, size_t len)
+/* port_off: 0 matches the source port, 2 the destination port */
+static int
+redundant_match_at(const uint16_t *ports, int n_ports, const uint8_t *pkt, size_t len,
+                   size_t port_off)
 {
     if (!pkt || len < 1) return 0;
     size_t off;
@@ -86,10 +89,37 @@ mqvpn_redundant_match(const uint16_t *ports, int n_ports, const uint8_t *pkt, si
         return 0;
     }
     if (off + 4 > len) return 0;
-    uint16_t dport = (uint16_t)((pkt[off + 2] << 8) | pkt[off + 3]);
+    uint16_t port = (uint16_t)((pkt[off + port_off] << 8) | pkt[off + port_off + 1]);
     for (int i = 0; i < n_ports; i++)
-        if (ports[i] == dport) return 1;
+        if (ports[i] == port) return 1;
     return 0;
+}
+
+int
+mqvpn_redundant_match(const uint16_t *ports, int n_ports, const uint8_t *pkt, size_t len)
+{
+    return redundant_match_at(ports, n_ports, pkt, len, 2);
+}
+
+int
+mqvpn_redundant_match_src(const uint16_t *ports, int n_ports, const uint8_t *pkt,
+                          size_t len)
+{
+    return redundant_match_at(ports, n_ports, pkt, len, 0);
+}
+
+void
+mqvpn_redundant_format_ports(const uint16_t *ports, int n_ports, char *out)
+{
+    if (n_ports <= 0) {
+        snprintf(out, MQVPN_REDUNDANT_PORTS_BUFSIZE, "all");
+        return;
+    }
+    size_t off = 0;
+    out[0] = 0;
+    for (int i = 0; i < n_ports && off < MQVPN_REDUNDANT_PORTS_BUFSIZE; i++)
+        off += (size_t)snprintf(out + off, MQVPN_REDUNDANT_PORTS_BUFSIZE - off, "%s%u",
+                                i ? "," : "", (unsigned)ports[i]);
 }
 
 /* ---- copy tracking and queue gate ---- */

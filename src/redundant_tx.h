@@ -22,6 +22,20 @@ int mqvpn_redundant_parse_ports(const char *s, uint16_t *out, int max);
 int mqvpn_redundant_match(const uint16_t *ports, int n_ports, const uint8_t *pkt,
                           size_t len);
 
+/* Download copies [DD §17]: the client asks for them in its CONNECT-IP
+ * request with this field ("all" or "p1,p2,..."); the server echoes the
+ * field in its 200 when it will send them. */
+#define MQVPN_REDUNDANT_PORTS_HDR_NAME "mqvpn-redundant-ports"
+#define MQVPN_REDUNDANT_PORTS_BUFSIZE  (6 * 16 + 1) /* 16 = MQVPN_REDUNDANT_MAX_PORTS */
+
+/* As mqvpn_redundant_match, on the source port: a download packet from a
+ * listed service port. */
+int mqvpn_redundant_match_src(const uint16_t *ports, int n_ports, const uint8_t *pkt,
+                              size_t len);
+
+/* "all" for no ports, otherwise "p1,p2,..." into out (MQVPN_REDUNDANT_PORTS_BUFSIZE). */
+void mqvpn_redundant_format_ports(const uint16_t *ports, int n_ports, char *out);
+
 typedef struct mqvpn_redundant_tx_s mqvpn_redundant_tx_t;
 
 mqvpn_redundant_tx_t *mqvpn_redundant_tx_new(void);

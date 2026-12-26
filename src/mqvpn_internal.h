@@ -358,6 +358,10 @@ MQVPN_INTERNAL int mqvpn_client_test_conn_tcp_refused(const mqvpn_client_t *c);
 #endif
 MQVPN_INTERNAL int mqvpn_client_test_conn_peer_reorder(const mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_conn_peer_dedup(const mqvpn_client_t *c);
+/* Download copies [DD §17] */
+MQVPN_INTERNAL int mqvpn_client_test_set_down_advertised(mqvpn_client_t *c, int v);
+MQVPN_INTERNAL int mqvpn_client_test_down_counts(const mqvpn_client_t *c,
+                                                 uint64_t out[3]);
 MQVPN_INTERNAL int mqvpn_client_test_set_dedup_advertised(mqvpn_client_t *c, int v);
 MQVPN_INTERNAL int mqvpn_client_test_request_close_connect_ip(mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_conn_peer_sched(mqvpn_client_t *c, int *out_sched);

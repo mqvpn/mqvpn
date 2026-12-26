@@ -6169,6 +6169,107 @@ TEST(client_wrong_qsid_dropped)
     ASSERT_EQ(dgram_to_client(RT_STREAM_ID + 4, MQVPN_CTX_IP, pkt, sizeof(pkt)), 0);
 }
 
+/* ── Download copies [DD §17] ── */
+
+static mqvpn_client_t *
+down_client(void)
+{
+    g_log_n = 0;
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    mqvpn_config_set_server(cfg, "1.2.3.4", 443);
+    mqvpn_client_callbacks_t cbs = MQVPN_CLIENT_CALLBACKS_INIT;
+    cbs.tun_output = count_tun_output;
+    cbs.tunnel_config_ready = dummy_config_ready;
+    cbs.log = mock_log;
+    mqvpn_client_t *c = mqvpn_client_new(cfg, &cbs, NULL);
+    mqvpn_config_free(cfg);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(mqvpn_client_test_conn_alloc(c), 0);
+    ASSERT_EQ(mqvpn_client_test_set_dedup_advertised(c, 1), 0);
+    ASSERT_EQ(mqvpn_client_test_set_down_advertised(c, 1), 0);
+    return c;
+}
+
+/* One numbered copy (Context ID 4) to the client; returns tun_output calls. */
+static int
+down_copy(mqvpn_client_t *c, uint32_t seq)
+{
+    uint8_t pkt[40], payload[44], frame[128];
+    rt_udp_pkt(pkt, sizeof(pkt), 5000);
+    mqvpn_dedup_put_seq(payload, seq);
+    memcpy(payload + 4, pkt, sizeof(pkt));
+    size_t fw = 0;
+    ASSERT_EQ(xqc_h3_ext_masque_frame_udp(frame, sizeof(frame), &fw, RT_STREAM_ID,
+                                          MQVPN_CTX_DEDUP, payload, sizeof(payload)),
+              XQC_OK);
+    g_dgram_tun_calls = 0;
+    ASSERT_EQ(mqvpn_client_test_dgram_read(c, frame, fw, 1), 0);
+    return g_dgram_tun_calls;
+}
+
+TEST(down_copies_first_delivered_rest_dropped)
+{
+    mqvpn_client_t *c = down_client();
+    const char *n[] = {"mqvpn-dedup", "mqvpn-redundant-ports", ":status"};
+    const char *v[] = {"v1", "1", "200"};
+    ASSERT_EQ(mqvpn_client_test_scan_headers(c, n, v, 3), 0);
+    ASSERT_EQ(mock_log_count_containing("server sends download copies on every path"), 1);
+    ASSERT_EQ(down_copy(c, 7), 1);
+    ASSERT_EQ(g_dgram_tun_len, 40);
+    ASSERT_EQ(down_copy(c, 7), 0);
+    ASSERT_EQ(down_copy(c, 8), 1);
+    uint64_t k[3];
+    ASSERT_EQ(mqvpn_client_test_down_counts(c, k), 0);
+    ASSERT_EQ(k[0], 2);
+    ASSERT_EQ(k[1], 1);
+    ASSERT_EQ(k[2], 0);
+    ASSERT_EQ(mqvpn_client_test_conn_free(c), 0);
+    mqvpn_client_destroy(c);
+}
+
+/* No window without the mqvpn-dedup echo: Context ID 4 stays unknown. */
+TEST(down_copies_need_dedup_echo)
+{
+    mqvpn_client_t *c = down_client();
+    const char *n[] = {"mqvpn-redundant-ports", ":status"};
+    const char *v[] = {"1", "200"};
+    ASSERT_EQ(mqvpn_client_test_scan_headers(c, n, v, 2), 0);
+    uint64_t k[3];
+    ASSERT_EQ(mqvpn_client_test_down_counts(c, k), -1);
+    ASSERT_EQ(down_copy(c, 1), 0);
+    ASSERT_EQ(mqvpn_client_test_conn_free(c), 0);
+    mqvpn_client_destroy(c);
+}
+
+/* A server that does not echo sends no copies; the client says so once. */
+TEST(down_copies_not_echoed_logged)
+{
+    mqvpn_client_t *c = down_client();
+    const char *n[] = {"mqvpn-dedup", ":status"};
+    const char *v[] = {"v1", "200"};
+    ASSERT_EQ(mqvpn_client_test_scan_headers(c, n, v, 2), 0);
+    uint64_t k[3];
+    ASSERT_EQ(mqvpn_client_test_down_counts(c, k), -1);
+    ASSERT_EQ(mock_log_count_containing("server does not send download copies"), 1);
+    ASSERT_EQ(mqvpn_client_test_conn_free(c), 0);
+    mqvpn_client_destroy(c);
+}
+
+/* An echo nobody asked for is ignored. */
+TEST(down_copies_echo_not_advertised_ignored)
+{
+    mqvpn_client_t *c = down_client();
+    ASSERT_EQ(mqvpn_client_test_set_down_advertised(c, 0), 0);
+    const char *n[] = {"mqvpn-dedup", "mqvpn-redundant-ports", ":status"};
+    const char *v[] = {"v1", "1", "200"};
+    ASSERT_EQ(mqvpn_client_test_scan_headers(c, n, v, 3), 0);
+    uint64_t k[3];
+    ASSERT_EQ(mqvpn_client_test_down_counts(c, k), -1);
+    ASSERT_EQ(down_copy(c, 1), 0);
+    ASSERT_EQ(mqvpn_client_test_conn_free(c), 0);
+    mqvpn_client_destroy(c);
+}
+
 TEST(client_ctx0_delivered)
 {
     uint8_t pkt[40], want[40];
@@ -6597,6 +6698,10 @@ main(void)
     run_client_unknown_ctx_dropped();
     run_client_wrong_qsid_dropped();
     run_client_ctx0_delivered();
+    run_down_copies_first_delivered_rest_dropped();
+    run_down_copies_need_dedup_echo();
+    run_down_copies_not_echoed_logged();
+    run_down_copies_echo_not_advertised_ignored();
     run_client_ctx2_registered_delivered();
     run_client_ctx2_before_tunnel_dropped();
     run_client_ctx2_reorder_off_dropped();

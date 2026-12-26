@@ -41,6 +41,7 @@
 #include "fake_transport.h"
 #include "libmqvpn.h"
 #include "mqvpn_bind_posix.h"
+#include "redundant_tx.h"
 #include "mqvpn_internal.h"
 #include "dgram_ctx.h"
 #include "mqvpn_server_internal.h"
@@ -63,6 +64,7 @@ typedef struct {
     int closed;          /* h3_request_close_notify fired */
     char sched_echo[16]; /* mqvpn-scheduler value from the response, "" = absent */
     int dedup_echo;      /* response carried the mqvpn-dedup echo */
+    int down_echo;       /* response carried mqvpn-redundant-ports */
 } cli_req_ctx_t;
 
 static cli_req_ctx_t g_req1 = {.status = -1};
@@ -199,7 +201,7 @@ cli_send_connect_ip(xqc_h3_request_t *req, int svr_port, const char *sched, int 
     char authority[64];
     snprintf(authority, sizeof(authority), "127.0.0.1:%d", svr_port);
 
-    xqc_http_header_t hdrs[8] = {
+    xqc_http_header_t hdrs[9] = {
         {.name = {.iov_base = ":method", .iov_len = 7},
          .value = {.iov_base = "CONNECT", .iov_len = 7},
          .flags = 0},
@@ -226,7 +228,8 @@ cli_send_connect_ip(xqc_h3_request_t *req, int svr_port, const char *sched, int 
             .value = {.iov_base = (void *)sched, .iov_len = strlen(sched)},
             .flags = 0};
     }
-    if (dedup) {
+    /* dedup: 1 = mqvpn-dedup; 2 = also mqvpn-redundant-ports; 3 = only that */
+    if (dedup == 1 || dedup == 2) {
         hdrs[n_hdrs++] =
             (xqc_http_header_t){.name = {.iov_base = MQVPN_DEDUP_HDR_NAME,
                                          .iov_len = sizeof(MQVPN_DEDUP_HDR_NAME) - 1},
@@ -234,7 +237,14 @@ cli_send_connect_ip(xqc_h3_request_t *req, int svr_port, const char *sched, int 
                                           .iov_len = sizeof(MQVPN_DEDUP_HDR_VALUE) - 1},
                                 .flags = 0};
     }
-    xqc_http_headers_t headers = {.headers = hdrs, .count = n_hdrs, .capacity = 8};
+    if (dedup == 2 || dedup == 3) {
+        hdrs[n_hdrs++] = (xqc_http_header_t){
+            .name = {.iov_base = MQVPN_REDUNDANT_PORTS_HDR_NAME,
+                     .iov_len = sizeof(MQVPN_REDUNDANT_PORTS_HDR_NAME) - 1},
+            .value = {.iov_base = "all", .iov_len = 3},
+            .flags = 0};
+    }
+    xqc_http_headers_t headers = {.headers = hdrs, .count = n_hdrs, .capacity = 9};
 
     /* fin=0: a connect-ip tunnel keeps the stream open for capsules. */
     return xqc_h3_request_send_headers(req, &headers, 0) < 0 ? -1 : 0;
@@ -273,6 +283,11 @@ cli_h3_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag
                 if (ctx && mqvpn_dedup_header_match(h->name.iov_base, h->name.iov_len,
                                                     h->value.iov_base, h->value.iov_len))
                     ctx->dedup_echo = 1;
+                if (ctx &&
+                    h->name.iov_len == sizeof(MQVPN_REDUNDANT_PORTS_HDR_NAME) - 1 &&
+                    memcmp(h->name.iov_base, MQVPN_REDUNDANT_PORTS_HDR_NAME,
+                           h->name.iov_len) == 0)
+                    ctx->down_echo = 1;
                 if (h->name.iov_len == 15 &&
                     memcmp(h->name.iov_base, "mqvpn-scheduler", 15) == 0 && ctx &&
                     h->value.iov_len < sizeof(ctx->sched_echo)) {
@@ -459,7 +474,7 @@ typedef struct {
     int port;
 } env_t;
 
-static cli_req_ctx_t g_dedup_ctx[3];
+static cli_req_ctx_t g_dedup_ctx[5];
 
 /* One connect-ip request on the shared connection; pumps until the tunnel is
  * up (a response and a session). */
@@ -572,6 +587,21 @@ dedup_same_connection_phases(const env_t *e, xqc_h3_request_t *prev)
     if (!r) return 1;
     rc |= check(inject_ctx4(e->svr, 5) == 0, "tunnel 3: Context ID 4 not forwarded");
     rc |= check(counters_are(e->svr, 0, 0), "tunnel 3: counters are 0");
+    rc |= check(g_dedup_ctx[0].down_echo == 0 && g_dedup_ctx[2].down_echo == 0,
+                "tunnels 1-3 did not ask for download copies: no echo");
+
+    /* Download copies [DD §17]: echoed only with mqvpn-dedup. */
+    close_req_wait_empty(e, r);
+    r = send_req(e, &g_dedup_ctx[3], 2);
+    rc |= check(r && g_dedup_ctx[3].status == 200 && g_dedup_ctx[3].dedup_echo == 1 &&
+                    g_dedup_ctx[3].down_echo == 1,
+                "tunnel 4 asks for download copies with dedup: both echoed");
+    if (!r) return 1;
+    close_req_wait_empty(e, r);
+    r = send_req(e, &g_dedup_ctx[4], 3);
+    rc |= check(r && g_dedup_ctx[4].status == 200 && g_dedup_ctx[4].down_echo == 0,
+                "tunnel 5 asks for download copies without dedup: no echo");
+    if (!r) return 1;
     return rc;
 }
 
