@@ -3,7 +3,7 @@
 
 /*
  * test_client_interim.c - after an interim (1xx) response to its CONNECT-IP
- * request, the client waits for the final response
+ * or connect-tcp request, the client waits for the final response
  *
  * A server sends zero or more interim responses before the final response
  * (RFC 9114 §4.1), and a client MUST be able to parse them (RFC 9110 §15.2).
@@ -14,8 +14,10 @@
  *
  * An mqvpn client and a raw xquic HTTP/3 server in one process, joined by an
  * in-memory link of one fixed one-way delay and run on a virtual clock, as in
- * test_path_activation.c. The server answers the request with the header
+ * test_path_activation.c. The server answers each request with the header
  * sections the test scripts, so the client gets them as xquic delivers them.
+ * A TCP-lane flow is opened from the TUN side with hand-built IPv4/TCP
+ * segments, through the client's lwIP stack.
  */
 
 #include <arpa/inet.h>
@@ -74,6 +76,15 @@ static int g_tests_passed = 0;
         }                                                                    \
     } while (0)
 
+#define ASSERT_MEM_EQ(p, n, s)                                                     \
+    do {                                                                           \
+        if ((n) != strlen(s) || memcmp((p), (s), (n)) != 0) {                      \
+            printf("FAIL\n    %s:%d: %s is \"%.*s\", expected \"%s\"\n", __FILE__, \
+                   __LINE__, #p, (int)(n), (const char *)(p), (s));                \
+            exit(1);                                                               \
+        }                                                                          \
+    } while (0)
+
 /* ── Virtual clock ── */
 
 static uint64_t g_now; /* virtual CLOCK_BOOTTIME, us */
@@ -130,10 +141,11 @@ links_free(void)
 }
 
 /* ── The raw xquic HTTP/3 server ──
- * It answers the CONNECT-IP request with what the test scripts: an interim
+ * It answers a request with what the test scripts for its kind: an interim
  * response (none if NULL), then the final one. A 2xx keeps the stream open,
- * with the capsules of the tunnel after it, optionally followed by a trailer
- * section; any other final status ends the stream. */
+ * with the CONNECT-IP capsules or the bytes of the connect-tcp flow after
+ * it, optionally followed by a trailer section; any other final status ends
+ * the stream. */
 
 typedef struct {
     const char *interim;
@@ -141,8 +153,17 @@ typedef struct {
     int trailer;
 } answer_t;
 
+typedef enum {
+    REQ_OTHER = 0,
+    REQ_CONNECT_IP,
+    REQ_CONNECT_TCP,
+} req_kind_t;
+
 typedef struct {
     xqc_h3_request_t *h3r;
+    req_kind_t kind;
+    int final_2xx; /* the final response sent was a 2xx */
+    int ponged;    /* connect-tcp: "pong" sent back */
 } srv_req_t;
 
 /* A static pool: the server frees no request, so none can leak. */
@@ -152,11 +173,14 @@ static int g_n_reqs;
 
 static xqc_engine_t *g_srv_engine;
 static uint64_t g_srv_at; /* when the server engine's timer is due */
-static answer_t g_ip_answer;
+static answer_t g_ip_answer, g_tcp_answer;
 
 static int g_srv_dgrams;          /* IP packets received in datagrams */
 static uint8_t g_srv_dgram[1500]; /* the last one */
 static size_t g_srv_dgram_len;
+static int g_srv_tcp_requests; /* connect-tcp requests received */
+static uint8_t g_srv_up[64];   /* their uplink bytes */
+static size_t g_srv_up_len;
 
 /* The client's address in the tunnel: the ADDRESS_ASSIGN the server sends. */
 static const uint8_t k_tun_ip[4] = {10, 0, 0, 2};
@@ -313,6 +337,36 @@ srv_answer_connect_ip(srv_req_t *r)
     }
 }
 
+static void
+srv_answer_connect_tcp(srv_req_t *r)
+{
+    const answer_t *a = &g_tcp_answer;
+    if (a->interim) {
+        xqc_http_header_t h[] = {field(":status", a->interim)};
+        srv_send_section(r->h3r, h, 1, 0);
+    }
+    xqc_http_header_t h[] = {field(":status", a->final)};
+    r->final_2xx = status_is_2xx(a->final);
+    srv_send_section(r->h3r, h, 1, r->final_2xx ? 0 : 1);
+}
+
+/* connect-tcp uplink: the bytes the lane relays from the TUN. The first
+ * "ping" gets a "pong", and the trailer section if the test asks for it. */
+static void
+srv_connect_tcp_body(srv_req_t *r, const uint8_t *data, size_t len)
+{
+    ASSERT_EQ(g_srv_up_len + len <= sizeof(g_srv_up), 1);
+    memcpy(g_srv_up + g_srv_up_len, data, len);
+    g_srv_up_len += len;
+    if (!r->final_2xx || r->ponged || g_srv_up_len < 4) return;
+    r->ponged = 1;
+    srv_send_body(r->h3r, "pong", 4);
+    if (g_tcp_answer.trailer) {
+        xqc_http_header_t t[] = {field("mqvpn-test-trailer", "1")};
+        srv_send_section(r->h3r, t, 1, 0);
+    }
+}
+
 static int
 srv_request_read(xqc_h3_request_t *h3r, xqc_request_notify_flag_t flag, void *user_data)
 {
@@ -324,8 +378,21 @@ srv_request_read(xqc_h3_request_t *h3r, xqc_request_notify_flag_t flag, void *us
         if (hs == NULL) return -1;
         for (size_t i = 0; i < hs->count; i++) {
             const xqc_http_header_t *f = &hs->headers[i];
-            if (iov_is(&f->name, ":protocol") && iov_is(&f->value, "connect-ip"))
-                srv_answer_connect_ip(r);
+            if (!iov_is(&f->name, ":protocol")) continue;
+            if (iov_is(&f->value, "connect-ip")) r->kind = REQ_CONNECT_IP;
+            if (iov_is(&f->value, "mqvpn-tcp")) r->kind = REQ_CONNECT_TCP;
+        }
+        if (r->kind == REQ_CONNECT_IP) srv_answer_connect_ip(r);
+        if (r->kind == REQ_CONNECT_TCP) {
+            g_srv_tcp_requests++;
+            srv_answer_connect_tcp(r);
+        }
+    }
+    if (flag & XQC_REQ_NOTIFY_READ_BODY) {
+        uint8_t buf[4096], fin = 0;
+        ssize_t n;
+        while ((n = xqc_h3_request_recv_body(h3r, buf, sizeof(buf), &fin)) > 0) {
+            if (r->kind == REQ_CONNECT_TCP) srv_connect_tcp_body(r, buf, (size_t)n);
         }
     }
     return 0;
@@ -378,12 +445,13 @@ srv_start(void)
     g_srv_engine = xqc_engine_create(XQC_ENGINE_SERVER, &xc, &ssl, &ecb, &tcb, NULL);
     ASSERT_NOT_NULL(g_srv_engine);
 
-    /* the transport settings of an mqvpn server */
+    /* the transport settings of an mqvpn server with the TCP lane on */
     mqvpn_conn_settings_input_t in = {
         .is_server = true,
         .enable_multipath = true,
         .scheduler = MQVPN_SCHED_MINRTT,
         .cc = MQVPN_CC_BBR2,
+        .hybrid = true,
     };
     xqc_conn_settings_t cs;
     mqvpn_build_conn_settings(&in, &cs);
@@ -422,12 +490,20 @@ static mqvpn_tunnel_info_t g_info;   /* the last one's */
 static int g_tunnel_closed;          /* tunnel_closed calls */
 static mqvpn_error_t g_close_reason; /* the last one's */
 
+#ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
+static void tcp_from_lane(const uint8_t *pkt, size_t len);
+#endif
+
 static void
 cli_tun_output(const uint8_t *pkt, size_t len, void *ctx)
 {
+    (void)ctx;
+#ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
+    tcp_from_lane(pkt, len);
+#else
     (void)pkt;
     (void)len;
-    (void)ctx;
+#endif
 }
 
 static void
@@ -492,7 +568,8 @@ set_addr(struct sockaddr_in *a, const char *ip, int port)
 
 /* ── The run ── */
 
-/* The server, and a client with one path that connects to it. */
+/* The server, and a client with one path and the TCP lane on, connecting to
+ * it. */
 static void
 sim_start(void)
 {
@@ -501,6 +578,8 @@ sim_start(void)
     g_n_reqs = 0;
     g_srv_dgrams = 0;
     g_srv_dgram_len = 0;
+    g_srv_tcp_requests = 0;
+    g_srv_up_len = 0;
     g_tunnel_ready = 0;
     memset(&g_info, 0, sizeof(g_info));
     g_tunnel_closed = 0;
@@ -517,6 +596,9 @@ sim_start(void)
     mqvpn_config_set_auth_key(g_ccfg, "client-interim-psk-0123456789abcdef0123456789");
     mqvpn_config_set_reconnect(g_ccfg, 0, 5);
     mqvpn_config_set_log_level(g_ccfg, MQVPN_LOG_WARN);
+    ASSERT_EQ(mqvpn_config_set_hybrid_enabled(g_ccfg, 1), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_set_hybrid_tcp_mode(g_ccfg, MQVPN_HYBRID_TCP_STREAM),
+              MQVPN_OK);
     mqvpn_client_callbacks_t ccb = MQVPN_CLIENT_CALLBACKS_INIT;
     ccb.tun_output = cli_tun_output;
     ccb.tunnel_config_ready = cli_tunnel_ready;
@@ -699,6 +781,267 @@ TEST(ip_trailer_after_200_changes_nothing)
     sim_stop();
 }
 
+#ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
+/* ── The TUN side of one TCP connection through the lane ── */
+
+#  define TCP_FIN 0x01
+#  define TCP_SYN 0x02
+#  define TCP_RST 0x04
+#  define TCP_PSH 0x08
+#  define TCP_ACK 0x10
+
+#  define PEER_PORT 40100
+#  define DST_PORT  80
+static const uint8_t k_dst_ip[4] = {198, 51, 100, 7}; /* TEST-NET-2 */
+
+static struct {
+    uint32_t snd_nxt; /* our next sequence number */
+    uint32_t rcv_nxt; /* lwIP's next sequence number */
+    int syn_acked;    /* lwIP answered the SYN */
+    int rst;          /* lwIP reset the connection */
+    uint8_t rx[64];   /* the bytes lwIP sent, in order */
+    size_t rx_len;
+} g_tcp;
+
+static void
+put16(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static void
+put32(uint8_t *p, uint32_t v)
+{
+    put16(p, v >> 16);
+    put16(p + 2, v);
+}
+
+static uint32_t
+get32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+/* RFC 1071 sum of 16-bit words, not folded */
+static uint32_t
+csum_add(uint32_t sum, const uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i + 1 < n; i += 2)
+        sum += (uint32_t)p[i] << 8 | p[i + 1];
+    if (n & 1) sum += (uint32_t)p[n - 1] << 8;
+    return sum;
+}
+
+static uint16_t
+csum_fold(uint32_t sum)
+{
+    while (sum >> 16)
+        sum = (sum & 0xffff) + (sum >> 16);
+    return (uint16_t)~sum;
+}
+
+/* One segment from the TUN peer into the client, which hands it to lwIP. */
+static void
+tcp_send(uint8_t flags, const char *data)
+{
+    const size_t n = data ? strlen(data) : 0;
+    uint8_t pkt[128] = {0};
+    uint8_t *ip = pkt, *tcp = pkt + 20;
+    ASSERT_EQ(40 + n <= sizeof(pkt), 1);
+
+    ip[0] = 0x45;
+    put16(ip + 2, (uint32_t)(40 + n));
+    ip[8] = 64; /* TTL */
+    ip[9] = 6;  /* TCP */
+    memcpy(ip + 12, k_tun_ip, 4);
+    memcpy(ip + 16, k_dst_ip, 4);
+    put16(ip + 10, csum_fold(csum_add(0, ip, 20)));
+
+    put16(tcp, PEER_PORT);
+    put16(tcp + 2, DST_PORT);
+    put32(tcp + 4, g_tcp.snd_nxt);
+    put32(tcp + 8, (flags & TCP_ACK) ? g_tcp.rcv_nxt : 0);
+    tcp[12] = 5 << 4; /* no options */
+    tcp[13] = flags;
+    put16(tcp + 14, 65535); /* window */
+    if (n) memcpy(tcp + 20, data, n);
+    uint8_t pseudo[12] = {0};
+    memcpy(pseudo, ip + 12, 8);
+    pseudo[9] = 6;
+    put16(pseudo + 10, (uint32_t)(20 + n));
+    put16(tcp + 16, csum_fold(csum_add(csum_add(0, pseudo, 12), tcp, 20 + n)));
+
+    ASSERT_EQ(mqvpn_client_on_tun_packet(g_c, pkt, 40 + n), MQVPN_OK);
+    g_tcp.snd_nxt += (uint32_t)n + ((flags & (TCP_SYN | TCP_FIN)) ? 1 : 0);
+    cli_tick();
+}
+
+/* lwIP's segments to the TUN peer. */
+static void
+tcp_from_lane(const uint8_t *pkt, size_t len)
+{
+    if (len < 40 || (pkt[0] >> 4) != 4 || pkt[9] != 6) return;
+    size_t ihl = (size_t)(pkt[0] & 0x0f) * 4, tot = (size_t)pkt[2] << 8 | pkt[3];
+    if (ihl < 20 || tot > len || tot < ihl + 20) return;
+    const uint8_t *tcp = pkt + ihl;
+    size_t doff = (size_t)(tcp[12] >> 4) * 4;
+    if (doff < 20 || ihl + doff > tot) return;
+    uint8_t flags = tcp[13];
+    uint32_t seq = get32(tcp + 4);
+    size_t n = tot - ihl - doff;
+
+    if (flags & TCP_RST) {
+        g_tcp.rst = 1;
+        return;
+    }
+    if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK)) {
+        g_tcp.syn_acked = 1;
+        g_tcp.rcv_nxt = seq + 1;
+        return;
+    }
+    /* in order and new only: a retransmission is not appended twice */
+    if (n > 0 && seq == g_tcp.rcv_nxt && g_tcp.rx_len + n <= sizeof(g_tcp.rx)) {
+        memcpy(g_tcp.rx + g_tcp.rx_len, tcp + doff, n);
+        g_tcp.rx_len += n;
+        g_tcp.rcv_nxt += (uint32_t)n;
+    }
+}
+
+static int
+tcp_syn_acked(void)
+{
+    return g_tcp.syn_acked;
+}
+
+static int
+tcp_reset(void)
+{
+    return g_tcp.rst;
+}
+
+static int
+tcp_ponged_or_reset(void)
+{
+    return g_tcp.rst || g_tcp.rx_len >= 4;
+}
+
+static int
+server_got_pingmore_or_reset(void)
+{
+    return g_tcp.rst || g_srv_up_len >= 8;
+}
+
+/* Opens a TCP connection to k_dst_ip through the lane and sends "ping": the
+ * handshake's last ACK makes lwIP accept it, and the lane opens its
+ * connect-tcp request. */
+static void
+tcp_open_and_ping(void)
+{
+    memset(&g_tcp, 0, sizeof(g_tcp));
+    g_tcp.snd_nxt = 1000;
+    tcp_send(TCP_SYN, NULL);
+    ASSERT_EQ(run_until(tcp_syn_acked), 1);
+    tcp_send(TCP_ACK | TCP_PSH, "ping");
+}
+
+static uint64_t
+tcp_flows_active(void)
+{
+    mqvpn_stats_t st = {.struct_size = sizeof(st)};
+    ASSERT_EQ(mqvpn_client_get_stats(g_c, &st), MQVPN_OK);
+    return st.tcp_flows_active;
+}
+
+static mqvpn_neg_t
+hybrid_negotiated(void)
+{
+    mqvpn_negotiated_t neg;
+    ASSERT_EQ(mqvpn_client_get_negotiated(g_c, &neg), 0);
+    ASSERT_EQ(neg.valid, 1);
+    return neg.hybrid;
+}
+
+/* ── connect-tcp ── */
+
+/* 103 then 200: the flow is ACTIVE, and bytes go both ways. */
+TEST(tcp_interim_then_200_establishes_the_flow)
+{
+    g_ip_answer = (answer_t){.final = "200"};
+    g_tcp_answer = (answer_t){.interim = "103", .final = "200"};
+    sim_start();
+    tunnel_start();
+    tcp_open_and_ping();
+    ASSERT_EQ(run_until(tcp_ponged_or_reset), 1);
+
+    ASSERT_EQ(g_tcp.rst, 0);
+    ASSERT_EQ(g_srv_tcp_requests, 1);
+    ASSERT_MEM_EQ(g_srv_up, g_srv_up_len, "ping");
+    ASSERT_MEM_EQ(g_tcp.rx, g_tcp.rx_len, "pong");
+    ASSERT_EQ(tcp_flows_active(), 1);
+    sim_stop();
+}
+
+/* 103 then 501: the flow is rejected, and the 501 still tells the client that
+ * the server does not serve the lane. */
+TEST(tcp_interim_then_501_rejects_and_latches)
+{
+    g_ip_answer = (answer_t){.final = "200"};
+    g_tcp_answer = (answer_t){.interim = "103", .final = "501"};
+    sim_start();
+    tunnel_start();
+    tcp_open_and_ping();
+    ASSERT_EQ(run_until(tcp_reset), 1);
+    run_for(SETTLE_US);
+
+    ASSERT_EQ(g_srv_tcp_requests, 1);
+    ASSERT_EQ(g_srv_up_len, 0);
+    ASSERT_EQ(tcp_flows_active(), 0);
+    ASSERT_EQ(hybrid_negotiated(), MQVPN_NEG_REFUSED);
+    sim_stop();
+}
+
+/* 103 then 403: rejected, and a 403 does not mark the lane as refused. */
+TEST(tcp_interim_then_403_rejects)
+{
+    g_ip_answer = (answer_t){.final = "200"};
+    g_tcp_answer = (answer_t){.interim = "103", .final = "403"};
+    sim_start();
+    tunnel_start();
+    tcp_open_and_ping();
+    ASSERT_EQ(run_until(tcp_reset), 1);
+    run_for(SETTLE_US);
+
+    ASSERT_EQ(g_srv_tcp_requests, 1);
+    ASSERT_EQ(g_srv_up_len, 0);
+    ASSERT_EQ(tcp_flows_active(), 0);
+    ASSERT_EQ(hybrid_negotiated(), MQVPN_NEG_ON);
+    sim_stop();
+}
+
+/* 200, "pong", then a trailer section: trailers are not a response, so the
+ * flow stays ACTIVE. */
+TEST(tcp_trailer_after_200_changes_nothing)
+{
+    g_ip_answer = (answer_t){.final = "200"};
+    g_tcp_answer = (answer_t){.final = "200", .trailer = 1};
+    sim_start();
+    tunnel_start();
+    tcp_open_and_ping();
+    ASSERT_EQ(run_until(tcp_ponged_or_reset), 1);
+    run_for(SETTLE_US);
+    ASSERT_EQ(g_tcp.rst, 0);
+    ASSERT_MEM_EQ(g_tcp.rx, g_tcp.rx_len, "pong");
+
+    tcp_send(TCP_ACK | TCP_PSH, "more");
+    ASSERT_EQ(run_until(server_got_pingmore_or_reset), 1);
+    ASSERT_EQ(g_tcp.rst, 0);
+    ASSERT_MEM_EQ(g_srv_up, g_srv_up_len, "pingmore");
+    ASSERT_EQ(tcp_flows_active(), 1);
+    sim_stop();
+}
+#endif
+
 int
 main(void)
 {
@@ -708,6 +1051,12 @@ main(void)
     run_ip_interim_then_200_brings_the_tunnel_up();
     run_ip_interim_then_403_fails_the_tunnel();
     run_ip_trailer_after_200_changes_nothing();
+#ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
+    run_tcp_interim_then_200_establishes_the_flow();
+    run_tcp_interim_then_501_rejects_and_latches();
+    run_tcp_interim_then_403_rejects();
+    run_tcp_trailer_after_200_changes_nothing();
+#endif
 
     printf("\n%d/%d tests passed\n", g_tests_passed, g_tests_run);
     return g_tests_passed == g_tests_run ? 0 : 1;

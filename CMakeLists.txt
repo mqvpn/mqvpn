@@ -1606,6 +1606,9 @@ if(BUILD_TESTING)
         TEST_CERT_FILE="${CMAKE_SOURCE_DIR}/tests/certs/test.crt"
         TEST_KEY_FILE="${CMAKE_SOURCE_DIR}/tests/certs/test.key"
     )
+    if(MQVPN_HYBRID_TCP_LANE_BUILD)
+        target_compile_definitions(test_client_interim PRIVATE MQVPN_HYBRID_TCP_LANE_ENABLED)
+    endif()
     set_target_properties(test_client_interim PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_client_interim COMMAND test_client_interim)
 
