@@ -5,7 +5,8 @@
  * routing.c — Split tunnel routing for Darwin
  *
  * route(8) counterpart of linux/routing.c:
- *   - Pin server route via original gateway
+ *   - Pin server route per path interface (RTF_IFSCOPE), and via the
+ *     original gateway only when a path socket needs it
  *   - Catch-all 0.0.0.0/1 + 128.0.0.0/1 via TUN
  *   - IPv6 catch-all ::/1 + 8000::/1 via TUN
  */
@@ -192,16 +193,19 @@ discover_route(const char *server_ip, sa_family_t af, char *gateway, size_t gw_l
 
 /* ── Per-interface scoped server pins (multipath) ──
  *
- * The unscoped server pin goes via one interface's gateway, and the kernel
- * flushes it when that interface goes down. The server then resolves
- * through the utun catch-all, and xnu's scoped lookup for an IP_BOUND_IF
- * socket rejects that route without falling back to the interface's own
- * default: every send fails ENETUNREACH and the path never validates
- * (seen on macOS 26.5).
+ * Without a pin the server resolves through the utun catch-all, and xnu's
+ * scoped lookup for an IP_BOUND_IF socket rejects that route without
+ * falling back to the interface's own default: every send fails
+ * ENETUNREACH and the path never validates (seen on macOS 26.5).
  *
  * So every path interface gets its own RTF_IFSCOPE host route to the
  * server. The kernel flushes it with the interface; route_mon.c's pre-readd
- * and pre-reactivate adapters put it back. */
+ * and pre-reactivate adapters put it back.
+ *
+ * Only sockets bound to the interface use a scoped route. An unscoped pin
+ * also takes everyone else's traffic to the server's address (SSH, HTTPS)
+ * outside the tunnel, where the kill switch drops it, so setup_routes adds
+ * one only for a path that cannot do without. */
 
 /* Gateway of ifname's own (scoped) default route, via
  * `route -n get [-inet6] -ifscope <if> default`. Empty gateway = on-link
@@ -226,8 +230,6 @@ discover_scoped_gateway(const char *ifname, sa_family_t af, char *gateway, size_
 int
 darwin_scoped_server_pin(platform_ctx_t *p, const char *ifname)
 {
-    if (!p->routing_configured) return -1;
-
     sa_family_t af = p->server_addr.ss_family;
     char host_cidr[INET6_ADDRSTRLEN + 5];
     snprintf(host_cidr, sizeof(host_cidr), "%s/%d", p->server_ip_str,
@@ -294,6 +296,46 @@ scoped_server_pin_delete(platform_ctx_t *p, const char *ifname)
     (void)run_route_cmd(argv);
 }
 
+/* Adds the scoped pin of every path interface. One without upstream yet gets
+ * it at re-add/reactivate. Returns 1 if a path still needs the unscoped pin:
+ * its socket is not bound to an interface, or its scoped pin failed on
+ * orig_iface, the one interface the unscoped pin works for. */
+static int
+scoped_server_pins_add(platform_ctx_t *p)
+{
+    int need_unscoped = 0;
+    for (int i = 0; i < p->n_paths; i++) {
+        const char *ifname = p->paths[i].iface;
+        if (ifname[0] == '\0' || (darwin_scoped_server_pin(p, ifname) < 0 &&
+                                  strcmp(ifname, p->orig_iface) == 0))
+            need_unscoped = 1;
+    }
+    return need_unscoped;
+}
+
+/* Removes every server pin setup_routes() added. */
+static void
+server_pins_delete(platform_ctx_t *p)
+{
+    for (int i = 0; i < p->n_paths; i++) {
+        if (p->paths[i].iface[0] == '\0') continue;
+        scoped_server_pin_delete(p, p->paths[i].iface);
+    }
+
+    if (!p->server_pin_unscoped) return;
+    char hc[INET6_ADDRSTRLEN + 5];
+    snprintf(hc, sizeof(hc), "%s/%d", p->server_ip_str,
+             mqvpn_sa_host_prefix(&p->server_addr));
+    if (p->server_addr.ss_family == AF_INET6) {
+        const char *d6[] = {"route", "-n", "delete", "-inet6", hc, p->orig_gateway, NULL};
+        (void)run_route_cmd(d6);
+    } else {
+        const char *d4[] = {"route", "-n", "delete", hc, p->orig_gateway, NULL};
+        (void)run_route_cmd(d4);
+    }
+    p->server_pin_unscoped = 0;
+}
+
 int
 setup_routes(platform_ctx_t *p)
 {
@@ -310,7 +352,13 @@ setup_routes(platform_ctx_t *p)
     char host_cidr[INET6_ADDRSTRLEN + 5];
     snprintf(host_cidr, sizeof(host_cidr), "%s/%d", p->server_ip_str, prefix);
 
-    if (p->orig_gateway[0] != '\0') {
+    /* Before the catch-alls, which would cut off a path without its pin. */
+    int need_unscoped = scoped_server_pins_add(p);
+
+    if (p->orig_gateway[0] == '\0') {
+        LOG_INF("split tunnel: server %s on-link dev %s", p->server_ip_str,
+                p->orig_iface);
+    } else if (need_unscoped) {
         LOG_INF("split tunnel: server %s via %s dev %s", p->server_ip_str,
                 p->orig_gateway, p->orig_iface);
 
@@ -332,11 +380,10 @@ setup_routes(platform_ctx_t *p)
         }
         if (!pin_ok) {
             LOG_WRN("failed to pin server route");
+            server_pins_delete(p);
             return -1;
         }
-    } else {
-        LOG_INF("split tunnel: server %s on-link dev %s", p->server_ip_str,
-                p->orig_iface);
+        p->server_pin_unscoped = 1;
     }
 
     /* `-interface` catch-all routes on a utun point-to-point interface are
@@ -353,17 +400,7 @@ setup_routes(platform_ctx_t *p)
                             "128.0.0.0/1", "-interface", p->tun.name, NULL};
         (void)run_route_cmd(u1);
         (void)run_route_cmd(u2);
-        if (p->orig_gateway[0]) {
-            if (af == AF_INET6) {
-                const char *u3[] = {"route",         "-n", "delete", "-inet6", host_cidr,
-                                    p->orig_gateway, NULL};
-                (void)run_route_cmd(u3);
-            } else {
-                const char *u3[] = {"route",         "-n", "delete", host_cidr,
-                                    p->orig_gateway, NULL};
-                (void)run_route_cmd(u3);
-            }
-        }
+        server_pins_delete(p);
         return -1;
     }
     p->routing_configured = 1;
@@ -391,12 +428,6 @@ setup_routes(platform_ctx_t *p)
         }
     }
 
-    /* Scoped pin per path interface (see darwin_scoped_server_pin). Best
-     * effort: one without upstream yet gets it at re-add/reactivate. */
-    for (int i = 0; i < p->n_paths; i++) {
-        if (p->paths[i].iface[0] == '\0') continue;
-        (void)darwin_scoped_server_pin(p, p->paths[i].iface);
-    }
     return 0;
 }
 
@@ -404,11 +435,6 @@ void
 cleanup_routes(platform_ctx_t *p)
 {
     if (!p->routing_configured) return;
-
-    for (int i = 0; i < p->n_paths; i++) {
-        if (p->paths[i].iface[0] == '\0') continue;
-        scoped_server_pin_delete(p, p->paths[i].iface);
-    }
 
     if (p->routing6_configured) {
         const char *d1[] = {"route", "-n",         "delete",    "-inet6",
@@ -427,19 +453,7 @@ cleanup_routes(platform_ctx_t *p)
     (void)run_route_cmd(d3);
     (void)run_route_cmd(d4);
 
-    if (p->orig_gateway[0]) {
-        int pfx = mqvpn_sa_host_prefix(&p->server_addr);
-        char hc[INET6_ADDRSTRLEN + 5];
-        snprintf(hc, sizeof(hc), "%s/%d", p->server_ip_str, pfx);
-        if (p->server_addr.ss_family == AF_INET6) {
-            const char *d5[] = {"route",         "-n", "delete", "-inet6", hc,
-                                p->orig_gateway, NULL};
-            (void)run_route_cmd(d5);
-        } else {
-            const char *d5[] = {"route", "-n", "delete", hc, p->orig_gateway, NULL};
-            (void)run_route_cmd(d5);
-        }
-    }
+    server_pins_delete(p);
     p->routing_configured = 0;
     LOG_INF("split tunnel routes cleaned up");
 }

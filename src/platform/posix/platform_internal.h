@@ -110,6 +110,8 @@ struct platform_ctx {
     uint64_t gro_datagrams; /* datagrams delivered to the library */
     char orig_gateway[INET6_ADDRSTRLEN];
     char orig_iface[IFNAMSIZ];
+    /* Darwin: setup_routes() added the server pin via orig_gateway */
+    int server_pin_unscoped;
     char server_ip_str[INET6_ADDRSTRLEN];
     int server_port;
     int has_v6;
