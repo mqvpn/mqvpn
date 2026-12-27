@@ -333,8 +333,8 @@ scoped_server_pins_add(platform_ctx_t *p)
     return need_unscoped;
 }
 
-/* Removes the server pins mqvpn added, and only those: a path interface can
- * have a scoped route of the user's own. */
+/* Removes the server pins mqvpn added or took over with `change`, and only
+ * those: a path interface can have a scoped route of the user's own. */
 static void
 server_pins_delete(platform_ctx_t *p)
 {
