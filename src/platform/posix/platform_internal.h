@@ -54,6 +54,7 @@ typedef struct platform_path {
      * library's path list is). Reset on success or reconnect. */
     int recover_failures;
     int route_gate_blocked; /* consecutive route-gate blocks, warn debounce */
+    int server_pin_scoped;  /* Darwin: mqvpn added iface's scoped server pin */
 } platform_path_t;
 
 struct mgmt_provider;
@@ -110,6 +111,8 @@ struct platform_ctx {
     uint64_t gro_datagrams; /* datagrams delivered to the library */
     char orig_gateway[INET6_ADDRSTRLEN];
     char orig_iface[IFNAMSIZ];
+    /* Darwin: setup_routes() added the server pin via orig_gateway */
+    int server_pin_unscoped;
     char server_ip_str[INET6_ADDRSTRLEN];
     int server_port;
     int server_pin_rule; /* Linux: the server pin is a policy rule */

@@ -15,6 +15,7 @@
  */
 #include "platform_internal.h"
 #include "fake_cmd.h"
+#include "log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,10 +60,28 @@ static char g_route_get_file[FAKE_CMD_PATH_MAX];
 static void
 setup_fixture(fake_cmd_env_t *e)
 {
+    /* MQVPN_FAKE_ROUTE_REJECT: the kernel refuses matching commands; Apple's
+     * route(8) then prints this and still exits 0.
+     * `get <server>` answers utun9 once the catch-alls are in, unless
+     * MQVPN_FAKE_ROUTE_OUTSIDE is set. */
     fake_cmd_install(e, "route",
+                     "if [ -n \"$MQVPN_FAKE_ROUTE_REJECT\" ]; then\n"
+                     "  case \"$line\" in *\"$MQVPN_FAKE_ROUTE_REJECT\"*)\n"
+                     "    echo 'route: writing to routing socket: refused' >&2\n"
+                     "    exit 0 ;;\n"
+                     "  esac\n"
+                     "fi\n"
                      "case \"$2\" in\n"
                      "  get)\n"
-                     "    cat \"$MQVPN_FAKE_ROUTE_GET_FILE\"\n"
+                     "    if [ \"$3\" = -ifscope ]; then\n"
+                     "      echo \"gateway: 192.0.2.1\"\n"
+                     "      echo \"interface: $4\"\n"
+                     "    elif [ -z \"$MQVPN_FAKE_ROUTE_OUTSIDE\" ] &&\n"
+                     "        grep -q 'add|-net|128' \"$MQVPN_FAKE_LOG\"; then\n"
+                     "      echo \"interface: utun9\"\n"
+                     "    else\n"
+                     "      cat \"$MQVPN_FAKE_ROUTE_GET_FILE\"\n"
+                     "    fi\n"
                      "    ;;\n"
                      "esac");
 }
@@ -75,10 +94,13 @@ set_route_get_output(fake_cmd_env_t *e, const char *content)
     setenv("MQVPN_FAKE_ROUTE_GET_FILE", g_route_get_file, 1);
 }
 
+/* One path without an interface: its socket is not pinned, so it needs the
+ * unscoped server pin. */
 static void
 init_ctx(platform_ctx_t *p)
 {
     memset(p, 0, sizeof(*p));
+    p->n_paths = 1;
     snprintf(p->tun.name, sizeof(p->tun.name), "utun9");
     p->manage_routes = 1;
     p->has_v6 = 0;
@@ -278,6 +300,168 @@ test_v6_high_failure_rollback(fake_cmd_env_t *e)
     cleanup_routes(&p);
 }
 
+/* ================================================================
+ * 6. every path pinned to an interface -> scoped pins only (#671): an
+ *    unscoped one would take all other traffic to the server's address
+ *    outside the tunnel
+ * ================================================================ */
+static void
+init_ctx_two_ifaces(platform_ctx_t *p)
+{
+    init_ctx(p);
+    p->n_paths = 2;
+    snprintf(p->paths[0].iface, sizeof(p->paths[0].iface), "en0");
+    snprintf(p->paths[1].iface, sizeof(p->paths[1].iface), "en5");
+}
+
+static void
+test_scoped_pins_only(fake_cmd_env_t *e)
+{
+    fake_cmd_reset(e);
+    set_route_get_output(e, "   gateway: 203.0.113.1\n   interface: en0\n");
+
+    platform_ctx_t p;
+    init_ctx_two_ifaces(&p);
+    ASSERT_EQ_INT(setup_routes(&p), 0, "scoped-only rc");
+
+    char log[4096];
+    fake_cmd_read_log(e, log, sizeof(log));
+    /* Before the catch-alls: nothing else keeps the paths reachable. */
+    const char *seq[] = {
+        "route|-n|add|-ifscope|en0|203.0.113.9/32|192.0.2.1",
+        "route|-n|add|-ifscope|en5|203.0.113.9/32|192.0.2.1",
+        "route|-n|add|-net|0.0.0.0/1|-interface|utun9",
+    };
+    assert_log_order(log, seq, 3, "scoped-only setup sequence");
+    ASSERT_TRUE(strstr(log, "add|203.0.113.9/32") == NULL,
+                "scoped-only: no unscoped pin added");
+
+    fake_cmd_reset(e);
+    cleanup_routes(&p);
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(strstr(log, "delete|-ifscope|en0|203.0.113.9/32") != NULL,
+                "scoped-only cleanup deletes en0's pin");
+    ASSERT_TRUE(strstr(log, "delete|-ifscope|en5|203.0.113.9/32") != NULL,
+                "scoped-only cleanup deletes en5's pin");
+    /* It would be a route of the user's own. */
+    ASSERT_TRUE(strstr(log, "delete|203.0.113.9/32") == NULL,
+                "scoped-only cleanup: no unscoped pin deleted");
+}
+
+/* ================================================================
+ * 7. a scoped pin fails -> the unscoped pin replaces it only on the
+ *    interface it goes out of (en0), and cleanup leaves the scoped route
+ *    mqvpn did not add (it would be the user's own)
+ * ================================================================ */
+static void
+test_scoped_pin_failure(fake_cmd_env_t *e)
+{
+    static const struct {
+        const char *env; /* how the command matching `cmd` fails */
+        const char *cmd;
+        int unscoped, en0, en5; /* pins expected */
+    } cases[] = {
+        {"MQVPN_FAKE_FAIL_SUBSTR", "get|-ifscope|en0", 1, 0, 1},
+        {"MQVPN_FAKE_FAIL_SUBSTR", "get|-ifscope|en5", 0, 1, 0},
+        {"MQVPN_FAKE_ROUTE_REJECT", "|-ifscope|en0|203.0.113.9/32", 1, 0, 1},
+        {"MQVPN_FAKE_ROUTE_REJECT", "|-ifscope|en5|203.0.113.9/32", 0, 1, 0},
+        /* `add` refused because the route exists: `change` takes it over */
+        {"MQVPN_FAKE_ROUTE_REJECT", "add|-ifscope|en0", 0, 1, 1},
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        fake_cmd_reset(e);
+        set_route_get_output(e, "   gateway: 203.0.113.1\n   interface: en0\n");
+        setenv(cases[i].env, cases[i].cmd, 1);
+
+        platform_ctx_t p;
+        init_ctx_two_ifaces(&p);
+        ASSERT_EQ_INT(setup_routes(&p), 0, cases[i].cmd);
+
+        char log[4096];
+        fake_cmd_read_log(e, log, sizeof(log));
+        ASSERT_EQ_INT(strstr(log, "add|203.0.113.9/32|203.0.113.1") != NULL,
+                      cases[i].unscoped, cases[i].cmd);
+        ASSERT_EQ_INT(strstr(log, "change|-ifscope|") != NULL,
+                      strcmp(cases[i].env, "MQVPN_FAKE_ROUTE_REJECT") == 0, cases[i].cmd);
+
+        unsetenv(cases[i].env);
+        fake_cmd_reset(e);
+        cleanup_routes(&p);
+        fake_cmd_read_log(e, log, sizeof(log));
+        ASSERT_EQ_INT(strstr(log, "delete|203.0.113.9/32|203.0.113.1") != NULL,
+                      cases[i].unscoped, cases[i].cmd);
+        ASSERT_EQ_INT(strstr(log, "delete|-ifscope|en0|203.0.113.9/32") != NULL,
+                      cases[i].en0, cases[i].cmd);
+        ASSERT_EQ_INT(strstr(log, "delete|-ifscope|en5|203.0.113.9/32") != NULL,
+                      cases[i].en5, cases[i].cmd);
+    }
+}
+
+/* ================================================================
+ * 8. a host route mqvpn did not add keeps the server outside the tunnel
+ *    -> warned about, not deleted
+ * ================================================================ */
+static int g_outside_warnings;
+
+static void
+count_outside_warning(mqvpn_log_level_t level, const char *msg, void *ctx)
+{
+    (void)ctx;
+    if (level == MQVPN_LOG_WARN && strstr(msg, "stays outside the tunnel"))
+        g_outside_warnings++;
+}
+
+static void
+test_foreign_server_route_warning(fake_cmd_env_t *e)
+{
+    mqvpn_log_set_sink(count_outside_warning, NULL);
+    for (int outside = 0; outside <= 1; outside++) {
+        fake_cmd_reset(e);
+        set_route_get_output(e, "   gateway: 203.0.113.1\n   interface: en0\n");
+        if (outside) setenv("MQVPN_FAKE_ROUTE_OUTSIDE", "1", 1);
+
+        platform_ctx_t p;
+        init_ctx_two_ifaces(&p);
+        g_outside_warnings = 0;
+        ASSERT_EQ_INT(setup_routes(&p), 0, "foreign-route rc");
+        ASSERT_EQ_INT(g_outside_warnings, outside, "foreign-route warnings");
+
+        cleanup_routes(&p);
+        char log[4096];
+        fake_cmd_read_log(e, log, sizeof(log));
+        ASSERT_TRUE(strstr(log, "delete|203.0.113.9/32") == NULL,
+                    "foreign-route: not deleted");
+        unsetenv("MQVPN_FAKE_ROUTE_OUTSIDE");
+    }
+    mqvpn_log_set_sink(NULL, NULL);
+}
+
+/* ================================================================
+ * 9. catch-all failure with scoped pins -> the pins are rolled back too
+ * ================================================================ */
+static void
+test_scoped_pins_rollback(fake_cmd_env_t *e)
+{
+    fake_cmd_reset(e);
+    set_route_get_output(e, "   gateway: 203.0.113.1\n   interface: en0\n");
+    fake_cmd_set_fail_substr("add|-net|0.0.0.0/1");
+
+    platform_ctx_t p;
+    init_ctx_two_ifaces(&p);
+    ASSERT_EQ_INT(setup_routes(&p), -1, "scoped-rollback rc");
+
+    char log[4096];
+    fake_cmd_read_log(e, log, sizeof(log));
+    const char *seq[] = {
+        "route|-n|add|-net|0.0.0.0/1|-interface|utun9",
+        "route|-n|delete|-ifscope|en0|203.0.113.9/32",
+        "route|-n|delete|-ifscope|en5|203.0.113.9/32",
+    };
+    assert_log_order(log, seq, 3, "scoped-rollback sequence");
+    fake_cmd_clear_fail();
+}
+
 int
 main(void)
 {
@@ -293,6 +477,10 @@ main(void)
     test_catchall_failure_rollback(&e);
     test_onlink_no_pin(&e);
     test_v6_high_failure_rollback(&e);
+    test_scoped_pins_only(&e);
+    test_scoped_pin_failure(&e);
+    test_foreign_server_route_warning(&e);
+    test_scoped_pins_rollback(&e);
 
     fake_cmd_env_cleanup(&e);
 

@@ -211,14 +211,17 @@ build_pf_rules(const platform_ctx_t *p, char *buf, size_t buflen)
         off += (size_t)n;                                   \
     } while (0)
 
-    APPEND("pass out quick on lo0 inet\n");
+    /* lo0 `no state`: a local server's SYN-ACK also goes out on lo0, where
+     * pf's default `flags S/SA keep state` matches neither it nor its
+     * connection's state, and the block below would drop it. */
+    APPEND("pass out quick on lo0 inet all no state\n");
     APPEND("pass out quick on %s inet\n", p->tun.name);
     if (!is_v6)
         APPEND("pass out quick inet proto udp to %s port = %d\n", p->server_ip_str,
                p->server_port);
     APPEND("block drop out quick inet\n");
 
-    APPEND("pass out quick on lo0 inet6\n");
+    APPEND("pass out quick on lo0 inet6 all no state\n");
     if (p->has_v6) APPEND("pass out quick on %s inet6\n", p->tun.name);
     if (is_v6)
         APPEND("pass out quick inet6 proto udp to %s port = %d\n", p->server_ip_str,
