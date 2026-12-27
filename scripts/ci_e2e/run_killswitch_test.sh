@@ -555,9 +555,13 @@ while True:
 TCP_PID=$!
 start_ks_client "${WORK_DIR}/client_own_addr.log"
 wait_tunnel "server behind a gateway" "${WORK_DIR}/client_own_addr.log"
-# A killed client leaves its policy rule; the next one must cope with it.
+# A killed client leaves its policy rule; the next one must replace it, also
+# when the old one was for another port.
 kill -9 "$CLIENT_PID"
 wait "$CLIENT_PID" 2>/dev/null || true
+ip netns exec vpn-client ip rule del priority 32765
+ip netns exec vpn-client ip rule add priority 32765 to "${SERVER_ADDR}/32" \
+    lookup 28017 ipproto udp dport 4499
 start_ks_client "${WORK_DIR}/client_own_addr.log"
 wait_tunnel "server behind a gateway, after a kill" "${WORK_DIR}/client_own_addr.log"
 PEER=$(ip netns exec vpn-client python3 -c '

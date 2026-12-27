@@ -132,23 +132,30 @@ server_pin_route(const platform_ctx_t *p, const char *op, const char *table)
     return run_ip_cmd(argv);
 }
 
-/* op: "add" or "del". */
+/* op: "add" or "del"; any_port: "del" the rule for this server whatever its
+ * port. */
 static int
-server_pin_rule(const platform_ctx_t *p, const char *op, helper_opts_t opts)
+server_pin_rule(const platform_ctx_t *p, const char *op, int any_port, helper_opts_t opts)
 {
     char host[INET6_ADDRSTRLEN + 5], port[8];
     snprintf(host, sizeof(host), "%s/%d", p->server_ip_str,
              mqvpn_sa_host_prefix(&p->server_addr));
     snprintf(port, sizeof(port), "%d", p->server_port);
-    const char *const argv[] = {
-        "ip",       p->server_addr.ss_family == AF_INET6 ? "-6" : "-4",
-        "rule",     op,
-        "priority", SERVER_PIN_PRIO,
-        "to",       host,
-        "ipproto",  "udp",
-        "dport",    port,
-        "lookup",   SERVER_PIN_TABLE,
-        NULL};
+    const char *const argv[] = {"ip",
+                                p->server_addr.ss_family == AF_INET6 ? "-6" : "-4",
+                                "rule",
+                                op,
+                                "priority",
+                                SERVER_PIN_PRIO,
+                                "to",
+                                host,
+                                "lookup",
+                                SERVER_PIN_TABLE,
+                                any_port ? NULL : "ipproto",
+                                "udp",
+                                "dport",
+                                port,
+                                NULL};
     return helper_run(argv, opts);
 }
 
@@ -156,10 +163,11 @@ static int
 server_pin_add(platform_ctx_t *p)
 {
     if (server_pin_route(p, "replace", SERVER_PIN_TABLE) == 0) {
-        /* A killed run leaves its rule, and `add` refuses a duplicate. */
-        (void)server_pin_rule(p, "del",
+        /* A killed run leaves its rule, perhaps for another port, and `add`
+         * refuses a duplicate. */
+        (void)server_pin_rule(p, "del", 1,
                               (helper_opts_t){.stdout_fd = -1, .discard_output = 1});
-        if (server_pin_rule(p, "add", HELPER_OPTS_DEFAULT) == 0) {
+        if (server_pin_rule(p, "add", 0, HELPER_OPTS_DEFAULT) == 0) {
             p->server_pin_rule = 1;
             return 0;
         }
@@ -175,7 +183,7 @@ server_pin_delete(platform_ctx_t *p)
 {
     if (p->orig_gateway[0] == '\0') return;
     if (p->server_pin_rule) {
-        (void)server_pin_rule(p, "del", HELPER_OPTS_DEFAULT);
+        (void)server_pin_rule(p, "del", 0, HELPER_OPTS_DEFAULT);
         p->server_pin_rule = 0;
         (void)server_pin_route(p, "del", SERVER_PIN_TABLE);
     } else {

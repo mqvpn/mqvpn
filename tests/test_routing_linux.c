@@ -60,9 +60,9 @@ assert_log_order(const char *log, const char *const *needles, int n, const char 
 /* The server pin of init_ctx()'s server: only UDP to its port. */
 #define PIN_ROUTE(op) \
     "ip|-4|route|" op "|203.0.113.9/32|via|203.0.113.1|dev|eth0|table|28017"
-#define PIN_RULE(op)                                                              \
-    "ip|-4|rule|" op "|priority|32765|to|203.0.113.9/32|ipproto|udp|dport|51820|" \
-    "lookup|28017"
+#define PIN_RULE(op)                                                   \
+    "ip|-4|rule|" op "|priority|32765|to|203.0.113.9/32|lookup|28017|" \
+    "ipproto|udp|dport|51820\n"
 
 static char g_route_get_file[FAKE_CMD_PATH_MAX];
 
@@ -138,11 +138,13 @@ test_happy_path(fake_cmd_env_t *e)
     const char *seq[] = {
         "ip|-4|route|get|203.0.113.9",
         PIN_ROUTE("replace"),
+        /* a killed run's rule, whatever its port */
+        "ip|-4|rule|del|priority|32765|to|203.0.113.9/32|lookup|28017\n",
         PIN_RULE("add"),
         "ip|route|replace|0.0.0.0/1|dev|mqvpn0",
         "ip|route|replace|128.0.0.0/1|dev|mqvpn0",
     };
-    assert_log_order(log, seq, 5, "happy-path setup sequence");
+    assert_log_order(log, seq, 6, "happy-path setup sequence");
     ASSERT_TRUE(strstr(log, "|-6|") == NULL, "happy-path: no IPv6 commands (has_v6=0)");
 
     fake_cmd_reset(e);
@@ -364,7 +366,7 @@ test_v6_server_pin(fake_cmd_env_t *e)
     const char *seq[] = {
         "ip|-6|route|get|2001:db8::9",
         "ip|-6|route|replace|2001:db8::9/128|via|fe80::1|dev|eth0|table|28017",
-        "ip|-6|rule|add|priority|32765|to|2001:db8::9/128|ipproto|udp|dport|51820|",
+        "ip|-6|rule|add|priority|32765|to|2001:db8::9/128|lookup|28017|ipproto|udp|",
         "ip|route|replace|0.0.0.0/1|dev|mqvpn0", /* v4 catch-alls regardless */
     };
     assert_log_order(log, seq, 4, "v6-server setup sequence");
