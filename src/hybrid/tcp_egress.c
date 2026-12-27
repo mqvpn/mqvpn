@@ -303,6 +303,7 @@ typedef struct svr_tcp_egress_flow_s {
                                    * stuck on a client that stopped reading
                                    * is still idle-evicted. */
     char username[64];            /* svr_auth_check's size; for log lines */
+    int named_user;               /* a user's key, not the global PSK */
 
     /* ── Relay state ──
      *
@@ -729,7 +730,7 @@ svr_tcp_egress_fail_connect(mqvpn_server_t *server, svr_tcp_egress_flow_t *ef, i
 static int
 svr_tcp_egress_start_connect(mqvpn_server_t *server, void *stream,
                              xqc_h3_request_t *h3_request, const char *target_host,
-                             uint16_t target_port, const char *username)
+                             uint16_t target_port, const char *username, int named_user)
 {
     /* No egress callbacks: 503 (libmqvpn.h), before using any fd. Not a
      * cap rejection, so flows_rejected_cap is not counted. */
@@ -805,6 +806,7 @@ svr_tcp_egress_start_connect(mqvpn_server_t *server, void *stream,
     /* Reset again by svr_tcp_egress_on_connected; avoids a 0 stamp. */
     ef->last_activity_us = svr_now_us();
     snprintf(ef->username, sizeof(ef->username), "%s", username ? username : "");
+    ef->named_user = named_user;
 
     void **stream_slot = svr_stream_tcp_egress_flow_ptr(stream);
     if (stream_slot) *stream_slot = ef; /* the only place this is set */
@@ -845,9 +847,10 @@ svr_tcp_egress_on_request(mqvpn_server_t *server, void *stream,
     /* Auth is required exactly when CONNECT-IP requires it (PSK or users
      * configured). */
     char username[64] = "(global)";
+    int named = 0;
     if (svr_auth_required(server) &&
         svr_auth_check(server, hdrs->auth_token, hdrs->auth_token_len, username,
-                       sizeof(username)) != 0) {
+                       sizeof(username), &named) != 0) {
         return svr_tcp_egress_respond(h3_request, 403, 1);
     }
 
@@ -864,7 +867,7 @@ svr_tcp_egress_on_request(mqvpn_server_t *server, void *stream,
     }
 
     return svr_tcp_egress_start_connect(server, stream, h3_request, target_host,
-                                        target_port, username);
+                                        target_port, username, named);
 }
 
 /* H3 body notify. Always returns 0: a negative return would kill the whole
@@ -1013,7 +1016,7 @@ svr_tcp_egress_close_user(mqvpn_server_t *server, const char *username)
     svr_get_tcp_egress_ctx(server, &ctx);
     for (;;) {
         svr_tcp_egress_flow_t *ef = *ctx.flow_list_head;
-        while (ef && strcmp(ef->username, username) != 0)
+        while (ef && !(ef->named_user && strcmp(ef->username, username) == 0))
             ef = ef->next;
         if (!ef) return;
         TLOG_I(server, "connect-tcp: closing a flow of removed user %s", username);

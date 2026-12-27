@@ -89,8 +89,10 @@ struct svr_conn_s {
     uint64_t dgram_fq_dropped_counted; /* queue drops in dgram_dropped_cnt */
     uint64_t src_mismatch_cnt;         /* inner src not the assigned address (v4 + v6) */
 
-    /* Auth identity (set on CONNECT-IP auth success) */
+    /* Auth identity (set on CONNECT-IP auth success). named_user: a user's
+     * key, not the global PSK, which is also named "(global)". */
     char username[64];
+    int named_user;
     uint64_t connected_at_us;
 
     /* Transport scope, issued in cb_accept, released exactly once in
@@ -1364,11 +1366,12 @@ svr_has_credential(const mqvpn_server_t *s)
  * caller records the username, logs and sends the 403. */
 int
 svr_auth_check(const mqvpn_server_t *s, const char *auth_token, size_t auth_token_len,
-               char *out_username, size_t username_cap)
+               char *out_username, size_t username_cap, int *out_named)
 {
     int authed = 0;
 
     if (username_cap > 0) out_username[0] = '\0';
+    if (out_named) *out_named = 0;
 
     if (auth_token) {
         if (s->config.auth_key[0] != '\0' &&
@@ -1399,6 +1402,7 @@ svr_auth_check(const mqvpn_server_t *s, const char *auth_token, size_t auth_toke
             if (ek[0] != '\0' &&
                 mqvpn_auth_ct_compare(auth_token, auth_token_len, ek, strlen(ek)) == 0) {
                 snprintf(out_username, username_cap, "%s", s->config.users[i].name);
+                if (out_named) *out_named = 1;
                 break;
             }
         }
@@ -1506,12 +1510,14 @@ svr_connect_ip_on_request(mqvpn_server_t *s, svr_stream_t *stream,
     if (svr_auth_required(s)) {
         char username[sizeof(stream->conn->username)];
 
+        int named = 0;
         if (svr_auth_check(s, hdrs->auth_token, hdrs->auth_token_len, username,
-                           sizeof(username)) != 0) {
+                           sizeof(username), &named) != 0) {
             LOG_W(s, "authentication failed: invalid or missing PSK");
             svr_masque_send_403(h3_request);
             return -1;
         }
+        stream->conn->named_user = named;
 
         stream->conn->connected_at_us = wall_us();
         snprintf(stream->conn->username, sizeof(stream->conn->username), "%s", username);
@@ -3124,7 +3130,8 @@ mqvpn_server_remove_user(mqvpn_server_t *s, const char *username)
     for (int i = 1; i <= MQVPN_ADDR_POOL_MAX; i++) {
         svr_conn_t *conn = s->sessions[i];
         if (!conn) continue;
-        if (strcmp(conn->username, username) == 0) {
+        /* named_user: a session of the global PSK is no user's */
+        if (conn->named_user && strcmp(conn->username, username) == 0) {
             LOG_I(s, "disconnecting session for removed user '%s'", username);
             svr_evict_session(s, conn);
         }

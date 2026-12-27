@@ -60,9 +60,10 @@ void svr_tcp_egress_flow_destroy(mqvpn_server_t *server, void *flow);
  * may not fire every close notify, which would leak fds. */
 void svr_tcp_egress_destroy_all(mqvpn_server_t *server);
 
-/* End every flow that logged in as `username` (a removed user): close its
- * egress socket and reset its stream. A connection with no CONNECT-IP
- * tunnel has no session that mqvpn_server_remove_user could end. */
+/* End every flow that logged in as the user `username` (a removed user;
+ * global-PSK flows, also named "(global)", are skipped): close its egress
+ * socket and reset its stream. A connection with no CONNECT-IP tunnel has no
+ * session that mqvpn_server_remove_user could end. */
 void svr_tcp_egress_close_user(mqvpn_server_t *server, const char *username);
 
 /* connect() errno -> response :status. Exported for tests. */
