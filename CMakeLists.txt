@@ -1597,6 +1597,18 @@ if(BUILD_TESTING)
     set_target_properties(test_path_activation PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_path_activation COMMAND test_path_activation)
 
+    # The final response after an interim (1xx) one: a client and a raw xquic
+    # HTTP/3 server in one process, on an in-memory link and a virtual clock.
+    add_executable(test_client_interim tests/test_client_interim.c)
+    target_link_libraries(test_client_interim mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
+    target_include_directories(test_client_interim PRIVATE ${CMAKE_SOURCE_DIR}/src ${XQUIC_INCLUDE_DIR})
+    target_compile_definitions(test_client_interim PRIVATE
+        TEST_CERT_FILE="${CMAKE_SOURCE_DIR}/tests/certs/test.crt"
+        TEST_KEY_FILE="${CMAKE_SOURCE_DIR}/tests/certs/test.key"
+    )
+    set_target_properties(test_client_interim PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_client_interim COMMAND test_client_interim)
+
     # Duplicate CONNECT-IP regression: drives a raw xquic H3 client through a
     # real handshake, then sends a second connect-ip request on the same H3
     # connection, to prove the server rejects it (409) instead of leaking a

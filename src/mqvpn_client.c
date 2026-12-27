@@ -1955,7 +1955,7 @@ cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
             if (st >= 100 && st < 200) {
                 /* Interim response — not a final status; a client MUST be
                  * able to parse 1xx before the final response and MAY
-                 * ignore it (RFC 9110 §15.2.1). */
+                 * ignore it (RFC 9110 §15.2). */
                 LOG_I(c, "tunnel interim status=%d, awaiting final response", st);
             } else if (final_seen) {
                 LOG_W(c, "tunnel duplicate :status %d ignored", st);
@@ -2332,6 +2332,13 @@ cli_connect_tcp_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
 }
 #endif /* MQVPN_HYBRID_TCP_LANE_ENABLED */
 
+/* xquic keeps two header sections per request and notifies each one on its
+ * own, the second as READ_TRAILER. After an interim (1xx) response, that is
+ * the final response (RFC 9114 §4.1), not trailers; a third section fails
+ * the connection. */
+#define CLI_READ_HEADER_SECTIONS \
+    (XQC_REQ_NOTIFY_READ_HEADER | XQC_REQ_NOTIFY_READ_TRAILER)
+
 static int
 cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
                 void *user_data)
@@ -2340,7 +2347,7 @@ cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
 
     switch (stream->role) {
     case CLI_STREAM_ROLE_CONNECT_IP:
-        if (flag & XQC_REQ_NOTIFY_READ_HEADER)
+        if (flag & CLI_READ_HEADER_SECTIONS)
             cli_connect_ip_on_headers(stream, h3_request);
         if (flag & XQC_REQ_NOTIFY_READ_BODY)
             return cli_connect_ip_on_body(stream, h3_request);
