@@ -54,6 +54,7 @@ typedef struct platform_path {
      * library's path list is). Reset on success or reconnect. */
     int recover_failures;
     int route_gate_blocked; /* consecutive route-gate blocks, warn debounce */
+    int server_pin_scoped;  /* Darwin: mqvpn added iface's scoped server pin */
 } platform_path_t;
 
 struct mgmt_provider;

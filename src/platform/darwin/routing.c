@@ -115,10 +115,10 @@ mqvpn_parse_route_get_output(const char *out, char *gateway, size_t gw_len, char
     return iface[0] ? 0 : -1;
 }
 
-/* Run a `route -n get ...` command and parse its stdout into gateway/iface. */
+/* Runs a route command and captures what it writes to target_fd (stdout or
+ * stderr) in out, NUL-terminated. Returns -1 if it fails or out is too small. */
 static int
-route_get_and_parse(const char *const argv[], char *gateway, size_t gw_len, char *iface,
-                    size_t if_len)
+run_route_capture(const char *const argv[], int target_fd, char *out, size_t out_len)
 {
     int fds[2];
     if (pipe(fds) < 0) return -1;
@@ -132,7 +132,7 @@ route_get_and_parse(const char *const argv[], char *gateway, size_t gw_len, char
 
     if (pid == 0) {
         close(fds[0]);
-        if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(127);
+        if (dup2(fds[1], target_fd) < 0) _exit(127);
         close(fds[1]);
         /* SIGPIPE stays SIG_IGN (inherited) — see run_route_cmd. */
         execvp("route", (char *const *)argv);
@@ -143,11 +143,10 @@ route_get_and_parse(const char *const argv[], char *gateway, size_t gw_len, char
 
     /* Read to EOF and fail on overflow: a truncated capture can lose the
      * "gateway:" or "interface:" line. */
-    char out[1024];
     size_t used = 0;
     int read_failed = 0, overflowed = 0;
     for (;;) {
-        if (used >= sizeof(out) - 1) {
+        if (used >= out_len - 1) {
             /* Buffer full: probe one byte to tell "exact fit" from overflow. */
             char probe;
             ssize_t r = read(fds[0], &probe, 1);
@@ -159,7 +158,7 @@ route_get_and_parse(const char *const argv[], char *gateway, size_t gw_len, char
             }
             break;
         }
-        ssize_t r = read(fds[0], out + used, sizeof(out) - 1 - used);
+        ssize_t r = read(fds[0], out + used, out_len - 1 - used);
         if (r < 0) {
             if (errno == EINTR) continue;
             read_failed = 1;
@@ -173,11 +172,19 @@ route_get_and_parse(const char *const argv[], char *gateway, size_t gw_len, char
     int status = 0;
     while (waitpid(pid, &status, 0) < 0)
         if (errno != EINTR) return -1;
-    if (read_failed || overflowed || !WIFEXITED(status) || WEXITSTATUS(status) != 0 ||
-        used == 0)
-        return -1;
-
     out[used] = '\0';
+    if (read_failed || overflowed || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return -1;
+    return 0;
+}
+
+/* Run a `route -n get ...` command and parse its stdout into gateway/iface. */
+static int
+route_get_and_parse(const char *const argv[], char *gateway, size_t gw_len, char *iface,
+                    size_t if_len)
+{
+    char out[1024];
+    if (run_route_capture(argv, STDOUT_FILENO, out, sizeof(out)) < 0) return -1;
     return mqvpn_parse_route_get_output(out, gateway, gw_len, iface, if_len);
 }
 
@@ -227,6 +234,16 @@ discover_scoped_gateway(const char *ifname, sa_family_t af, char *gateway, size_
     return 0;
 }
 
+/* route(8) exits 0 even when the kernel refuses the command (Apple's
+ * network_cmds route.c): only the error it prints tells. */
+static int
+scoped_pin_cmd(const char *const argv[], char *err, size_t err_len)
+{
+    int rc = run_route_capture(argv, STDERR_FILENO, err, err_len);
+    err[strcspn(err, "\r\n")] = '\0';
+    return (rc < 0 || strstr(err, "writing to routing socket")) ? -1 : 0;
+}
+
 int
 darwin_scoped_server_pin(platform_ctx_t *p, const char *ifname)
 {
@@ -260,15 +277,18 @@ darwin_scoped_server_pin(platform_ctx_t *p, const char *ifname)
     }
     argv[n] = NULL;
 
-    int ok = (run_route_cmd(argv) == 0);
+    char err[256] = "";
+    int ok = (scoped_pin_cmd(argv, err, sizeof(err)) == 0);
     if (!ok) {
         argv[2] = "change";
-        ok = (run_route_cmd(argv) == 0);
+        ok = (scoped_pin_cmd(argv, err, sizeof(err)) == 0);
     }
     if (!ok) {
-        LOG_WRN("scoped server pin for %s failed", ifname);
+        LOG_WRN("scoped server pin for %s failed: %s", ifname, err);
         return -1;
     }
+    for (int i = 0; i < p->n_paths; i++)
+        if (strcmp(p->paths[i].iface, ifname) == 0) p->paths[i].server_pin_scoped = 1;
     LOG_INF("scoped server pin: %s via %s dev %s", p->server_ip_str,
             gw[0] ? gw : "on-link", ifname);
     return 0;
@@ -313,13 +333,15 @@ scoped_server_pins_add(platform_ctx_t *p)
     return need_unscoped;
 }
 
-/* Removes every server pin setup_routes() added. */
+/* Removes the server pins mqvpn added, and only those: a path interface can
+ * have a scoped route of the user's own. */
 static void
 server_pins_delete(platform_ctx_t *p)
 {
     for (int i = 0; i < p->n_paths; i++) {
-        if (p->paths[i].iface[0] == '\0') continue;
+        if (!p->paths[i].server_pin_scoped) continue;
         scoped_server_pin_delete(p, p->paths[i].iface);
+        p->paths[i].server_pin_scoped = 0;
     }
 
     if (!p->server_pin_unscoped) return;
@@ -426,6 +448,18 @@ setup_routes(platform_ctx_t *p)
         } else {
             LOG_WRN("failed to set IPv6 catch-all routes (continuing IPv4-only)");
         }
+    }
+
+    /* A host route to the server may already exist: the user's own, or left
+     * by a killed run. mqvpn cannot tell which, so it warns and keeps it. */
+    if (p->orig_gateway[0] != '\0' && !p->server_pin_unscoped &&
+        (af == AF_INET || p->routing6_configured)) {
+        char gw[INET6_ADDRSTRLEN], dev[IFNAMSIZ];
+        if (discover_route(p->server_ip_str, af, gw, sizeof(gw), dev, sizeof(dev)) == 0 &&
+            strcmp(dev, p->tun.name) != 0)
+            LOG_WRN("other traffic to server %s stays outside the tunnel: it already "
+                    "has a route via %s",
+                    p->server_ip_str, dev);
     }
 
     return 0;

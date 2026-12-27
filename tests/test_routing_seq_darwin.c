@@ -15,6 +15,7 @@
  */
 #include "platform_internal.h"
 #include "fake_cmd.h"
+#include "log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,12 +60,25 @@ static char g_route_get_file[FAKE_CMD_PATH_MAX];
 static void
 setup_fixture(fake_cmd_env_t *e)
 {
+    /* MQVPN_FAKE_ROUTE_REJECT: the kernel refuses matching commands; Apple's
+     * route(8) then prints this and still exits 0.
+     * `get <server>` answers utun9 once the catch-alls are in, unless
+     * MQVPN_FAKE_ROUTE_OUTSIDE is set. */
     fake_cmd_install(e, "route",
+                     "if [ -n \"$MQVPN_FAKE_ROUTE_REJECT\" ]; then\n"
+                     "  case \"$line\" in *\"$MQVPN_FAKE_ROUTE_REJECT\"*)\n"
+                     "    echo 'route: writing to routing socket: refused' >&2\n"
+                     "    exit 0 ;;\n"
+                     "  esac\n"
+                     "fi\n"
                      "case \"$2\" in\n"
                      "  get)\n"
                      "    if [ \"$3\" = -ifscope ]; then\n"
                      "      echo \"gateway: 192.0.2.1\"\n"
                      "      echo \"interface: $4\"\n"
+                     "    elif [ -z \"$MQVPN_FAKE_ROUTE_OUTSIDE\" ] &&\n"
+                     "        grep -q 'add|-net|128' \"$MQVPN_FAKE_LOG\"; then\n"
+                     "      echo \"interface: utun9\"\n"
                      "    else\n"
                      "      cat \"$MQVPN_FAKE_ROUTE_GET_FILE\"\n"
                      "    fi\n"
@@ -336,41 +350,95 @@ test_scoped_pins_only(fake_cmd_env_t *e)
 
 /* ================================================================
  * 7. a scoped pin fails -> the unscoped pin replaces it only on the
- *    interface it goes out of (en0)
+ *    interface it goes out of (en0), and cleanup leaves the scoped route
+ *    mqvpn did not add (it would be the user's own)
  * ================================================================ */
 static void
 test_scoped_pin_failure(fake_cmd_env_t *e)
 {
     static const struct {
-        const char *fail;
-        int unscoped;
-    } cases[] = {{"get|-ifscope|en0", 1}, {"get|-ifscope|en5", 0}};
+        const char *env; /* how the command matching `cmd` fails */
+        const char *cmd;
+        int unscoped, en0, en5; /* pins expected */
+    } cases[] = {
+        {"MQVPN_FAKE_FAIL_SUBSTR", "get|-ifscope|en0", 1, 0, 1},
+        {"MQVPN_FAKE_FAIL_SUBSTR", "get|-ifscope|en5", 0, 1, 0},
+        {"MQVPN_FAKE_ROUTE_REJECT", "|-ifscope|en0|203.0.113.9/32", 1, 0, 1},
+        {"MQVPN_FAKE_ROUTE_REJECT", "|-ifscope|en5|203.0.113.9/32", 0, 1, 0},
+        /* `add` refused because the route exists: `change` takes it over */
+        {"MQVPN_FAKE_ROUTE_REJECT", "add|-ifscope|en0", 0, 1, 1},
+    };
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
         fake_cmd_reset(e);
         set_route_get_output(e, "   gateway: 203.0.113.1\n   interface: en0\n");
-        fake_cmd_set_fail_substr(cases[i].fail);
+        setenv(cases[i].env, cases[i].cmd, 1);
 
         platform_ctx_t p;
         init_ctx_two_ifaces(&p);
-        ASSERT_EQ_INT(setup_routes(&p), 0, cases[i].fail);
+        ASSERT_EQ_INT(setup_routes(&p), 0, cases[i].cmd);
 
         char log[4096];
         fake_cmd_read_log(e, log, sizeof(log));
         ASSERT_EQ_INT(strstr(log, "add|203.0.113.9/32|203.0.113.1") != NULL,
-                      cases[i].unscoped, cases[i].fail);
+                      cases[i].unscoped, cases[i].cmd);
+        ASSERT_EQ_INT(strstr(log, "change|-ifscope|") != NULL,
+                      strcmp(cases[i].env, "MQVPN_FAKE_ROUTE_REJECT") == 0, cases[i].cmd);
 
-        fake_cmd_clear_fail();
+        unsetenv(cases[i].env);
         fake_cmd_reset(e);
         cleanup_routes(&p);
         fake_cmd_read_log(e, log, sizeof(log));
         ASSERT_EQ_INT(strstr(log, "delete|203.0.113.9/32|203.0.113.1") != NULL,
-                      cases[i].unscoped, cases[i].fail);
+                      cases[i].unscoped, cases[i].cmd);
+        ASSERT_EQ_INT(strstr(log, "delete|-ifscope|en0|203.0.113.9/32") != NULL,
+                      cases[i].en0, cases[i].cmd);
+        ASSERT_EQ_INT(strstr(log, "delete|-ifscope|en5|203.0.113.9/32") != NULL,
+                      cases[i].en5, cases[i].cmd);
     }
 }
 
 /* ================================================================
- * 8. catch-all failure with scoped pins -> the pins are rolled back too
+ * 8. a host route mqvpn did not add keeps the server outside the tunnel
+ *    -> warned about, not deleted
+ * ================================================================ */
+static int g_outside_warnings;
+
+static void
+count_outside_warning(mqvpn_log_level_t level, const char *msg, void *ctx)
+{
+    (void)ctx;
+    if (level == MQVPN_LOG_WARN && strstr(msg, "stays outside the tunnel"))
+        g_outside_warnings++;
+}
+
+static void
+test_foreign_server_route_warning(fake_cmd_env_t *e)
+{
+    mqvpn_log_set_sink(count_outside_warning, NULL);
+    for (int outside = 0; outside <= 1; outside++) {
+        fake_cmd_reset(e);
+        set_route_get_output(e, "   gateway: 203.0.113.1\n   interface: en0\n");
+        if (outside) setenv("MQVPN_FAKE_ROUTE_OUTSIDE", "1", 1);
+
+        platform_ctx_t p;
+        init_ctx_two_ifaces(&p);
+        g_outside_warnings = 0;
+        ASSERT_EQ_INT(setup_routes(&p), 0, "foreign-route rc");
+        ASSERT_EQ_INT(g_outside_warnings, outside, "foreign-route warnings");
+
+        cleanup_routes(&p);
+        char log[4096];
+        fake_cmd_read_log(e, log, sizeof(log));
+        ASSERT_TRUE(strstr(log, "delete|203.0.113.9/32") == NULL,
+                    "foreign-route: not deleted");
+        unsetenv("MQVPN_FAKE_ROUTE_OUTSIDE");
+    }
+    mqvpn_log_set_sink(NULL, NULL);
+}
+
+/* ================================================================
+ * 9. catch-all failure with scoped pins -> the pins are rolled back too
  * ================================================================ */
 static void
 test_scoped_pins_rollback(fake_cmd_env_t *e)
@@ -411,6 +479,7 @@ main(void)
     test_v6_high_failure_rollback(&e);
     test_scoped_pins_only(&e);
     test_scoped_pin_failure(&e);
+    test_foreign_server_route_warning(&e);
     test_scoped_pins_rollback(&e);
 
     fake_cmd_env_cleanup(&e);
