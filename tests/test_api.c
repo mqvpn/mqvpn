@@ -4933,6 +4933,49 @@ TEST(mss_update_reserves_reorder_header)
     ASSERT_EQ(mtu[1][1], mtu[0][0] - MQVPN_REORDER_HDR_LEN);
 }
 
+static int g_mtu_updates;
+static int g_mtu_last;
+
+static void
+record_mtu_updated(int mtu, void *user_ctx)
+{
+    (void)user_ctx;
+    g_mtu_updates++;
+    g_mtu_last = mtu;
+}
+
+/* A datagram MSS that leaves IPv4 less than its 68-byte minimum once the
+ * reorder header is off fails the connection, as one that leaves IPv6 less
+ * than 1280 does: the TUN is never given an MTU below 68. */
+TEST(mss_update_below_ipv4_minimum_fails_conn)
+{
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    mqvpn_config_set_server(cfg, "1.2.3.4", 443);
+    mqvpn_config_set_reorder_enabled(cfg, MQVPN_REORDER_ON);
+    mqvpn_client_callbacks_t cbs = MQVPN_CLIENT_CALLBACKS_INIT;
+    cbs.tun_output = dummy_tun_output;
+    cbs.tunnel_config_ready = dummy_config_ready;
+    cbs.mtu_updated = record_mtu_updated;
+    cbs.log = mock_log;
+    mqvpn_client_t *c = mqvpn_client_new(cfg, &cbs, NULL);
+    mqvpn_config_free(cfg);
+    ASSERT_NOT_NULL(c);
+    g_log_n = 0;
+    g_mtu_updates = 0;
+
+    const int up = mqvpn_client_test_mss_updated(c, 1400, 1);
+    ASSERT_EQ(g_mtu_updates, 1);
+    /* 70 bytes for the inner packet: 63 once the 7-byte header is off */
+    ASSERT_EQ(xqc_h3_ext_masque_udp_mss(72, 4, MQVPN_CTX_IP), 70);
+    ASSERT_EQ(mqvpn_client_test_mss_updated(c, 72, 1), up);
+    ASSERT_EQ(g_mtu_updates, 1);
+    ASSERT_EQ(g_mtu_last, up);
+    ASSERT_EQ(mock_log_count_containing("IPv4 requires an inner MTU of at least 68 "
+                                        "(available=63)"),
+              1);
+    mqvpn_client_destroy(c);
+}
+
 static void
 rt_done(mqvpn_client_t *c)
 {
@@ -6481,6 +6524,7 @@ main(void)
     run_echo_v1_rejected();
     run_reorder_echo_in_deciding_200_section_sets_flag();
     run_mss_update_reserves_reorder_header();
+    run_mss_update_below_ipv4_minimum_fails_conn();
     run_scan_headers_sched_echo_on_200();
     run_scan_headers_sched_echo_ignored_on_403();
     run_scan_headers_sched_echo_interim_ignored();

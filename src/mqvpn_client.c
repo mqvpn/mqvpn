@@ -2107,6 +2107,18 @@ cli_check_ipv6_mtu(cli_conn_t *conn, int mtu)
     return -1;
 }
 
+/* The same for IPv4 and @mtu, the TUN MTU cli_tun_mtu() made: 68 bytes is
+ * its minimum (RFC 791), and a TUN refuses less. A capacity of 68 or more
+ * can still leave less once the reorder and dedup headers are off it. */
+static int
+cli_check_ipv4_mtu(cli_conn_t *conn, int mtu)
+{
+    if (mtu >= 68) return 0;
+    LOG_E(conn->client, "IPv4 requires an inner MTU of at least 68 (available=%d)", mtu);
+    cli_fail_conn(conn, MQVPN_ERR_INVALID_ARG);
+    return -1;
+}
+
 /* CONNECT-IP tunnel stream: capsule body + ADDRESS_ASSIGN → tunnel_config_ready.
  * Returns -1 on capsule buffer failure. */
 static int
@@ -2140,6 +2152,7 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
     if (cli_check_ipv6_mtu(conn, tun_mtu) < 0) return 0;
     cli_dedup_update(conn, known_mss);
     tun_mtu = cli_tun_mtu(conn, tun_mtu);
+    if (cli_check_ipv4_mtu(conn, tun_mtu) < 0) return 0;
 
     /* Notify platform on ADDRESS_ASSIGN */
     if (conn->addr_assigned && c->state != MQVPN_STATE_ESTABLISHED &&
@@ -2555,6 +2568,7 @@ cb_dgram_mss_updated(xqc_h3_conn_t *h, size_t mss, void *ud)
             if (cli_check_ipv6_mtu(conn, new_mtu) < 0) return;
             cli_dedup_update(conn, udp_mss);
             new_mtu = cli_tun_mtu(conn, new_mtu);
+            if (cli_check_ipv4_mtu(conn, new_mtu) < 0) return;
             if (new_mtu != c->last_notified_mtu) {
                 c->mtu = new_mtu;
                 c->last_notified_mtu = new_mtu;
