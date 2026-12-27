@@ -15,7 +15,9 @@ Prometheus exporter.
 - **Response:** one JSON object, newline-terminated; server closes the
   connection after writing the response.
 - **Idle timeout:** 5 seconds — connections that do not deliver a complete
-  request within 5 seconds are closed without a response.
+  request within 5 seconds are closed without a response. A reply that the
+  client stops reading for 5 seconds is not finished: the server closes the
+  connection.
 - **Concurrency:** maximum 8 simultaneous control connections. A 9th connection
   receives `{"ok":false,"error":"too many connections"}` and is immediately
   closed.
