@@ -1083,6 +1083,37 @@ small_buffer_pair(int *lfd, int *cfd, const char *req)
     CHECK(send(*cfd, req, strlen(req), 0) == (ssize_t)strlen(req));
 }
 
+/* The fixture of the reply tests: an event base, a small_buffer_pair() whose
+ * client sent a get_status, and a ctrl_socket_t over its listening socket
+ * with the connection accepted. NULL, with a failed CHECK and everything
+ * released, if an allocation fails. */
+static ctrl_socket_t *
+reply_fixture(struct event_base **eb_out, int *cfd_out)
+{
+    struct event_base *eb = event_base_new();
+    CHECK(eb != NULL);
+    if (!eb) return NULL;
+    int lfd, cfd;
+    small_buffer_pair(&lfd, &cfd, "{\"cmd\":\"get_status\"}\n");
+    ctrl_socket_t *cs = calloc(1, sizeof(*cs));
+    CHECK(cs != NULL);
+    if (!cs) {
+        close(lfd);
+        close(cfd);
+        event_base_free(eb);
+        return NULL;
+    }
+    cs->eb = eb;
+    cs->listen_fd = lfd;
+    cs->server = (mqvpn_server_t *)&g_dummy_server;
+    cs->rx_stats = test_rx_stats;
+    ctrl_on_accept(lfd, EV_READ, cs);
+    CHECK(cs->n_conns == 1);
+    *eb_out = eb;
+    *cfd_out = cfd;
+    return cs;
+}
+
 /* A reply larger than the send buffer arrives whole and in order, then the
  * server closes: one send() takes only what fits, the rest goes out on
  * EV_WRITE as the client reads. */
@@ -1095,22 +1126,16 @@ test_large_reply_sent_in_full(void)
     char *want = malloc(want_len + 1);
     char *got = malloc(want_len + 2);
     CHECK(want && got);
-    if (!want || !got) return;
+    struct event_base *eb = NULL;
+    int cfd = -1;
+    ctrl_socket_t *cs = want && got ? reply_fixture(&eb, &cfd) : NULL;
+    if (!cs) {
+        free(want);
+        free(got);
+        return;
+    }
     memcpy(want, g_resp, want_len);
     want[want_len] = '\n';
-
-    struct event_base *eb = event_base_new();
-    CHECK(eb != NULL);
-    int lfd, cfd;
-    small_buffer_pair(&lfd, &cfd, "{\"cmd\":\"get_status\"}\n");
-    ctrl_socket_t *cs = calloc(1, sizeof(*cs));
-    CHECK(cs != NULL);
-    cs->eb = eb;
-    cs->listen_fd = lfd;
-    cs->server = (mqvpn_server_t *)&g_dummy_server;
-    cs->rx_stats = test_rx_stats;
-    ctrl_on_accept(lfd, EV_READ, cs);
-    CHECK(cs->n_conns == 1);
 
     size_t got_len = 0;
     int eof = 0;
@@ -1148,18 +1173,10 @@ static void
 test_stalled_reader_times_out(void)
 {
     seed_worst_case();
-    struct event_base *eb = event_base_new();
-    CHECK(eb != NULL);
-    int lfd, cfd;
-    small_buffer_pair(&lfd, &cfd, "{\"cmd\":\"get_status\"}\n");
-    ctrl_socket_t *cs = calloc(1, sizeof(*cs));
-    CHECK(cs != NULL);
-    cs->eb = eb;
-    cs->listen_fd = lfd;
-    cs->server = (mqvpn_server_t *)&g_dummy_server;
-    cs->rx_stats = test_rx_stats;
-    ctrl_on_accept(lfd, EV_READ, cs);
-    CHECK(cs->n_conns == 1);
+    struct event_base *eb = NULL;
+    int cfd = -1;
+    ctrl_socket_t *cs = reply_fixture(&eb, &cfd);
+    if (!cs) return;
 
     event_base_loop(eb, EVLOOP_NONBLOCK); /* reads the request, sends what fits */
     CHECK(cs->n_conns == 1);              /* the rest waits for the client */
@@ -1183,17 +1200,10 @@ static void
 test_destroy_ends_a_reply_in_progress(void)
 {
     seed_worst_case();
-    struct event_base *eb = event_base_new();
-    CHECK(eb != NULL);
-    int lfd, cfd;
-    small_buffer_pair(&lfd, &cfd, "{\"cmd\":\"get_status\"}\n");
-    ctrl_socket_t *cs = calloc(1, sizeof(*cs));
-    CHECK(cs != NULL);
-    cs->eb = eb;
-    cs->listen_fd = lfd;
-    cs->server = (mqvpn_server_t *)&g_dummy_server;
-    cs->rx_stats = test_rx_stats;
-    ctrl_on_accept(lfd, EV_READ, cs);
+    struct event_base *eb = NULL;
+    int cfd = -1;
+    ctrl_socket_t *cs = reply_fixture(&eb, &cfd);
+    if (!cs) return;
     event_base_loop(eb, EVLOOP_NONBLOCK);
     CHECK(cs->n_conns == 1);
 
