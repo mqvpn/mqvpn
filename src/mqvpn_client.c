@@ -2346,10 +2346,9 @@ cli_connect_tcp_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
 }
 #endif /* MQVPN_HYBRID_TCP_LANE_ENABLED */
 
-/* xquic keeps two header sections per request and notifies each one on its
- * own, the second as READ_TRAILER. After an interim (1xx) response, that is
- * the final response (RFC 9114 §4.1), not trailers; a third section fails
- * the connection. */
+/* xquic notifies each header section on its own: a response, interim (1xx)
+ * or final (RFC 9114 §4.1), as READ_HEADER once the one before it has been
+ * read, and the trailer section as READ_TRAILER. */
 #define CLI_READ_HEADER_SECTIONS \
     (XQC_REQ_NOTIFY_READ_HEADER | XQC_REQ_NOTIFY_READ_TRAILER)
 

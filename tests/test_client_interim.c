@@ -7,10 +7,9 @@
  *
  * A server sends zero or more interim responses before the final response
  * (RFC 9114 §4.1), and a client MUST be able to parse them (RFC 9110 §15.2).
- * xquic keeps two header sections per request: the first reaches the
- * application with XQC_REQ_NOTIFY_READ_HEADER, the second with
- * XQC_REQ_NOTIFY_READ_TRAILER. After one interim response, that second
- * section is the final response, not trailers.
+ * xquic hands each response to the application with
+ * XQC_REQ_NOTIFY_READ_HEADER, an interim one making room for the next once it
+ * has been read, and the trailer section with XQC_REQ_NOTIFY_READ_TRAILER.
  *
  * An mqvpn client and a raw xquic HTTP/3 server in one process, joined by an
  * in-memory link of one fixed one-way delay and run on a virtual clock, as in
@@ -141,14 +140,16 @@ links_free(void)
 }
 
 /* ── The raw xquic HTTP/3 server ──
- * It answers a request with what the test scripts for its kind: an interim
- * response (none if NULL), then the final one. A 2xx keeps the stream open,
+ * It answers a request with what the test scripts for its kind: up to two
+ * interim responses, then the final one. A 2xx keeps the stream open,
  * with the CONNECT-IP capsules or the bytes of the connect-tcp flow after
  * it, optionally followed by a trailer section; any other final status ends
  * the stream. */
 
+#define MAX_INTERIM 2
+
 typedef struct {
-    const char *interim;
+    const char *interim[MAX_INTERIM]; /* in order, NULL after the last one */
     const char *final;
     int trailer;
 } answer_t;
@@ -305,8 +306,8 @@ static void
 srv_answer_connect_ip(srv_req_t *r)
 {
     const answer_t *a = &g_ip_answer;
-    if (a->interim) {
-        xqc_http_header_t h[] = {field(":status", a->interim),
+    for (int i = 0; i < MAX_INTERIM && a->interim[i]; i++) {
+        xqc_http_header_t h[] = {field(":status", a->interim[i]),
                                  field(MQVPN_SCHED_HDR_NAME, "minrtt")};
         srv_send_section(r->h3r, h, 2, 0);
     }
@@ -341,8 +342,8 @@ static void
 srv_answer_connect_tcp(srv_req_t *r)
 {
     const answer_t *a = &g_tcp_answer;
-    if (a->interim) {
-        xqc_http_header_t h[] = {field(":status", a->interim)};
+    for (int i = 0; i < MAX_INTERIM && a->interim[i]; i++) {
+        xqc_http_header_t h[] = {field(":status", a->interim[i])};
         srv_send_section(r->h3r, h, 1, 0);
     }
     xqc_http_header_t h[] = {field(":status", a->final)};
@@ -734,11 +735,11 @@ check_tunnel_carries_a_packet(void)
     ASSERT_EQ(memcmp(g_srv_dgram, pkt, sizeof(pkt)), 0);
 }
 
-/* 103 then 200: the tunnel comes up on the 200, with the 200's scheduler
- * echo, and carries packets. */
-TEST(ip_interim_then_200_brings_the_tunnel_up)
+/* The tunnel comes up on the 200, with the 200's scheduler echo, and
+ * carries packets. */
+static void
+check_tunnel_up_on_the_200(void)
 {
-    g_ip_answer = (answer_t){.interim = "103", .final = "200"};
     sim_start();
     tunnel_start();
     check_tunnel_carries_a_packet();
@@ -749,10 +750,24 @@ TEST(ip_interim_then_200_brings_the_tunnel_up)
     sim_stop();
 }
 
+/* 103 then 200 */
+TEST(ip_interim_then_200_brings_the_tunnel_up)
+{
+    g_ip_answer = (answer_t){.interim = {"103"}, .final = "200"};
+    check_tunnel_up_on_the_200();
+}
+
+/* 100, 103, then 200: each interim response makes room for the next. */
+TEST(ip_two_interim_then_200_brings_the_tunnel_up)
+{
+    g_ip_answer = (answer_t){.interim = {"100", "103"}, .final = "200"};
+    check_tunnel_up_on_the_200();
+}
+
 /* 103 then 403: the 403 fails the tunnel as a refused login. */
 TEST(ip_interim_then_403_fails_the_tunnel)
 {
-    g_ip_answer = (answer_t){.interim = "103", .final = "403"};
+    g_ip_answer = (answer_t){.interim = {"103"}, .final = "403"};
     sim_start();
     ASSERT_EQ(run_until(tunnel_closed), 1);
     run_for(SETTLE_US);
@@ -763,11 +778,11 @@ TEST(ip_interim_then_403_fails_the_tunnel)
     sim_stop();
 }
 
-/* 200, the capsules, then a trailer section with a :status and echoes:
- * trailers are not a response, so what the 200 decided stays. */
-TEST(ip_trailer_after_200_changes_nothing)
+/* After the 200 and the capsules, a trailer section with a :status and
+ * echoes: trailers are not a response, so what the 200 decided stays. */
+static void
+check_ip_trailer_changes_nothing(void)
 {
-    g_ip_answer = (answer_t){.final = "200", .trailer = 1};
     sim_start();
     tunnel_start();
     run_for(SETTLE_US);
@@ -779,6 +794,20 @@ TEST(ip_trailer_after_200_changes_nothing)
     ASSERT_EQ(sched, MQVPN_SCHED_WLB);
     ASSERT_EQ(mqvpn_client_test_conn_peer_reorder(g_c), 0);
     sim_stop();
+}
+
+/* 200, then the trailer section */
+TEST(ip_trailer_after_200_changes_nothing)
+{
+    g_ip_answer = (answer_t){.final = "200", .trailer = 1};
+    check_ip_trailer_changes_nothing();
+}
+
+/* 103, 200, then the trailer section: a third header section */
+TEST(ip_trailer_after_interim_and_200_changes_nothing)
+{
+    g_ip_answer = (answer_t){.interim = {"103"}, .final = "200", .trailer = 1};
+    check_ip_trailer_changes_nothing();
 }
 
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
@@ -964,11 +993,10 @@ hybrid_negotiated(void)
 
 /* ── connect-tcp ── */
 
-/* 103 then 200: the flow is ACTIVE, and bytes go both ways. */
-TEST(tcp_interim_then_200_establishes_the_flow)
+/* The flow is ACTIVE, and bytes go both ways. */
+static void
+check_tcp_flow_established(void)
 {
-    g_ip_answer = (answer_t){.final = "200"};
-    g_tcp_answer = (answer_t){.interim = "103", .final = "200"};
     sim_start();
     tunnel_start();
     tcp_open_and_ping();
@@ -982,12 +1010,28 @@ TEST(tcp_interim_then_200_establishes_the_flow)
     sim_stop();
 }
 
+/* 103 then 200 */
+TEST(tcp_interim_then_200_establishes_the_flow)
+{
+    g_ip_answer = (answer_t){.final = "200"};
+    g_tcp_answer = (answer_t){.interim = {"103"}, .final = "200"};
+    check_tcp_flow_established();
+}
+
+/* 100, 103, then 200: each interim response makes room for the next. */
+TEST(tcp_two_interim_then_200_establishes_the_flow)
+{
+    g_ip_answer = (answer_t){.final = "200"};
+    g_tcp_answer = (answer_t){.interim = {"100", "103"}, .final = "200"};
+    check_tcp_flow_established();
+}
+
 /* 103 then 501: the flow is rejected, and the 501 still tells the client that
  * the server does not serve the lane. */
 TEST(tcp_interim_then_501_rejects_and_latches)
 {
     g_ip_answer = (answer_t){.final = "200"};
-    g_tcp_answer = (answer_t){.interim = "103", .final = "501"};
+    g_tcp_answer = (answer_t){.interim = {"103"}, .final = "501"};
     sim_start();
     tunnel_start();
     tcp_open_and_ping();
@@ -1005,7 +1049,7 @@ TEST(tcp_interim_then_501_rejects_and_latches)
 TEST(tcp_interim_then_403_rejects)
 {
     g_ip_answer = (answer_t){.final = "200"};
-    g_tcp_answer = (answer_t){.interim = "103", .final = "403"};
+    g_tcp_answer = (answer_t){.interim = {"103"}, .final = "403"};
     sim_start();
     tunnel_start();
     tcp_open_and_ping();
@@ -1019,12 +1063,11 @@ TEST(tcp_interim_then_403_rejects)
     sim_stop();
 }
 
-/* 200, "pong", then a trailer section: trailers are not a response, so the
- * flow stays ACTIVE. */
-TEST(tcp_trailer_after_200_changes_nothing)
+/* After the 200 and "pong", a trailer section: trailers are not a response,
+ * so the flow stays ACTIVE. */
+static void
+check_tcp_trailer_changes_nothing(void)
 {
-    g_ip_answer = (answer_t){.final = "200"};
-    g_tcp_answer = (answer_t){.final = "200", .trailer = 1};
     sim_start();
     tunnel_start();
     tcp_open_and_ping();
@@ -1040,6 +1083,22 @@ TEST(tcp_trailer_after_200_changes_nothing)
     ASSERT_EQ(tcp_flows_active(), 1);
     sim_stop();
 }
+
+/* 200, then the trailer section */
+TEST(tcp_trailer_after_200_changes_nothing)
+{
+    g_ip_answer = (answer_t){.final = "200"};
+    g_tcp_answer = (answer_t){.final = "200", .trailer = 1};
+    check_tcp_trailer_changes_nothing();
+}
+
+/* 103, 200, then the trailer section: a third header section */
+TEST(tcp_trailer_after_interim_and_200_changes_nothing)
+{
+    g_ip_answer = (answer_t){.final = "200"};
+    g_tcp_answer = (answer_t){.interim = {"103"}, .final = "200", .trailer = 1};
+    check_tcp_trailer_changes_nothing();
+}
 #endif
 
 int
@@ -1049,13 +1108,17 @@ main(void)
     printf("test_client_interim: the final response after an interim one\n");
 
     run_ip_interim_then_200_brings_the_tunnel_up();
+    run_ip_two_interim_then_200_brings_the_tunnel_up();
     run_ip_interim_then_403_fails_the_tunnel();
     run_ip_trailer_after_200_changes_nothing();
+    run_ip_trailer_after_interim_and_200_changes_nothing();
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
     run_tcp_interim_then_200_establishes_the_flow();
+    run_tcp_two_interim_then_200_establishes_the_flow();
     run_tcp_interim_then_501_rejects_and_latches();
     run_tcp_interim_then_403_rejects();
     run_tcp_trailer_after_200_changes_nothing();
+    run_tcp_trailer_after_interim_and_200_changes_nothing();
 #endif
 
     printf("\n%d/%d tests passed\n", g_tests_passed, g_tests_run);
