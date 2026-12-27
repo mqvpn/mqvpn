@@ -595,6 +595,8 @@ echo '{"cmd":"add_user","name":"carol","key":"carol-secret","ip":"10.0.0.10"}' |
 
 If you leave out `ip` for a user that already has a fixed address, the address is kept and only the key changes.
 
+Changing only the key of an existing user disconnects nothing: sessions and TCP connections carried by TCP boost that were opened with the old key stay up. To cut off the old key, remove the user first, then add it again with the new key.
+
 Remove a user:
 
 ```bash

@@ -99,7 +99,10 @@ each, is about 853 KiB), the server instead returns:
 ### 5.1 `add_user`
 
 Add a user (name + pre-shared key) to the server's active auth table. If the
-name already exists, the key is updated in place.
+name already exists, the key is updated in place. Changing only the key ends
+nothing already open: the user's sessions and connect-tcp flows (`[Hybrid]`)
+stay up. To cut off the old key, `remove_user` (§5.2) first, then add the user
+with the new key.
 
 **Request**
 
