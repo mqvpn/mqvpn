@@ -50,8 +50,8 @@ else
 fi
 
 # The NDK the build trees below were configured with: CMake keeps the
-# compilers it found first, and the BoringSSL and xquic archives are reused
-# as they are, so a tree built with another NDK starts over.
+# compilers it found first, and the BoringSSL archives are reused as they
+# are, so a tree built with another NDK starts over.
 NDK_REVISION="$(sed -n 's/^Pkg\.Revision *= *//p' "${NDK_ROOT}/source.properties" 2>/dev/null || true)"
 
 XQUIC_DIR="${PROJECT_ROOT}/third_party/xquic"
@@ -129,8 +129,8 @@ for ABI in $ABIS; do
         echo "  [2/3] Existing xquic build lacks FEC flags — wiping"
         rm -rf "$XQC_BUILD"
     fi
-    if [[ ! -f "${XQC_BUILD}/libxquic-static.a" ]]; then
-        echo "  [2/3] Building xquic..."
+    if [[ ! -f "${XQC_BUILD}/CMakeCache.txt" ]]; then
+        echo "  [2/3] Configuring xquic..."
         mkdir -p "$XQC_BUILD"
         # Flags aligned with xquic/xqc_build.sh Android config
         # -Wno-unknown-warning-option: xquic uses GCC-only -Wno-dangling-pointer
@@ -155,10 +155,15 @@ for ABI in $ABIS; do
             -DBUILD_SHARED_LIBS=OFF \
             -G "$CMAKE_GEN" \
             > /dev/null 2>&1
-        cmake --build "$XQC_BUILD" --target xquic-static -j"$JOBS" > /dev/null 2>&1
-    else
-        echo "  [2/3] xquic (cached)"
     fi
+    # Built on every run, as build.sh and ios/build-ios.sh build it: the
+    # build is incremental, so it costs little when nothing changed, and it
+    # recompiles what an xquic pin bump changed. An archive reused because it
+    # exists would link the old xquic with the new headers, which read its
+    # structures at the new offsets (a field added to xqc_conn_settings_t
+    # moves the ones after it).
+    echo "  [2/3] Building xquic..."
+    cmake --build "$XQC_BUILD" --target xquic-static -j"$JOBS" > /dev/null 2>&1
     cp "$XQC_BUILD/libxquic-static.a" "$PREBUILT_DIR/libxquic.a"
 
     # ── 3. libmqvpn ──
