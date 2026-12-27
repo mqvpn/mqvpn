@@ -530,3 +530,58 @@ if [ "$rc" -ne 1 ] || [ -z "$(ks_rules)" ] ||
 fi
 echo ""
 echo "=== Test 7 (Rules that cannot be removed are reported): PASS ==="
+# The rules left on purpose would block the next client's own checks.
+for ipt in iptables ip6tables; do
+    ip netns exec vpn-client "$ipt" -F OUTPUT
+done
+
+echo ""
+echo "=== Test 8: Other traffic to the server's address uses the tunnel ==="
+# Issue #671. The server is behind a gateway here, so mqvpn has to pin the way
+# to it. No --path and strict rp_filter: the tunnel's own packets need that
+# pin, and everything else to the same address must go into the tunnel.
+stop_server
+SERVER_ADDR="198.51.100.9"
+ip netns exec vpn-server ip addr add "${SERVER_ADDR}/32" dev lo
+ip netns exec vpn-client sysctl -qw net.ipv4.conf.all.rp_filter=1
+start_server "$PSK"
+ip netns exec vpn-server python3 -c '
+import socket
+s = socket.create_server(("198.51.100.9", 8022))
+while True:
+    c, peer = s.accept()
+    c.sendall(peer[0].encode())
+    c.close()' &
+TCP_PID=$!
+start_ks_client "${WORK_DIR}/client_own_addr.log"
+wait_tunnel "server behind a gateway" "${WORK_DIR}/client_own_addr.log"
+# A killed client leaves its policy rule; the next one must cope with it.
+kill -9 "$CLIENT_PID"
+wait "$CLIENT_PID" 2>/dev/null || true
+start_ks_client "${WORK_DIR}/client_own_addr.log"
+wait_tunnel "server behind a gateway, after a kill" "${WORK_DIR}/client_own_addr.log"
+PEER=$(ip netns exec vpn-client python3 -c '
+import socket
+print(socket.create_connection(("198.51.100.9", 8022), 3).recv(64).decode())' 2>&1 |
+    tail -n 1) || true
+kill "$TCP_PID"
+wait "$TCP_PID" 2>/dev/null || true
+if [ "${PEER#10.0.0.}" = "$PEER" ] ||
+        grep -q "stays outside the tunnel" "${WORK_DIR}/client_own_addr.log"; then
+    echo "=== Test 8: FAIL — TCP to the server's address came from '${PEER}' ==="
+    ip netns exec vpn-client ip rule
+    ip netns exec vpn-client ip route show table all
+    cat "${WORK_DIR}/client_own_addr.log"
+    exit 1
+fi
+echo "OK: the server saw the TCP connection from ${PEER}, inside the tunnel"
+expect_clean_stop "SIGTERM with the server behind a gateway" \
+    "${WORK_DIR}/client_own_addr.log" 'kill "$CLIENT_PID"'
+if [ -n "$(ip netns exec vpn-client ip rule show priority 32765)" ] ||
+        [ -n "$(ip netns exec vpn-client ip route show table 28017 2>/dev/null)" ]; then
+    echo "=== Test 8: FAIL — policy rule or its table left behind ==="
+    ip netns exec vpn-client ip rule
+    exit 1
+fi
+echo ""
+echo "=== Test 8 (Other traffic to the server's address): PASS ==="

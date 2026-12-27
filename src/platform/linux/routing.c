@@ -5,7 +5,7 @@
  * routing.c — Split tunnel routing for Linux
  *
  * Manages ip route commands for VPN split tunneling:
- *   - Pin server route via original gateway
+ *   - Pin the tunnel's own packets to the server via original gateway
  *   - Catch-all 0.0.0.0/1 + 128.0.0.0/1 via TUN
  *   - IPv6 catch-all ::/1 + 8000::/1 via TUN
  */
@@ -96,11 +96,97 @@ discover_route(const char *server_ip, sa_family_t af, char *gateway, size_t gw_l
     return iface[0] ? 0 : -1;
 }
 
+/* ── Server pin ──
+ *
+ * A policy rule sends only UDP to the server's port, the tunnel's own
+ * packets, to a table that holds the route via the original gateway. A plain
+ * host route would also take everyone else's traffic to the server's address
+ * (SSH, HTTPS) outside the tunnel, where the kill switch drops it.
+ *
+ * Bound path sockets would work with no pin at all. An unbound one needs it,
+ * and so does strict rp_filter, which drops the server's replies when the
+ * route back to it is the TUN. */
+#define SERVER_PIN_TABLE "28017"
+/* Just before the main table (32766), so the user's own rules still win. */
+#define SERVER_PIN_PRIO "32765"
+
+/* op: "replace" or "del"; table NULL = main. */
+static int
+server_pin_route(const platform_ctx_t *p, const char *op, const char *table)
+{
+    char host[INET6_ADDRSTRLEN + 5];
+    snprintf(host, sizeof(host), "%s/%d", p->server_ip_str,
+             mqvpn_sa_host_prefix(&p->server_addr));
+    const char *const argv[] = {"ip",
+                                p->server_addr.ss_family == AF_INET6 ? "-6" : "-4",
+                                "route",
+                                op,
+                                host,
+                                "via",
+                                p->orig_gateway,
+                                "dev",
+                                p->orig_iface,
+                                table ? "table" : NULL,
+                                table,
+                                NULL};
+    return run_ip_cmd(argv);
+}
+
+/* op: "add" or "del". */
+static int
+server_pin_rule(const platform_ctx_t *p, const char *op, helper_opts_t opts)
+{
+    char host[INET6_ADDRSTRLEN + 5], port[8];
+    snprintf(host, sizeof(host), "%s/%d", p->server_ip_str,
+             mqvpn_sa_host_prefix(&p->server_addr));
+    snprintf(port, sizeof(port), "%d", p->server_port);
+    const char *const argv[] = {
+        "ip",       p->server_addr.ss_family == AF_INET6 ? "-6" : "-4",
+        "rule",     op,
+        "priority", SERVER_PIN_PRIO,
+        "to",       host,
+        "ipproto",  "udp",
+        "dport",    port,
+        "lookup",   SERVER_PIN_TABLE,
+        NULL};
+    return helper_run(argv, opts);
+}
+
+static int
+server_pin_add(platform_ctx_t *p)
+{
+    if (server_pin_route(p, "replace", SERVER_PIN_TABLE) == 0) {
+        /* A killed run leaves its rule, and `add` refuses a duplicate. */
+        (void)server_pin_rule(p, "del",
+                              (helper_opts_t){.stdout_fd = -1, .discard_output = 1});
+        if (server_pin_rule(p, "add", HELPER_OPTS_DEFAULT) == 0) {
+            p->server_pin_rule = 1;
+            return 0;
+        }
+        (void)server_pin_route(p, "del", SERVER_PIN_TABLE);
+    }
+    LOG_WRN("split tunnel: cannot add a policy rule for the server (needs iproute2 "
+            "and kernel 4.17 or later); other traffic to it stays outside the tunnel");
+    return server_pin_route(p, "replace", NULL);
+}
+
+static void
+server_pin_delete(platform_ctx_t *p)
+{
+    if (p->orig_gateway[0] == '\0') return;
+    if (p->server_pin_rule) {
+        (void)server_pin_rule(p, "del", HELPER_OPTS_DEFAULT);
+        p->server_pin_rule = 0;
+        (void)server_pin_route(p, "del", SERVER_PIN_TABLE);
+    } else {
+        (void)server_pin_route(p, "del", NULL);
+    }
+}
+
 int
 setup_routes(platform_ctx_t *p)
 {
     sa_family_t af = p->server_addr.ss_family;
-    int prefix = mqvpn_sa_host_prefix(&p->server_addr);
     mqvpn_sa_ntop(&p->server_addr, p->server_ip_str, sizeof(p->server_ip_str));
 
     if (discover_route(p->server_ip_str, af, p->orig_gateway, sizeof(p->orig_gateway),
@@ -109,17 +195,10 @@ setup_routes(platform_ctx_t *p)
         return -1;
     }
 
-    char host_cidr[INET6_ADDRSTRLEN + 5];
-    snprintf(host_cidr, sizeof(host_cidr), "%s/%d", p->server_ip_str, prefix);
-    const char *ip_flag = (af == AF_INET6) ? "-6" : "-4";
-
     if (p->orig_gateway[0] != '\0') {
         LOG_INF("split tunnel: server %s via %s dev %s", p->server_ip_str,
                 p->orig_gateway, p->orig_iface);
-        const char *const pin[] = {"ip",          ip_flag, "route",         "replace",
-                                   host_cidr,     "via",   p->orig_gateway, "dev",
-                                   p->orig_iface, NULL};
-        if (run_ip_cmd(pin) < 0) {
+        if (server_pin_add(p) < 0) {
             LOG_WRN("failed to pin server route");
             return -1;
         }
@@ -139,11 +218,7 @@ setup_routes(platform_ctx_t *p)
                             "dev", p->tun.name, NULL};
         (void)run_ip_cmd(u1);
         (void)run_ip_cmd(u2);
-        if (p->orig_gateway[0]) {
-            const char *u3[] = {"ip",  ip_flag,         "route", "del",         host_cidr,
-                                "via", p->orig_gateway, "dev",   p->orig_iface, NULL};
-            (void)run_ip_cmd(u3);
-        }
+        server_pin_delete(p);
         return -1;
     }
     p->routing_configured = 1;
@@ -172,6 +247,17 @@ setup_routes(platform_ctx_t *p)
             LOG_WRN("failed to set IPv6 catch-all routes (continuing IPv4-only)");
         }
     }
+
+    /* A host route to the server may already exist: the user's own, or left
+     * by a killed run of an older version. Warn, and keep it. */
+    if (p->server_pin_rule && (af == AF_INET || p->routing6_configured)) {
+        char gw[INET6_ADDRSTRLEN], dev[IFNAMSIZ];
+        if (discover_route(p->server_ip_str, af, gw, sizeof(gw), dev, sizeof(dev)) == 0 &&
+            strcmp(dev, p->tun.name) != 0)
+            LOG_WRN("other traffic to server %s stays outside the tunnel: it already "
+                    "has a route via %s",
+                    p->server_ip_str, dev);
+    }
     return 0;
 }
 
@@ -194,16 +280,7 @@ cleanup_routes(platform_ctx_t *p)
     (void)run_ip_cmd(d3);
     (void)run_ip_cmd(d4);
 
-    if (p->orig_gateway[0]) {
-        const char *fl = (p->server_addr.ss_family == AF_INET6) ? "-6" : "-4";
-        int pfx = mqvpn_sa_host_prefix(&p->server_addr);
-        char hc[INET6_ADDRSTRLEN + 5];
-        snprintf(hc, sizeof(hc), "%s/%d", p->server_ip_str, pfx);
-        const char *d5[] = {
-            "ip",          fl,  "route", "del", hc, "via", p->orig_gateway, "dev",
-            p->orig_iface, NULL};
-        (void)run_ip_cmd(d5);
-    }
+    server_pin_delete(p);
     p->routing_configured = 0;
     LOG_INF("split tunnel routes cleaned up");
 }

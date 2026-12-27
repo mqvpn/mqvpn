@@ -57,6 +57,13 @@ assert_log_order(const char *log, const char *const *needles, int n, const char 
         g_fail++;
 }
 
+/* The server pin of init_ctx()'s server: only UDP to its port. */
+#define PIN_ROUTE(op) \
+    "ip|-4|route|" op "|203.0.113.9/32|via|203.0.113.1|dev|eth0|table|28017"
+#define PIN_RULE(op)                                                              \
+    "ip|-4|rule|" op "|priority|32765|to|203.0.113.9/32|ipproto|udp|dport|51820|" \
+    "lookup|28017"
+
 static char g_route_get_file[FAKE_CMD_PATH_MAX];
 
 static void
@@ -107,6 +114,7 @@ init_ctx(platform_ctx_t *p)
     mqvpn_resolve_host("203.0.113.9", &p->server_addr, &out_len);
     p->server_addrlen = out_len;
     mqvpn_sa_set_port(&p->server_addr, 51820);
+    p->server_port = 51820;
 }
 
 /* ================================================================
@@ -129,11 +137,12 @@ test_happy_path(fake_cmd_env_t *e)
     fake_cmd_read_log(e, log, sizeof(log));
     const char *seq[] = {
         "ip|-4|route|get|203.0.113.9",
-        "ip|-4|route|replace|203.0.113.9/32|via|203.0.113.1|dev|eth0",
+        PIN_ROUTE("replace"),
+        PIN_RULE("add"),
         "ip|route|replace|0.0.0.0/1|dev|mqvpn0",
         "ip|route|replace|128.0.0.0/1|dev|mqvpn0",
     };
-    assert_log_order(log, seq, 4, "happy-path setup sequence");
+    assert_log_order(log, seq, 5, "happy-path setup sequence");
     ASSERT_TRUE(strstr(log, "|-6|") == NULL, "happy-path: no IPv6 commands (has_v6=0)");
 
     fake_cmd_reset(e);
@@ -145,9 +154,10 @@ test_happy_path(fake_cmd_env_t *e)
     const char *cseq[] = {
         "ip|route|del|0.0.0.0/1|dev|mqvpn0",
         "ip|route|del|128.0.0.0/1|dev|mqvpn0",
-        "ip|-4|route|del|203.0.113.9/32|via|203.0.113.1|dev|eth0",
+        PIN_RULE("del"),
+        PIN_ROUTE("del"),
     };
-    assert_log_order(log, cseq, 3, "happy-path cleanup sequence");
+    assert_log_order(log, cseq, 4, "happy-path cleanup sequence");
 }
 
 /* ================================================================
@@ -213,13 +223,15 @@ test_catchall_failure_rollback(fake_cmd_env_t *e)
     fake_cmd_read_log(e, log, sizeof(log));
     const char *seq[] = {
         "ip|-4|route|get|203.0.113.9",
-        "ip|-4|route|replace|203.0.113.9/32|via|203.0.113.1|dev|eth0",
+        PIN_ROUTE("replace"),
+        PIN_RULE("add"),
         "ip|route|replace|0.0.0.0/1|dev|mqvpn0",
         "ip|route|del|0.0.0.0/1|dev|mqvpn0",
         "ip|route|del|128.0.0.0/1|dev|mqvpn0",
-        "ip|-4|route|del|203.0.113.9/32|via|203.0.113.1|dev|eth0",
+        PIN_RULE("del"),
+        PIN_ROUTE("del"),
     };
-    assert_log_order(log, seq, 6, "catchall-failure rollback sequence");
+    assert_log_order(log, seq, 8, "catchall-failure rollback sequence");
     /* The HIGH catch-all's replace is short-circuited (`||`) — it must
      * never be attempted. */
     ASSERT_TRUE(strstr(log, "replace|128.0.0.0/1") == NULL,
@@ -342,6 +354,7 @@ test_v6_server_pin(fake_cmd_env_t *e)
     mqvpn_resolve_host("2001:db8::9", &p.server_addr, &out_len);
     p.server_addrlen = out_len;
     mqvpn_sa_set_port(&p.server_addr, 51820);
+    p.server_port = 51820;
 
     int rc = setup_routes(&p);
     ASSERT_EQ_INT(rc, 0, "v6-server setup rc");
@@ -350,17 +363,19 @@ test_v6_server_pin(fake_cmd_env_t *e)
     fake_cmd_read_log(e, log, sizeof(log));
     const char *seq[] = {
         "ip|-6|route|get|2001:db8::9",
-        "ip|-6|route|replace|2001:db8::9/128|via|fe80::1|dev|eth0",
+        "ip|-6|route|replace|2001:db8::9/128|via|fe80::1|dev|eth0|table|28017",
+        "ip|-6|rule|add|priority|32765|to|2001:db8::9/128|ipproto|udp|dport|51820|",
         "ip|route|replace|0.0.0.0/1|dev|mqvpn0", /* v4 catch-alls regardless */
     };
-    assert_log_order(log, seq, 3, "v6-server setup sequence");
+    assert_log_order(log, seq, 4, "v6-server setup sequence");
 
     fake_cmd_reset(e);
     cleanup_routes(&p);
     fake_cmd_read_log(e, log, sizeof(log));
-    ASSERT_TRUE(strstr(log, "ip|-6|route|del|2001:db8::9/128|via|fe80::1|dev|eth0") !=
-                    NULL,
-                "v6-server cleanup deletes the -6 /128 pin");
+    ASSERT_TRUE(
+        strstr(log, "ip|-6|route|del|2001:db8::9/128|via|fe80::1|dev|eth0|table|28017") !=
+            NULL,
+        "v6-server cleanup deletes the -6 /128 pin");
 }
 
 /* ================================================================
@@ -389,6 +404,42 @@ test_pin_failure(fake_cmd_env_t *e)
 }
 
 /* ================================================================
+ * 4d'. no policy rule possible (busybox ip, old kernel) -> host route in the
+ *      main table, removed again at cleanup
+ * ================================================================ */
+static void
+test_pin_rule_fallback(fake_cmd_env_t *e)
+{
+    static const char *const fail[] = {"rule|add", "table|28017"};
+    for (int i = 0; i < 2; i++) {
+        fake_cmd_reset(e);
+        set_route_get_output(e, "203.0.113.9 via 203.0.113.1 dev eth0 src 192.0.2.5\n");
+        fake_cmd_set_fail_substr(fail[i]);
+
+        platform_ctx_t p;
+        init_ctx(&p);
+        ASSERT_EQ_INT(setup_routes(&p), 0, "pin-rule-fallback rc");
+
+        char log[4096];
+        fake_cmd_read_log(e, log, sizeof(log));
+        const char *seq[] = {
+            "ip|-4|route|replace|203.0.113.9/32|via|203.0.113.1|dev|eth0\n",
+            "ip|route|replace|0.0.0.0/1|dev|mqvpn0",
+        };
+        assert_log_order(log, seq, 2, "pin-rule-fallback setup sequence");
+
+        fake_cmd_reset(e);
+        cleanup_routes(&p);
+        fake_cmd_read_log(e, log, sizeof(log));
+        ASSERT_TRUE(strstr(log, "ip|-4|route|del|203.0.113.9/32|via|203.0.113.1|dev|"
+                                "eth0\n") != NULL,
+                    "pin-rule-fallback cleanup deletes the main-table pin");
+        ASSERT_TRUE(strstr(log, "28017") == NULL,
+                    "pin-rule-fallback cleanup leaves the rule table alone");
+    }
+}
+
+/* ================================================================
  * 4e. HIGH v4 catch-all failure -> rollback deletes the installed LOW
  * ================================================================ */
 static void
@@ -411,10 +462,9 @@ test_high_catchall_failure_rollback(fake_cmd_env_t *e)
         "ip|route|replace|0.0.0.0/1|dev|mqvpn0",   /* installed */
         "ip|route|replace|128.0.0.0/1|dev|mqvpn0", /* fails */
         "ip|route|del|0.0.0.0/1|dev|mqvpn0",       /* rollback removes LOW */
-        "ip|route|del|128.0.0.0/1|dev|mqvpn0",
-        "ip|-4|route|del|203.0.113.9/32|via|203.0.113.1|dev|eth0",
+        "ip|route|del|128.0.0.0/1|dev|mqvpn0",     PIN_RULE("del"), PIN_ROUTE("del"),
     };
-    assert_log_order(log, seq, 5, "high-catchall-failure rollback sequence");
+    assert_log_order(log, seq, 6, "high-catchall-failure rollback sequence");
 
     fake_cmd_clear_fail();
 }
@@ -505,10 +555,11 @@ test_discovery_two_writes(fake_cmd_env_t *e)
     fake_cmd_read_log(e, log, sizeof(log));
     const char *seq[] = {
         "ip|-4|route|get|203.0.113.9",
-        "ip|-4|route|replace|203.0.113.9/32|via|203.0.113.1|dev|eth0",
+        PIN_ROUTE("replace"),
+        PIN_RULE("add"),
         "ip|route|replace|0.0.0.0/1|dev|mqvpn0",
     };
-    assert_log_order(log, seq, 3, "two-writes setup sequence");
+    assert_log_order(log, seq, 4, "two-writes setup sequence");
 
     signal(SIGPIPE, prev);
     unsetenv("MQVPN_FAKE_IP_SPLIT_DELAY");
@@ -533,6 +584,7 @@ main(void)
     test_v6_high_failure_rollback(&e);
     test_v6_server_pin(&e);
     test_pin_failure(&e);
+    test_pin_rule_fallback(&e);
     test_high_catchall_failure_rollback(&e);
     test_discovery_failure(&e);
     test_discovery_no_dev_token(&e);
