@@ -309,6 +309,32 @@ mqvpn_tun_set_mtu(mqvpn_tun_t *tun, int mtu)
 }
 
 int
+mqvpn_tun_set_tx_queue_len(mqvpn_tun_t *tun, int qlen)
+{
+    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock < 0) {
+        LOG_WRN("TUN %s: txqueuelen not set: socket: %s", tun->name, strerror(errno));
+        return -1;
+    }
+
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    strncpy(ifr.ifr_name, tun->name, IFNAMSIZ - 1);
+    ifr.ifr_qlen = qlen;
+
+    int rc = ioctl(sock, SIOCSIFTXQLEN, &ifr);
+    int err = errno;
+    close(sock);
+    if (rc < 0) {
+        LOG_WRN("TUN %s: txqueuelen not set: ioctl SIOCSIFTXQLEN: %s", tun->name,
+                strerror(err));
+        return -1;
+    }
+    LOG_INF("TUN %s: txqueuelen=%d", tun->name, qlen);
+    return 0;
+}
+
+int
 mqvpn_tun_up(mqvpn_tun_t *tun)
 {
     int sock = socket(AF_INET, SOCK_DGRAM, 0);

@@ -139,6 +139,11 @@ typedef struct mqvpn_file_config_s {
     int tun_offload;
     int tun_gro;
 
+    /* [Advanced] TunTxQueueLen — packets the TUN queues for mqvpn to read
+     * (Linux txqueuelen); 0 (default) = the kernel's, 500 for a TUN. Both
+     * sides; platform-side only. */
+    uint16_t tun_tx_queue_len;
+
     /* Inferred mode: 1=server, 0=client */
     int is_server;
 } mqvpn_file_config_t;

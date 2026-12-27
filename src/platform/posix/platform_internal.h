@@ -97,9 +97,10 @@ struct platform_ctx {
     /* [Advanced] UdpGro, kept so a re-add reproduces it on the new fd.
      * Linux-only. */
     int udp_gro;
-    int udp_gso;     /* [Advanced] UdpGso policy, reproduced on re-add */
-    int tun_offload; /* [Advanced] TunOffload, applied on every TUN create */
-    int tun_gro;     /* [Advanced] TunGro, likewise */
+    int udp_gso;          /* [Advanced] UdpGso policy, reproduced on re-add */
+    int tun_offload;      /* [Advanced] TunOffload, applied on every TUN create */
+    int tun_gro;          /* [Advanced] TunGro, likewise */
+    int tun_tx_queue_len; /* [Advanced] TunTxQueueLen, likewise; 0 = kernel's */
 #endif
     /* RX totals of finalised transport ctxs (their counters die with them),
      * folded in at release (netmon_common.c) and at teardown. Linux logs them

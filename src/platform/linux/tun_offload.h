@@ -102,6 +102,11 @@ void mqvpn_gro_udp_stats(const mqvpn_gro_t *g, uint64_t *supers, uint64_t *merge
  * the plain TUN; gro has no effect without offload. */
 int mqvpn_tun_create_opts(mqvpn_tun_t *tun, const char *dev_name, int offload, int gro);
 
+/* Set the TUN's transmit queue length (txqueuelen): how many packets the
+ * kernel holds for mqvpn to read before it drops ([Advanced] TunTxQueueLen).
+ * Returns 0, or -1 with a warning logged. */
+int mqvpn_tun_set_tx_queue_len(mqvpn_tun_t *tun, int qlen);
+
 /* Deliver the packets mqvpn_tun_write() held back for GRO. Call it before
  * returning to the event loop after anything that can produce TUN output. */
 void mqvpn_tun_flush(mqvpn_tun_t *tun);

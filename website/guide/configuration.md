@@ -431,8 +431,30 @@ In JSON, the section is a `"hybrid"` object with snake_case keys (`enabled`, `tc
 | `UdpGro` | Lets the kernel hand over received packets in batches, lowering CPU use at high throughput. Automatically falls back to one-at-a-time receives on kernels without support (< 5.0). Linux only; no effect elsewhere. Set to `false` to restore the previous receive path | `true` |
 | `TunOffload` | Lets the kernel hand large batches of traffic to the tunnel interface in one read; mqvpn splits them, lowering CPU use at high throughput. Automatically falls back to one packet per read when the kernel does not support it. Linux only; no effect elsewhere. Set to `false` to restore the previous tunnel interface | `true` |
 | `TunGro` | Combines consecutive TCP packets, and consecutive UDP datagrams of the same size, headed for the tunnel interface into one larger write, lowering CPU use at high throughput. UDP datagrams are combined only on kernels 6.2 and later; older kernels keep writing them one at a time. No effect when `TunOffload` is `false`. Linux only; no effect elsewhere. Set to `false` to write packets one at a time as before | `true` |
+| `TunTxQueueLen` | How many packets the tunnel interface holds for mqvpn to read before it starts dropping them (the Linux `txqueuelen`). `0` keeps the kernel's value, which is 500 for a tunnel interface. When mqvpn cannot read as fast as programs send, for example on a router with a slow CPU, packets wait in this queue, and the wait adds to the delay of everything sent through the tunnel, pings included. A smaller queue such as `64` cuts that delay several times, at a cost in throughput; see [Tunnel queue length](#tunnel-queue-length). When mqvpn keeps up, the value makes no difference. Linux only; no effect elsewhere | `0` (the kernel's) |
 
-In JSON, the section is an `"advanced"` object with snake_case keys (`recv_rate_limit`, `udp_gso`, `udp_gro`, `tun_offload`, `tun_gro`).
+In JSON, the section is an `"advanced"` object with snake_case keys (`recv_rate_limit`, `udp_gso`, `udp_gro`, `tun_offload`, `tun_gro`, `tun_tx_queue_len`).
+
+#### Tunnel queue length
+
+Packets that programs send into the tunnel wait in the tunnel interface's queue until mqvpn reads them. The queue fills only when mqvpn reads more slowly than programs send, which happens when the CPU is the limit. A full queue then adds about its length times the packet size divided by the throughput to the delay of every packet. With `TunOffload` on, one queued packet can carry up to 64 KB of TCP data, so the default 500 packets can hold many megabytes. A smaller `TunTxQueueLen` keeps the delay low. In exchange, the queue overflows more often: TCP then loses packets and sends less, and UDP that programs send faster than mqvpn reads loses more of it.
+
+Measured on a server with 4 dedicated cores, two paths without shaping, and a ping running alongside; TCP with 4 connections. Median of 5 runs; "30% CPU" limits that side to 30% of one core, like a router:
+
+| Case | `TunTxQueueLen` | Throughput | Ping delay |
+|---|---|---|---|
+| upload, client at full CPU | `0` (500) | 5800 Mbit/s | 13.7 ms |
+| | `64` | 5222 Mbit/s | 3.6 ms |
+| upload, client at 30% CPU | `0` (500) | 1678 Mbit/s | 45.3 ms |
+| | `64` | 1464 Mbit/s | 8.6 ms |
+| download, server at 30% CPU | `0` (500) | 1682 Mbit/s | 57.3 ms |
+| | `64` | 1502 Mbit/s | 6.8 ms |
+| UDP sent at 1.2 Gbit/s, more than the tunnel carried | `0` (500) | 963 Mbit/s | 10.7 ms |
+| | `64` | 803 Mbit/s | 1.5 ms |
+| UDP at 400 Mbit/s, CPU not the limit | `0` (500) | 400 Mbit/s | 0.30 ms |
+| | `64` | 397 Mbit/s | 0.33 ms |
+
+The client's queue holds what it uploads and the server's what it sends down, so set the key on the side whose CPU is the limit, or on both.
 
 ### `[ClientManagement]` (client only)
 

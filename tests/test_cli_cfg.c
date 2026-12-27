@@ -132,6 +132,7 @@ static const struct field client_fields[] = {
     CN(udp_gro),
     CN(tun_offload),
     CN(tun_gro),
+    CN(tun_tx_queue_len),
 };
 static const struct field server_fields[] = {
     SS(listen_addr),
@@ -168,6 +169,7 @@ static const struct field server_fields[] = {
     SN(udp_gro),
     SN(tun_offload),
     SN(tun_gro),
+    SN(tun_tx_queue_len),
 };
 
 static int g_fail;

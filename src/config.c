@@ -666,6 +666,7 @@ static const cfg_key_desc_t cfg_keys[] = {
     CFG_BOOL(SEC_ADVANCED, "UdpGro", "udp_gro", udp_gro),
     CFG_BOOL(SEC_ADVANCED, "TunOffload", "tun_offload", tun_offload),
     CFG_BOOL(SEC_ADVANCED, "TunGro", "tun_gro", tun_gro),
+    CFG_U16(SEC_ADVANCED, "TunTxQueueLen", "tun_tx_queue_len", tun_tx_queue_len),
 };
 
 /* Shared typed store. Returns 0 on success, -1 on invalid value (caller
