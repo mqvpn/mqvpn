@@ -870,6 +870,14 @@ test_phase_d_security() {
         d8_holders+=("$!")
     done
 
+    # A probe sent before all 8 are connected can take the last slot: the
+    # server then refuses a holder, and the slot stays free once the probe ends.
+    for i in $(seq 1 50); do
+        [[ $(ip netns exec "$NS_SERVER" ss -Htn state established \
+            "dport = :$CTRL_PORT" | wc -l) -ge 8 ]] && break
+        sleep 0.05
+    done
+
     # n_conns is not queryable, so retry the 9th connection up to 20 times
     # (200 ms each) until it gets "too many connections".
     local resp9=""
