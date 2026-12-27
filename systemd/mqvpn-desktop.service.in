@@ -33,10 +33,12 @@ ReadWritePaths=/dev/net/tun /etc/resolv.conf -/etc/resolv.conf.mqvpn.bak
 # Root with only what the client and its helpers (ip, iptables, resolvectl)
 # use: CAP_NET_ADMIN for the TUN, routes, the kill switch and DNS,
 # CAP_NET_RAW for iptables-legacy, CAP_CHOWN for the [ClientManagement]
-# socket's SocketGroup. To run the unit in a network namespace, set
-# NetworkNamespacePath= in a drop-in: wrapping ExecStart= in "ip netns exec"
-# needs CAP_SYS_ADMIN.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN
+# socket's SocketGroup, CAP_DAC_OVERRIDE for the DNS fallback without
+# resolvectl, which writes /etc/resolv.conf even where it links to a file of
+# another user (systemd-resolved's stub file). To run the unit in a network
+# namespace, set NetworkNamespacePath= in a drop-in: wrapping ExecStart= in
+# "ip netns exec" needs CAP_SYS_ADMIN.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN CAP_DAC_OVERRIDE
 # IP sockets, netlink for addresses and routes, AF_UNIX for the management
 # socket, D-Bus (resolvectl) and the journal.
 RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX

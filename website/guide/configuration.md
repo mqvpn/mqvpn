@@ -637,7 +637,16 @@ If you installed the debs or used install.sh, the systemd units are already in p
 sudo cmake --install build --prefix /usr/local
 ```
 
-The units run mqvpn as root, but keep only the privileges it uses: managing network interfaces and the firewall, plus binding a port below 1024 for the server, and setting the group of the management socket for the clients. To run a unit in a network namespace, set `NetworkNamespacePath=/run/netns/<name>` in a drop-in; wrapping `ExecStart=` in `ip netns exec` does not work, because it needs a privilege the units do not keep.
+The units run mqvpn as root, but keep only the privileges it uses: managing network interfaces and the firewall, plus binding a port below 1024 for the server, and for the clients setting the group of the management socket and writing `/etc/resolv.conf` when `resolvectl` is not available. To run a unit in a network namespace, set `NetworkNamespacePath=/run/netns/<name>` in a drop-in; wrapping `ExecStart=` in `ip netns exec` does not work, because it needs a privilege the units do not keep.
+
+The server unit cannot read files that root may read only by bypassing their permissions. `server.conf`, the certificate and the key, and the directories above them, must belong to root or be readable through their mode, as the files that the deb and install.sh create are, and the ones certbot creates. If you upgrade and your key belongs to another user with mode `0600`, the server does not start: make the key root's (`sudo chown root /etc/mqvpn/server.key`), or let the unit read such files with a drop-in:
+
+```bash
+sudo systemctl edit mqvpn-server
+# add:
+#   [Service]
+#   CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+```
 
 ### Server
 

@@ -616,7 +616,16 @@ deb パッケージや install.sh でインストール済みの場合、systemd
 sudo cmake --install build --prefix /usr/local
 ```
 
-ユニットは mqvpn を root で実行しますが、使う権限だけを残します。ネットワークインターフェースとファイアウォールの管理に加え、サーバーでは 1024 未満のポートの使用、クライアントでは管理ソケットのグループ設定です。ユニットをネットワーク名前空間で実行するには、ドロップインで `NetworkNamespacePath=/run/netns/<名前>` を設定してください。`ExecStart=` を `ip netns exec` で包む方法は、ユニットが残さない権限を必要とするため動作しません。
+ユニットは mqvpn を root で実行しますが、使う権限だけを残します。ネットワークインターフェースとファイアウォールの管理に加え、サーバーでは 1024 未満のポートの使用、クライアントでは管理ソケットのグループ設定と、`resolvectl` が使えないときの `/etc/resolv.conf` への書き込みです。ユニットをネットワーク名前空間で実行するには、ドロップインで `NetworkNamespacePath=/run/netns/<名前>` を設定してください。`ExecStart=` を `ip netns exec` で包む方法は、ユニットが残さない権限を必要とするため動作しません。
+
+サーバーのユニットは、root がパーミッションを無視しなければ読めないファイルを読めません。`server.conf`、証明書、鍵と、それらの上位ディレクトリは、root の所有か、モードで読み取りを許可している必要があります。deb や install.sh が作るファイル、certbot が作るファイルはこの条件を満たします。アップグレード後、鍵が別のユーザーの所有でモードが `0600` だと、サーバーは起動しません。鍵を root の所有にする（`sudo chown root /etc/mqvpn/server.key`）か、ドロップインでそのようなファイルを読めるようにしてください。
+
+```bash
+sudo systemctl edit mqvpn-server
+# 次を追加:
+#   [Service]
+#   CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+```
 
 ### サーバー
 

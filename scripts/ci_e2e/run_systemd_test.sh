@@ -294,11 +294,12 @@ if ! ip netns exec sd-client ip link show mqvpn0 >/dev/null 2>&1; then
 fi
 echo "OK: mqvpn0 present in sd-client"
 
-# CapabilityBoundingSet=: CAP_CHOWN (0), CAP_NET_ADMIN (12), CAP_NET_RAW (13).
+# CapabilityBoundingSet=: CAP_CHOWN (0), CAP_DAC_OVERRIDE (1), CAP_NET_ADMIN
+# (12), CAP_NET_RAW (13).
 CLI_PID=$(systemctl show -p MainPID --value mqvpn-client@test1)
 CLI_CAPBND=$(awk '/^CapBnd:/ {print $2}' "/proc/$CLI_PID/status")
-if [ "$CLI_CAPBND" != "0000000000003001" ]; then
-    echo "FAIL: mqvpn-client@test1 bounding set is $CLI_CAPBND, expected 0000000000003001"
+if [ "$CLI_CAPBND" != "0000000000003003" ]; then
+    echo "FAIL: mqvpn-client@test1 bounding set is $CLI_CAPBND, expected 0000000000003003"
     fail "Phase 4 (capabilities)"
 fi
 echo "OK: mqvpn-client@test1 bounding set $CLI_CAPBND"
