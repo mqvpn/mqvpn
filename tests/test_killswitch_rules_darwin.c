@@ -107,11 +107,12 @@ assert_icmp6_link_passes(const char *rules, const char *msg)
 static void
 test_build_pf_rules_truth_table(void)
 {
-    const char *lo4 = "pass out quick on lo0 inet\n";
+    /* `no state`: pf's default `flags S/SA` drops the SYN-ACK on lo0 (#670). */
+    const char *lo4 = "pass out quick on lo0 inet all no state\n";
     const char *tun4 = "pass out quick on utun9 inet\n";
     const char *srv4 = "pass out quick inet proto udp to 203.0.113.9 port = 51820\n";
     const char *block4 = "block drop out quick inet\n";
-    const char *lo6 = "pass out quick on lo0 inet6\n";
+    const char *lo6 = "pass out quick on lo0 inet6 all no state\n";
     const char *tun6 = "pass out quick on utun9 inet6\n";
     const char *srv6 = "pass out quick inet6 proto udp to 2001:db8::9 port = 51820\n";
     const char *block6 = "block drop out quick inet6\n";
