@@ -637,6 +637,8 @@ If you installed the debs or used install.sh, the systemd units are already in p
 sudo cmake --install build --prefix /usr/local
 ```
 
+The units run mqvpn as root, but keep only the privileges it uses: managing network interfaces and the firewall, plus binding a port below 1024 for the server, and setting the group of the management socket for the clients. To run a unit in a network namespace, set `NetworkNamespacePath=/run/netns/<name>` in a drop-in; wrapping `ExecStart=` in `ip netns exec` does not work, because it needs a privilege the units do not keep.
+
 ### Server
 
 If the `mqvpn-server` deb reported that setup failed, it created no `server.conf` and did not start the server. Fix the error that the install showed, then run `sudo dpkg-reconfigure mqvpn-server`. It uses the answers from the install, such as the port, but it does not keep settings that you gave as environment variables: give them again, for example `sudo env MQVPN_SUBNET=10.8.0.0/24 dpkg-reconfigure mqvpn-server`. If it reports no error, run `sudo systemctl enable --now mqvpn-server`, or `sudo systemctl start mqvpn-server` if the server must not start at boot.

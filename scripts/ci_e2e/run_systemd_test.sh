@@ -4,7 +4,10 @@
 # run_systemd_test.sh — Systemd service integration test using network namespaces
 #
 # Validates the full systemd lifecycle for mqvpn-server.service and
-# mqvpn-client@.service using drop-in overrides to run inside netns.
+# mqvpn-client@.service using drop-in overrides to run inside netns. The
+# drop-ins set only NetworkNamespacePath=, so the units run their shipped
+# commands with their shipped sandbox and capability bounding set ("ip netns
+# exec" around ExecStart= would need CAP_SYS_ADMIN, which the units drop).
 #
 # Topology (same pattern as run_nat_test.sh):
 #   sd-client                  sd-server                    sd-external
@@ -198,13 +201,7 @@ cat > /run/systemd/system/mqvpn-server.service.d/override.conf <<'DROPIN'
 StartLimitBurst=10
 
 [Service]
-ExecStartPre=
-ExecStartPre=/usr/bin/ip netns exec sd-server /usr/local/lib/mqvpn/mqvpn-server-nat.sh setup /etc/mqvpn/server.conf
-ExecStart=
-ExecStart=/usr/bin/ip netns exec sd-server /usr/local/bin/mqvpn --config /etc/mqvpn/server.conf
-ExecStopPost=
-ExecStopPost=/usr/bin/ip netns exec sd-server /usr/local/lib/mqvpn/mqvpn-server-nat.sh teardown /etc/mqvpn/server.conf
-ReadWritePaths=/run/netns /proc/sys/net
+NetworkNamespacePath=/run/netns/sd-server
 DROPIN
 
 mkdir -p /run/systemd/system/mqvpn-client@test1.service.d
@@ -213,9 +210,7 @@ cat > /run/systemd/system/mqvpn-client@test1.service.d/override.conf <<'DROPIN'
 StartLimitBurst=10
 
 [Service]
-ExecStart=
-ExecStart=/usr/bin/ip netns exec sd-client /usr/local/bin/mqvpn --config /etc/mqvpn/client-%i.conf
-ReadWritePaths=/run/netns
+NetworkNamespacePath=/run/netns/sd-client
 DROPIN
 
 systemctl daemon-reload
@@ -257,6 +252,16 @@ FWD_RULES=$(ip netns exec sd-server iptables -L FORWARD -n 2>/dev/null \
     | grep -c "mqvpn-server-nat" || true)
 echo "OK: FORWARD rules present ($FWD_RULES rules)"
 
+# The unit's CapabilityBoundingSet= is in effect: CAP_NET_BIND_SERVICE (10),
+# CAP_NET_ADMIN (12) and CAP_NET_RAW (13), nothing else.
+SRV_PID=$(systemctl show -p MainPID --value mqvpn-server)
+SRV_CAPBND=$(awk '/^CapBnd:/ {print $2}' "/proc/$SRV_PID/status")
+if [ "$SRV_CAPBND" != "0000000000003400" ]; then
+    echo "FAIL: mqvpn-server bounding set is $SRV_CAPBND, expected 0000000000003400"
+    fail "Phase 3 (capabilities)"
+fi
+echo "OK: mqvpn-server bounding set $SRV_CAPBND"
+
 pass "Phase 3 (server start)"
 
 # ── Phase 4: Client start ───────────────────────────────────────────────────
@@ -288,6 +293,15 @@ if ! ip netns exec sd-client ip link show mqvpn0 >/dev/null 2>&1; then
     fail "Phase 4 (client TUN)"
 fi
 echo "OK: mqvpn0 present in sd-client"
+
+# CapabilityBoundingSet=: CAP_CHOWN (0), CAP_NET_ADMIN (12), CAP_NET_RAW (13).
+CLI_PID=$(systemctl show -p MainPID --value mqvpn-client@test1)
+CLI_CAPBND=$(awk '/^CapBnd:/ {print $2}' "/proc/$CLI_PID/status")
+if [ "$CLI_CAPBND" != "0000000000003001" ]; then
+    echo "FAIL: mqvpn-client@test1 bounding set is $CLI_CAPBND, expected 0000000000003001"
+    fail "Phase 4 (capabilities)"
+fi
+echo "OK: mqvpn-client@test1 bounding set $CLI_CAPBND"
 
 # Ping through tunnel to external
 echo "Pinging 172.16.0.2 through VPN tunnel + NAT..."

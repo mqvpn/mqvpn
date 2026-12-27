@@ -616,6 +616,8 @@ deb パッケージや install.sh でインストール済みの場合、systemd
 sudo cmake --install build --prefix /usr/local
 ```
 
+ユニットは mqvpn を root で実行しますが、使う権限だけを残します。ネットワークインターフェースとファイアウォールの管理に加え、サーバーでは 1024 未満のポートの使用、クライアントでは管理ソケットのグループ設定です。ユニットをネットワーク名前空間で実行するには、ドロップインで `NetworkNamespacePath=/run/netns/<名前>` を設定してください。`ExecStart=` を `ip netns exec` で包む方法は、ユニットが残さない権限を必要とするため動作しません。
+
 ### サーバー
 
 `mqvpn-server` deb がセットアップの失敗を報告した場合、`server.conf` は作成されず、サーバーも起動していません。インストール時に表示されたエラーを修正してから、`sudo dpkg-reconfigure mqvpn-server` を実行してください。ポートなどインストール時の回答が使われますが、環境変数で指定した設定は保持されないため、`sudo env MQVPN_SUBNET=10.8.0.0/24 dpkg-reconfigure mqvpn-server` のように再度指定してください。エラーが報告されなければ `sudo systemctl enable --now mqvpn-server` を実行します。起動時に自動で開始しない場合は `sudo systemctl start mqvpn-server` を実行してください。
