@@ -163,7 +163,7 @@ To give a user the same VPN address every time, add the address: `User = alice:K
 
 In the `NAME:KEY:IP` form, `:` separates the three parts, and spaces around each part are ignored. The text after the second `:` must be a valid IPv4 address. Anything else, such as `10.0.0.999` or `10.0.0.10/24`, is an error and the server does not start. A key therefore cannot contain `:` in this form. To use such a key, write the user as a JSON object (`{"name":"alice","key":"a:b"}`).
 
-Removing a user via the Control API also disconnects any active sessions authenticated with that username.
+Removing a user via the Control API also disconnects any active sessions authenticated with that username, and closes the user's TCP connections carried by TCP boost.
 
 ::: warning Monitoring requires per-user keys
 Sharing a single `auth_key` across multiple clients works for the VPN data plane, but the Control API and the Prometheus exporter identify clients by their `user` label. Sessions authenticated with the global `auth_key` are reported as `user="(global)"`, so multiple clients collide on the same label and the Prometheus scrape is dropped. For multi-client monitoring give each client its own entry under `users` (or register them at runtime via `add_user`).
@@ -601,7 +601,7 @@ Remove a user:
 echo '{"cmd":"remove_user","name":"carol"}' | nc 127.0.0.1 9090
 ```
 
-Removing a user also disconnects any active sessions authenticated with that username.
+Removing a user also disconnects any active sessions authenticated with that username, and closes the user's TCP connections carried by TCP boost.
 
 List users:
 

@@ -1001,6 +1001,26 @@ svr_tcp_egress_tick(mqvpn_server_t *server, uint64_t now_us)
     }
 }
 
+/* See tcp_egress.h. Each abort may change the list, so every pass starts
+ * again from the head; it finds one flow fewer each time, since the removed
+ * user can open no new one. */
+void
+svr_tcp_egress_close_user(mqvpn_server_t *server, const char *username)
+{
+    if (!server || !username) return;
+
+    svr_tcp_egress_srv_ctx_t ctx;
+    svr_get_tcp_egress_ctx(server, &ctx);
+    for (;;) {
+        svr_tcp_egress_flow_t *ef = *ctx.flow_list_head;
+        while (ef && strcmp(ef->username, username) != 0)
+            ef = ef->next;
+        if (!ef) return;
+        TLOG_I(server, "connect-tcp: closing a flow of removed user %s", username);
+        svr_tcp_egress_abort(server, ef);
+    }
+}
+
 /* See tcp_egress.h. */
 void
 svr_tcp_egress_destroy_all(mqvpn_server_t *server)

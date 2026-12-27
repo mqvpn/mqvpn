@@ -3129,6 +3129,11 @@ mqvpn_server_remove_user(mqvpn_server_t *s, const char *username)
             svr_evict_session(s, conn);
         }
     }
+#ifdef MQVPN_HYBRID_TCP_EGRESS_ENABLED
+    /* Its connect-tcp flows are not sessions: end them now, also on a
+     * connection that has none of its tunnels. */
+    svr_tcp_egress_close_user(s, username);
+#endif
 
     if (!svr_has_credential(s))
         LOG_W(s, "no credential left: every client is refused until a user is added");
