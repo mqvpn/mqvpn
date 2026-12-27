@@ -1,6 +1,5 @@
 #!/bin/sh
 set -e
-ldconfig
 systemctl daemon-reload 2>/dev/null || true
 systemd-sysusers mqvpn.conf 2>/dev/null || true
 

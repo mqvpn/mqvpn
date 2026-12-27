@@ -7,24 +7,14 @@ import os
 
 private let metricsLog = Logger(subsystem: "org.mqvpn.app", category: "metrics")
 
-/// Periodic (10s) memory + path snapshot dump for the on-device acceptance
-/// gate procedures.
-/// Every line starts with the grep-stable "GATE| " prefix the gate scripts
-/// key on — do not change it without updating those scripts.
+/// Memory + path snapshot logged every 10 s for on-device checks. Every line
+/// starts with the "GATE| " prefix those checks grep for; keep it stable.
 ///
-/// Collection runs on the tick thread: `MqvpnEngine.state()`/`paths()` are
-/// tick-thread-confined per its threading contract, and `PathBinder`'s
-/// `currentFds()` reads its tick-thread-confined `slots`. `start()` itself
-/// is only ever invoked from inside `engine.perform{}` (see
-/// PacketTunnelProvider.startTunnel), so `RunLoop.current` at that call
-/// site IS the tick thread's run loop already — adding the repeating Timer
-/// there (instead of re-hopping through `engine.perform` on every fire)
-/// mirrors MqvpnEngine's own `scheduleTick` pattern and keeps the timer's
-/// lifecycle on the same run loop MqvpnEngine already drives.
+/// Runs as a periodic of the engine's loop, on the tick thread, because the
+/// engine and PathBinder accessors it reads are tick-thread confined.
 final class GateMetrics {
     private let engine: MqvpnEngine
     private let binder: PathBinder
-    private var timer: Timer?
 
     init(engine: MqvpnEngine, binder: PathBinder) {
         self.engine = engine
@@ -33,14 +23,10 @@ final class GateMetrics {
 
     /// MUST be called on the tick thread (inside `engine.perform{}`).
     func start() {
-        let t = Timer(timeInterval: 10.0, repeats: true) { [weak self] _ in
-            self?.collect()
-        }
-        RunLoop.current.add(t, forMode: .default)
-        timer = t
+        engine.every(10.0) { [weak self] in self?.collect() }
     }
 
-    /// Runs on the tick thread (fired by the Timer added in start()).
+    /// Runs on the tick thread (the periodic registered in start()).
     private func collect() {
         let footprint = Self.physFootprint()
         let avail = os_proc_available_memory()

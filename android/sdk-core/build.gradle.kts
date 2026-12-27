@@ -26,14 +26,8 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
-            // Robolectric pokes OpenJDK internals, which JDK 17+ denies by
-            // default. Latent until 4.17: its SDK 36+ bootstrap now calls
-            // ApplicationSharedMemory.create(), which routes through
-            // FileDescriptor.setInt$ -> jdk.internal.access.SharedSecrets and
-            // fails with "Failed to interact with raw FileDescriptor
-            // internals". The list is verbatim from robolectric.org's
-            // getting-started page; keep it whole rather than trimming it to
-            // today's single offender.
+            // Robolectric (4.17+, SDK 36+) needs OpenJDK internals that JDK 17+
+            // closes by default. The list is robolectric.org's, kept whole.
             all {
                 it.jvmArgs(
                     "--add-opens=java.base/java.lang=ALL-UNNAMED",
@@ -55,7 +49,7 @@ dependencies {
     implementation(project(":sdk-native"))
     implementation(project(":sdk-runtime"))
     implementation(project(":sdk-network"))
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 

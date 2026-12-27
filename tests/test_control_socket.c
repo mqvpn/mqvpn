@@ -10,11 +10,9 @@
  * (shape, escaping, the worst-case get_status size bound, the too-large
  * envelope) without sudo/netns.
  *
- * dispatch() is static, so — following the test_reorder_rx / test_tcp_lane
- * idiom — this file #include's the .c directly and satisfies the mqvpn_server_*
- * / mqvpn_* symbols the handlers call with configurable stubs (no mqvpn_server.c
- * linked). Uses an always-active CHECK (not assert()) so a Release build cannot
- * no-op the assertions.
+ * dispatch() is static, so this file #includes the .c and stubs the
+ * mqvpn_server_* / mqvpn_* symbols the handlers call (no mqvpn_server.c
+ * linked). Own CHECK, not assert(): a Release build must not drop the checks.
  */
 
 #include "libmqvpn.h"
@@ -24,6 +22,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <poll.h> /* the too-many-connections test reads like nc */
 
 /* ── Configurable stub state ──────────────────────────────────────────────── */
 
@@ -563,12 +562,9 @@ test_get_stats(void)
     CHECK_HAS("\"bytes_tx\":111");
     CHECK_HAS("\"tcp_flows_total\":7");
     CHECK_HAS("\"uptime_sec\":4242");
-    /* Offload counters reach the JSON from BOTH sources: udp_tx_* through
-     * mqvpn_stats_t (the library issues those sends), udp_rx_* from the
-     * platform's transport getter (RX offload never crosses the library ABI).
-     * The get_stats body is a hand-written field-by-field list, so a new
-     * mqvpn_stats_t field silently reads 0 here unless it is added in both
-     * places — that is exactly the failure this pins. */
+    /* udp_tx_* come from mqvpn_stats_t, udp_rx_* from the platform's
+     * transport getter. get_stats lists fields by hand, so a field missing
+     * there would read 0. */
     CHECK_HAS("\"udp_tx_sends\":1234");
     CHECK_HAS("\"udp_tx_datagrams\":5678");
     CHECK_HAS("\"udp_rx_receives\":61");
@@ -669,10 +665,8 @@ test_get_status_reinject_matched_path_id(void)
     CHECK_HAS("\"reinject_tx_bytes\":99999");
 }
 
-/* Alignment semantics (b): a mismatched or wholly absent path_id in the
- * reinject snapshot both emit "reinject_tx_bytes":0 — the field is always
- * present so the JSON shape stays constant regardless of match. Two phases
- * pin the same constant-shape outcome from two different snapshot states. */
+/* A mismatched or absent path_id in the reinject snapshot both give
+ * "reinject_tx_bytes":0: the field is always present. */
 static void
 test_get_status_reinject_mismatched_path_id(void)
 {
@@ -1013,6 +1007,51 @@ test_exact_shapes(void)
     CHECK_EQ_STR(want);
 }
 
+/* The 9th connection gets "too many connections" even when its request
+ * arrived before the accept (nc sends as soon as it connects). Closing with
+ * the request unread would send a reset, which OpenBSD nc sees (POLLERR)
+ * before the reply and then drops the reply; it must get the reply and an
+ * orderly end. */
+static void
+test_too_many_connections_reply_survives_an_early_request(void)
+{
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(lfd >= 0);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(bind(lfd, (struct sockaddr *)&a, sizeof(a)) == 0);
+    CHECK(listen(lfd, 4) == 0);
+    socklen_t alen = sizeof(a);
+    CHECK(getsockname(lfd, (struct sockaddr *)&a, &alen) == 0);
+
+    int cfd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(cfd >= 0);
+    CHECK(connect(cfd, (struct sockaddr *)&a, sizeof(a)) == 0);
+    static const char req[] = "{\"cmd\":\"list_users\"}";
+    CHECK(send(cfd, req, sizeof(req) - 1, 0) == (ssize_t)(sizeof(req) - 1));
+
+    ctrl_socket_t cs;
+    memset(&cs, 0, sizeof(cs));
+    cs.listen_fd = lfd;
+    cs.n_conns = CTRL_MAX_CONNS;
+    ctrl_on_accept(lfd, EV_READ, &cs);
+
+    struct pollfd pfd = {.fd = cfd, .events = POLLIN};
+    CHECK(poll(&pfd, 1, 1000) == 1);
+    CHECK((pfd.revents & POLLIN) && !(pfd.revents & POLLERR));
+    char buf[256];
+    ssize_t n = recv(cfd, buf, sizeof(buf) - 1, 0);
+    CHECK(n > 0);
+    buf[n > 0 ? n : 0] = '\0';
+    CHECK(strcmp(buf, "{\"ok\":false,\"error\":\"too many connections\"}\n") == 0);
+    CHECK(recv(cfd, buf, sizeof(buf), 0) == 0);
+
+    close(cfd);
+    close(lfd);
+}
+
 int
 main(void)
 {
@@ -1068,6 +1107,8 @@ main(void)
     test_get_status_worst_case_fits();
     test_get_status_too_large_envelope();
     test_exact_shapes();
+
+    test_too_many_connections_reply_survives_an_early_request();
 
     if (g_failed) {
         fprintf(stderr, "test_control_socket: %d CHECK(s) FAILED\n", g_failed);

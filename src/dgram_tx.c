@@ -12,6 +12,7 @@
 #include "dgram_ctx.h"
 #include "dgram_frame.h"
 #include "flow_sched.h"
+#include "icmp.h"
 #include "mqvpn_path_stats.h"
 #include "mqvpn_scheduler.h"
 #include "reorder_gate.h"
@@ -35,13 +36,14 @@ tx_log(mqvpn_dgram_tx_t *tx, mqvpn_log_level_t level, const char *fmt, ...)
 void
 mqvpn_dgram_tx_init(mqvpn_dgram_tx_t *tx, const mqvpn_dgram_tx_ops_t *ops, void *owner,
                     uint64_t *sent_total, mqvpn_scheduler_t sched,
-                    mqvpn_reorder_mode_t reorder_mode)
+                    mqvpn_reorder_mode_t reorder_mode, int dec_ttl)
 {
     tx->ops = ops;
     tx->owner = owner;
     tx->sent_total = sent_total;
     tx->sched = sched;
     tx->reorder_mode = reorder_mode;
+    tx->dec_ttl = dec_ttl;
 }
 
 /* The datagram capacity for an inner packet, 0 while xquic has reported none. */
@@ -108,6 +110,7 @@ tx_fq_send(void *ctx, uint32_t flow_hash, size_t stamp_off, uint8_t *frame, size
 {
     mqvpn_dgram_tx_t *tx = ctx;
     const uint64_t now = tx->drain_now;
+    const uint32_t gen = tx->gen;
     uint64_t dgram_id;
     uint8_t *out = frame;
     mqvpn_rgate_verdict_t rv = MQVPN_RGATE_RAW;
@@ -143,7 +146,8 @@ tx_fq_send(void *ctx, uint32_t flow_hash, size_t stamp_off, uint8_t *frame, size
         tx_log(tx, MQVPN_LOG_DEBUG, "queued datagram send failed: xret=%d", xret);
         return -1;
     }
-    if (rv == MQVPN_RGATE_STAMP) mqvpn_reorder_tx_commit(tx->reorder_tx, &peek, now);
+    if (rv == MQVPN_RGATE_STAMP && tx->gen == gen)
+        mqvpn_reorder_tx_commit(tx->reorder_tx, &peek, now);
     if (stamped) tx->dedup_next_seq++;
     (*tx->sent_total)++;
     return 0;
@@ -154,7 +158,7 @@ mqvpn_dgram_tx_drain(mqvpn_dgram_tx_t *tx, uint64_t now)
 {
     if (!tx_fq_waiting(tx)) return;
     tx->drain_now = now;
-    mqvpn_dgram_fq_drain(tx->dgram_fq, tx_fq_send, tx);
+    mqvpn_dgram_fq_drain(tx->dgram_fq, now, tx_fq_send, tx);
 }
 
 /* Usable slots for a redundant copy into out[] (count returned), each slot's
@@ -267,6 +271,8 @@ mqvpn_dgram_tx_send(mqvpn_dgram_tx_t *tx, const uint8_t *pkt, size_t len,
         tx_log(tx, MQVPN_LOG_WARN, "masque frame failed: xret=%d", xret);
         return MQVPN_ERR_ENGINE;
     }
+    /* in the frame's copy: pkt is the caller's */
+    if (tx->dec_ttl) mqvpn_ip_dec_ttl(frame_buf + frame_written - len, pkt[0] >> 4);
 
     /* behind packets already queued, a redundant copy would overtake them */
     if (redundant && !tx_fq_waiting(tx)) {
@@ -280,6 +286,7 @@ mqvpn_dgram_tx_send(mqvpn_dgram_tx_t *tx, const uint8_t *pkt, size_t len,
     }
 
     uint64_t dgram_id;
+    const uint32_t gen = tx->gen;
     uint32_t fh = flow_hash_pkt(pkt, (int)len, tx->sched == MQVPN_SCHED_WLB_UDP_PIN);
     if (tx_fq_waiting(tx)) {
         xret = -XQC_EAGAIN; /* wait behind the packets already queued */
@@ -295,7 +302,7 @@ mqvpn_dgram_tx_send(mqvpn_dgram_tx_t *tx, const uint8_t *pkt, size_t len,
          * dropped from the queue leaves no gap. */
         uint32_t key = flow_hash_pkt(pkt, (int)len, true);
         size_t stamp_off = ext_len ? frame_written - len - ext_len : 0;
-        mqvpn_dgram_fq_enqueue(tx->dgram_fq, key, fh, stamp_off, frame_buf,
+        mqvpn_dgram_fq_enqueue(tx->dgram_fq, now, key, fh, stamp_off, frame_buf,
                                frame_written);
         if (frame_buf != stack_buf) free(frame_buf);
         uint64_t dropped = mqvpn_dgram_fq_dropped(tx->dgram_fq);
@@ -322,8 +329,8 @@ mqvpn_dgram_tx_send(mqvpn_dgram_tx_t *tx, const uint8_t *pkt, size_t len,
         return MQVPN_ERR_ENGINE;
     }
 
-    /* §10.3: only advance the send_flow sequence on a successful datagram. */
-    if (stamp) mqvpn_reorder_tx_commit(tx->reorder_tx, stamp, now);
+    /* Only advance the send_flow sequence on a successful datagram. */
+    if (stamp && tx->gen == gen) mqvpn_reorder_tx_commit(tx->reorder_tx, stamp, now);
     if (dedup) tx->dedup_next_seq++;
 
     (*tx->sent_total)++;

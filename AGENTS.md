@@ -25,7 +25,7 @@ rules belong here, reasons there.
 - `src/bind/`, `include/mqvpn_bind_{posix,winsock}.h` — bundled transports
 - `src/mgmt/` (client management IPC protocol core), `src/common/ipc/`
   (wire constants and errors shared with the CLI), `src/cli/` (`mqvpnctl`)
-- `src/platform/{linux,windows,darwin,android,posix}/` — platform layers
+- `src/platform/{linux,windows,darwin,mobile,posix}/` — platform layers
 - `src/hybrid/` — hybrid TCP lane on lwIP
 - `third_party/xquic` — fork `mqvpn/xquic`, branch `mqvpn-main`;
   `third_party/lwip` — fork `mqvpn/heiher-lwip`, branch `mqvpn-main`
@@ -67,6 +67,10 @@ rules belong here, reasons there.
 - Path lifecycle is per platform: desktop drops, then re-adds the slot (or
   reactivates one that still owns its socket; see `src/platform/path_readd.h`);
   Android/iOS remove and add. Do not unify them. [DD §4]
+- Android and iOS share the reactor core in `src/platform/mobile/`;
+  OS-specific code (wait, wake, TUN framing) lives only in
+  `reactor_<os>.c`. The iOS extension reads the utun descriptor, never
+  `NEPacketTunnelFlow`. [DD §20]
 - Public structs that carry `struct_size` grow only by appending fields, each
   with an `appended under ABI N` comment. `MQVPN_MAX_PATHS` is ABI-frozen.
 - The getters write their whole output struct without reading the caller's

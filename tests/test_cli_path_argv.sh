@@ -17,9 +17,7 @@ if [ ! -x "$MQVPN" ]; then
     exit 1
 fi
 
-# Discover the configured cap by asking for one too many. We mirror the
-# expected message format from parse_args() in src/main.c. The cap value is the only
-# number the binary will quote in this message.
+# Ask for one path too many; the message format is parse_args()'s in src/main.c.
 out=$("$MQVPN" --mode client --server 127.0.0.1:443 --insecure \
     --path lo --path lo --path lo --path lo --path lo \
     --path lo --path lo --path lo --path lo 2>&1)

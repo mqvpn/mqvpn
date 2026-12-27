@@ -7,17 +7,14 @@
  * Uses the Windows Filtering Platform (WFP) to block all outbound traffic
  * except:
  *   - Loopback
- *   - Traffic to the VPN server (UDP on original interface)
+ *   - UDP to the VPN server's address and port, on any interface
  *   - Traffic on the TUN (Wintun) interface
  *   - DHCP and IPv6 neighbour discovery, so the adapters keep their addresses
  *     and reach their routers while the block holds
  *
- * All objects are added through a DYNAMIC WFP session. BFE deletes everything
- * a dynamic session added once that session ends, including when the process
- * dies without running cleanup. That matters because WFP objects are static by
- * default and "live until they are deleted, BFE stops, or the system is
- * shutdown" (WFP Object Management) — a crash with static filters leaves the
- * block-all rules in place and cuts the host off until the next reboot.
+ * Everything goes through a DYNAMIC WFP session: BFE deletes what it added
+ * when the session ends, even if the process dies without cleanup. Static
+ * filters would outlive a crash and cut the host off until reboot.
  */
 
 #ifdef _WIN32
@@ -437,23 +434,15 @@ win_cleanup_killswitch(platform_win_ctx_t *p)
      * an RPC context handle, and its state after a failed close is undefined. */
     if (p->wfp_close_failed) return;
 
-    /* Closing the engine ends the dynamic session, which deletes the sublayer
-     * and every filter in it.
-     *
-     * WFP has no cascade delete: "An object cannot be deleted until all
-     * objects that reference it have first been deleted" (WFP Object
-     * Management), and every filter references the sublayer it was added to.
-     * Deleting the sublayer on its own therefore leaves the filters — and the
-     * block-all rules among them — in place. */
+    /* Closing the engine ends the dynamic session, deleting the sublayer and
+     * its filters. (Deleting only the sublayer would not: WFP has no cascade
+     * delete.) */
     DWORD err = FwpmEngineClose0(p->wfp_engine);
     if (err != ERROR_SUCCESS) {
-        /* The session may still be blocking everything, and nothing can reach
-         * it any more: the handle is the only reference to it, and the next
-         * setup overwrites wfp_sublayer_key with a fresh GUID. Keep
-         * wfp_engine and killswitch_active set so no second session is stacked
-         * on the stale one, and let the caller end the process — the one
-         * remedy that always works, because BFE runs down a dynamic session
-         * when its owner dies. That is why the session is dynamic at all. */
+        /* The session may still block everything and can no longer be
+         * reached. Keep wfp_engine and killswitch_active set so no second
+         * session stacks on it, and let the caller exit: BFE removes a
+         * dynamic session when its owner dies. */
         p->wfp_close_failed = 1;
         LOG_ERR("FwpmEngineClose0: error %lu; kill switch filters are still "
                 "live and can no longer be addressed — shutting down so BFE "

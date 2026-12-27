@@ -1,26 +1,15 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 mp0rta and mqvpn contributors
-# ci_bench_flow_scaling.sh — CI flow scaling benchmark
+# bench_flow_scaling.sh — WLB vs MinRTT across parallel stream counts
 #
-# Tests WLB vs MinRTT with varying parallel stream counts on asymmetric paths.
-#
-# Netem: Path A = 100 Mbps / 5 ms OWD (10 ms RTT)
-#        Path B =  50 Mbps / 20 ms OWD (40 ms RTT)
-# Theoretical max = 150 Mbps
-#
-# Stream counts: 1 4 8 16 32 64
-#
-# For each stream count, for each scheduler (wlb, minrtt):
-#   - Start server+client with multipath, run iperf3 TCP DL for 15s with -P $N
-#   - Parse throughput
-#
-# Between schedulers: stop VPN, restart.
-# Between stream counts within same scheduler: just restart client.
+# Netem: Path A = 100 Mbps / 5 ms OWD, Path B = 50 Mbps / 20 ms OWD (max 150 Mbps).
+# For each scheduler, one server; for each stream count (1 4 8 16 32 64), a
+# fresh client and a 15 s iperf3 TCP download with -P N.
 #
 # Output: ci_bench_results/flow_scaling_<timestamp>.json
 #
-# Usage: sudo ./ci_bench_flow_scaling.sh [path-to-mqvpn-binary]
+# Usage: sudo ./bench_flow_scaling.sh [path-to-mqvpn-binary]
 
 set -euo pipefail
 
