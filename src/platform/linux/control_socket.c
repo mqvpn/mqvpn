@@ -767,7 +767,13 @@ ctrl_on_accept(evutil_socket_t fd, short what, void *arg)
         return;
     }
     struct timeval tv = {.tv_sec = CTRL_READ_TIMEOUT_SEC};
-    event_add(conn->ev, &tv);
+    if (event_add(conn->ev, &tv) != 0) {
+        /* Never read nor timed out: it would hold a slot until destroy. */
+        event_free(conn->ev);
+        free(conn);
+        close(cfd);
+        return;
+    }
     conn->next = cs->conns;
     if (cs->conns) cs->conns->prev = conn;
     cs->conns = conn;
