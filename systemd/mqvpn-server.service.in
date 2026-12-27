@@ -29,8 +29,9 @@ ReadWritePaths=/dev/net/tun
 # Root with only what the server and the NAT script use: CAP_NET_ADMIN for the
 # TUN, its addresses, socket buffer sizes and iptables, CAP_NET_RAW for
 # iptables-legacy, CAP_NET_BIND_SERVICE for a Listen port below 1024. Without
-# CAP_DAC_READ_SEARCH the config, certificate and key must be readable by
-# root through their ownership or mode; for a key of another user, add
+# CAP_DAC_READ_SEARCH the config, certificate and key must be readable, and
+# their directories searchable, by root under the ordinary permission checks
+# (the owner bits when root owns them); for a key of another user, add
 # CapabilityBoundingSet=CAP_DAC_READ_SEARCH in a drop-in. To run the unit in a
 # network namespace, set NetworkNamespacePath= in a drop-in: wrapping
 # ExecStart= in "ip netns exec" needs CAP_SYS_ADMIN.
