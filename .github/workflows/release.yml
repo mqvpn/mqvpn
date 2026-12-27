@@ -11,8 +11,8 @@ on:
 # is discarded and stays on tags.
 
 # Read-only by default; the publish-* jobs declare the write scopes they need.
-# The build jobs run third-party code with the job token on disk, so they must
-# not be able to edit a release and bypass the reproducibility gate.
+# The build jobs run third-party code, so their token must not be able to edit
+# a release and bypass the reproducibility gate.
 permissions:
   contents: read
 
@@ -68,6 +68,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Verify tag matches CMake version
@@ -405,18 +406,11 @@ jobs:
         if: matrix.os == 'windows'
         run: vcpkg install libevent:${{ matrix.arch == 'amd64' && 'x64-windows-static' || 'arm64-windows-static' }}
 
-      # Cache key includes WINTUN_SHA256, so a hit implies the verified
-      # bytes — no re-verify on hit (trusts GitHub Actions cache integrity).
-      - name: Cache wintun
-        if: matrix.os == 'windows'
-        id: cache-wintun
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: wintun-extract
-          key: wintun-${{ env.WINTUN_VER }}-${{ env.WINTUN_SHA256 }}
-
+      # No cache: any job on main can save an entry under this key, and a hit
+      # would skip the check below. A tag run cannot read another tag's entry,
+      # so the download happens on every release anyway.
       - name: Fetch and verify wintun (Windows)
-        if: matrix.os == 'windows' && steps.cache-wintun.outputs.cache-hit != 'true'
+        if: matrix.os == 'windows'
         shell: pwsh
         run: |
           $zip = "wintun-${env:WINTUN_VER}.zip"
@@ -625,6 +619,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Resolve version from CMakeLists.txt
@@ -644,16 +639,20 @@ jobs:
 
       # arm64-v8a only, matching sdk-native's abiFilters (change both together).
       - name: NDK cross-compile (arm64-v8a)
+        env:
+          NDK_PATH: ${{ steps.ndk.outputs.ndk_path }}
         run: |
-          scripts/build_android.sh --abi arm64-v8a --ndk "${{ steps.ndk.outputs.ndk_path }}"
+          scripts/build_android.sh --abi arm64-v8a --ndk "$NDK_PATH"
 
       # The NDK toolchain supplies -O3 for Release and BoringSSL enables its
       # AArch64 assembly by default; neither is spelled out in
       # build_android.sh, so check the archive rather than trust the defaults.
       # llvm-nm from the NDK reads the aarch64 archive regardless of host nm.
       - name: Verify BoringSSL (arm64-v8a) is an optimized build
+        env:
+          NDK_PATH: ${{ steps.ndk.outputs.ndk_path }}
         run: |
-          NM="${{ steps.ndk.outputs.ndk_path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" \
+          NM="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" \
             bash scripts/ci_check_bssl_optimized.sh build-android/arm64-v8a/boringssl
 
       - name: Verify prebuilt libraries
@@ -671,6 +670,12 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          # Wrapper validation only. A Gradle home restored from main holds the
+          # jars ci.yml's Android jobs saved and an unpacked Gradle, which the
+          # wrapper runs without checking distributionSha256Sum: both would run
+          # with the signing key in scope.
+          cache-disabled: true
 
       # The stable upload key signs only tag builds of the canonical repo;
       # every other run (forks, dispatch, branches) uses the throwaway key.
@@ -841,6 +846,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Download the debs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -993,6 +1000,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Download all artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -1107,6 +1116,8 @@ jobs:
     environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Download the bundle
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -1160,6 +1171,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Verify tag matches the iOS version
@@ -1204,6 +1216,8 @@ jobs:
     steps:
       # No submodules: the app's own sources need only include/ and src/.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # By ID, not by name: another job of the run could upload an ios-libs of
       # its own with overwrite, which deletes this ID and fails the download.
