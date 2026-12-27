@@ -374,10 +374,12 @@ test_v6_server_pin(fake_cmd_env_t *e)
     fake_cmd_reset(e);
     cleanup_routes(&p);
     fake_cmd_read_log(e, log, sizeof(log));
-    ASSERT_TRUE(
-        strstr(log, "ip|-6|route|del|2001:db8::9/128|via|fe80::1|dev|eth0|table|28017") !=
-            NULL,
-        "v6-server cleanup deletes the -6 /128 pin");
+    const char *cseq[] = {
+        "ip|-6|rule|del|priority|32765|to|2001:db8::9/128|lookup|28017|ipproto|udp|"
+        "dport|51820\n",
+        "ip|-6|route|del|2001:db8::9/128|via|fe80::1|dev|eth0|table|28017\n",
+    };
+    assert_log_order(log, cseq, 2, "v6-server cleanup sequence");
 }
 
 /* ================================================================

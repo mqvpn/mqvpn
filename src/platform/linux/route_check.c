@@ -43,17 +43,30 @@ int iface_has_route_to_server(const char *ifname, const struct sockaddr_storage 
 int route_dst_is_local(const struct sockaddr_storage *dst);
 int route_local_answer(int r, unsigned char rtm_type, int err);
 
+/* Appends one attribute; the caller's buffer must have room for it. */
+static void
+add_attr(struct nlmsghdr *nh, unsigned short type, const void *data, size_t len)
+{
+    struct rtattr *rta = (struct rtattr *)((char *)nh + NLMSG_ALIGN(nh->nlmsg_len));
+    rta->rta_type = type;
+    rta->rta_len = RTA_LENGTH(len);
+    memcpy(RTA_DATA(rta), data, len);
+    nh->nlmsg_len = NLMSG_ALIGN(nh->nlmsg_len) + RTA_ALIGN(rta->rta_len);
+}
+
 /* One RTM_GETROUTE for dst (oif 0: any). The kernel answers inside send(),
  * so the reply is read with MSG_DONTWAIT and never waited for. Returns 1
  * with the route type in *rtm_type, 0 with the kernel's errno in *err, or
  * -1 if the query itself failed (socket, ENOBUFS, no or short reply), with
  * the local errno in *err (EBADMSG for a reply it could not read).
- * Limit: only RTA_DST (and RTA_OIF) is sent, so policy rules keyed on
- * protocol, port or mark, an OUTPUT-chain DNAT, or a VRF can route the real
+ * udp: ask for UDP to dst's port, as routing.c's policy rule for the server
+ * matches only that.
+ * Limit: otherwise only RTA_DST (and RTA_OIF) is sent, so policy rules keyed
+ * on protocol, port or mark, an OUTPUT-chain DNAT, or a VRF can route the real
  * TCP connect() differently from this answer. */
 static int
-getroute(const struct sockaddr_storage *dst, unsigned int oif, unsigned int rtm_flags,
-         unsigned char *rtm_type, int *err)
+getroute(const struct sockaddr_storage *dst, unsigned int oif, int udp,
+         unsigned int rtm_flags, unsigned char *rtm_type, int *err)
 {
     int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
     if (fd < 0) {
@@ -88,12 +101,13 @@ getroute(const struct sockaddr_storage *dst, unsigned int oif, unsigned int rtm_
     }
     req.nh.nlmsg_len = NLMSG_ALIGN(req.nh.nlmsg_len) + RTA_ALIGN(rta->rta_len);
 
-    if (oif) {
-        rta = (struct rtattr *)((char *)&req + NLMSG_ALIGN(req.nh.nlmsg_len));
-        rta->rta_type = RTA_OIF;
-        rta->rta_len = RTA_LENGTH(sizeof(uint32_t));
-        memcpy(RTA_DATA(rta), &oif, sizeof(uint32_t));
-        req.nh.nlmsg_len = NLMSG_ALIGN(req.nh.nlmsg_len) + RTA_ALIGN(rta->rta_len);
+    if (oif) add_attr(&req.nh, RTA_OIF, &oif, sizeof(uint32_t));
+    if (udp) {
+        /* The port is at the same place in sockaddr_in and sockaddr_in6. */
+        uint8_t proto = IPPROTO_UDP;
+        in_port_t port = ((const struct sockaddr_in *)dst)->sin_port;
+        add_attr(&req.nh, RTA_IP_PROTO, &proto, sizeof(proto));
+        add_attr(&req.nh, RTA_DPORT, &port, sizeof(port));
     }
 
     int ret = -1;
@@ -137,7 +151,7 @@ iface_has_route_to_server(const char *ifname, const struct sockaddr_storage *ser
 
     unsigned char type;
     int err = 0;
-    int r = getroute(server, ifindex, RTM_F_FIB_MATCH, &type, &err);
+    int r = getroute(server, ifindex, 1, RTM_F_FIB_MATCH, &type, &err);
     if (r == 1) return 1;
     if (r == 0) {
         if (no_route(err)) return 0;
@@ -163,7 +177,7 @@ route_dst_is_local(const struct sockaddr_storage *dst)
 {
     unsigned char type = 0;
     int err = 0;
-    int r = getroute(dst, 0, 0, &type, &err);
+    int r = getroute(dst, 0, 0, 0, &type, &err);
     int answer = route_local_answer(r, type, err);
     /* Debug only: this runs once per connect-tcp request. */
     if (answer < 0)
