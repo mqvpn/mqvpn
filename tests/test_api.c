@@ -4956,20 +4956,26 @@ TEST(mss_update_below_ipv4_minimum_fails_conn)
     cbs.tun_output = dummy_tun_output;
     cbs.tunnel_config_ready = dummy_config_ready;
     cbs.mtu_updated = record_mtu_updated;
+    cbs.tunnel_closed = mock_tunnel_closed;
     cbs.log = mock_log;
     mqvpn_client_t *c = mqvpn_client_new(cfg, &cbs, NULL);
     mqvpn_config_free(cfg);
     ASSERT_NOT_NULL(c);
     g_log_n = 0;
     g_mtu_updates = 0;
+    g_tunnel_closed_count = 0;
 
     const int up = mqvpn_client_test_mss_updated(c, 1400, 1);
     ASSERT_EQ(g_mtu_updates, 1);
+    ASSERT_EQ(g_tunnel_closed_count, 0);
     /* 70 bytes for the inner packet: 63 once the 7-byte header is off */
     ASSERT_EQ(xqc_h3_ext_masque_udp_mss(72, 4, MQVPN_CTX_IP), 70);
     ASSERT_EQ(mqvpn_client_test_mss_updated(c, 72, 1), up);
     ASSERT_EQ(g_mtu_updates, 1);
     ASSERT_EQ(g_mtu_last, up);
+    /* the connection fails (the test conn has no xquic connection to close) */
+    ASSERT_EQ(g_tunnel_closed_count, 1);
+    ASSERT_EQ(g_last_tunnel_closed_reason, MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(mock_log_count_containing("IPv4 requires an inner MTU of at least 68 "
                                         "(available=63)"),
               1);
