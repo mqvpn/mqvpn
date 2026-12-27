@@ -47,8 +47,8 @@
  * packets held ~30 ms, and a ping through the tunnel took 42 ms at an srtt of
  * 12 ms; with 5 ms, 17 ms. What the backlog no longer holds waits in the
  * per-flow queue instead (dgram_fq.h), where the other flows take their
- * turns. 2 ms cost a 300 Mbit/s path 5% of its rate. 0 leaves the packet cap
- * alone. */
+ * turns, and where a TCP flow's packets wait out the paths' dips
+ * (MQVPN_DGRAM_FQ_GRACE_US). 0 leaves the packet cap alone. */
 #ifndef MQVPN_DGRAM_UNSENT_TIME_US
 #  define MQVPN_DGRAM_UNSENT_TIME_US 5000
 #endif

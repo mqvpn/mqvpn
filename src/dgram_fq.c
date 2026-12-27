@@ -12,12 +12,22 @@
 /* Flows hash into this many FIFOs; flows sharing one share its turn. */
 #define DGRAM_FQ_BUCKETS 1024
 
-/* A drain drops, unsent, a packet that waited this many max_waits. Packets
- * queued keep the largest flow near max_wait, so in steady state this never
- * fires; it clears what a stall left behind when nothing was queued after it.
- * Not max_wait itself: at the head of a busy flow that would drop packets the
- * paths were about to take. */
+/* A drain drops, unsent, a packet that waited this many max_waits (and the
+ * grace). Packets queued keep the largest flow near max_wait, so in steady
+ * state this never fires; it clears what a stall left behind when nothing was
+ * queued after it. Not max_wait itself: at the head of a busy flow that would
+ * drop packets the paths were about to take. */
 #define DGRAM_FQ_STALE_WAITS 2
+
+/* The grace is for a dip of the paths: a stretch past max_wait gets it when
+ * the paths took, in its first DGRAM_FQ_JUDGE_US with packets queued, less
+ * than 3/4 of what they took before it, over the last DGRAM_FQ_RATE_US to
+ * twice that of such time; or when packets have not waited for half of
+ * DGRAM_FQ_RATE_US yet, too short a time to tell (the paths' rate still
+ * ramps up then). A flow that sends more than the paths carry while they
+ * take as much as before gets none. */
+#define DGRAM_FQ_JUDGE_US 20000
+#define DGRAM_FQ_RATE_US  500000
 
 typedef struct fq_pkt_s {
     struct fq_pkt_s *next;
@@ -42,6 +52,16 @@ struct mqvpn_dgram_fq_s {
     int rr_head, rr_tail; /* round-robin list of active buckets */
     size_t max_bytes;
     uint64_t max_wait_us;
+    uint64_t grace_us;
+    int over;                  /* the largest flow's head is past max_wait */
+    uint64_t over_since_us;    /* since then */
+    int over_judged, over_dip; /* that stretch is judged, and a dip of the paths */
+    /* What the paths took while packets were queued: bytes and time in all,
+     * the counts at the start of the current window of DGRAM_FQ_RATE_US and
+     * of the one before, and at the start of the stretch past max_wait. */
+    uint64_t taken, busy_us, busy_mark_us;
+    uint64_t win_taken[2], win_busy[2];
+    uint64_t over_taken, over_busy, over_base_taken, over_base_us;
     size_t quantum;
     size_t bytes;
     size_t packets;
@@ -79,6 +99,21 @@ mqvpn_dgram_fq_free(mqvpn_dgram_fq_t *q)
         }
     }
     free(q);
+}
+
+void
+mqvpn_dgram_fq_set_grace(mqvpn_dgram_fq_t *q, uint64_t grace_us)
+{
+    if (q) q->grace_us = grace_us;
+}
+
+mqvpn_dgram_fq_t *
+mqvpn_dgram_fq_new_tunnel(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(
+        MQVPN_DGRAM_FQ_MAX_BYTES, MQVPN_DGRAM_FQ_MAX_WAIT_US, MQVPN_DGRAM_FQ_QUANTUM);
+    mqvpn_dgram_fq_set_grace(q, MQVPN_DGRAM_FQ_GRACE_US);
+    return q;
 }
 
 int
@@ -169,12 +204,40 @@ drop_head(mqvpn_dgram_fq_t *q, int i)
     }
 }
 
+/* Counts the time since the last call as busy when packets were queued, and
+ * moves the rate windows on. Called first by enqueue and drain. */
+static void
+busy_tick(mqvpn_dgram_fq_t *q, uint64_t now_us)
+{
+    if (q->packets && now_us > q->busy_mark_us) q->busy_us += now_us - q->busy_mark_us;
+    q->busy_mark_us = now_us;
+    if (q->busy_us - q->win_busy[1] >= DGRAM_FQ_RATE_US) {
+        q->win_taken[0] = q->win_taken[1];
+        q->win_busy[0] = q->win_busy[1];
+        q->win_taken[1] = q->taken;
+        q->win_busy[1] = q->busy_us;
+    }
+}
+
+/* Is the current stretch past max_wait a dip of the paths? Without enough
+ * history to tell, one: no drop for want of it. */
+static int
+stretch_is_dip(const mqvpn_dgram_fq_t *q)
+{
+    uint64_t taken = q->taken - q->over_taken, busy = q->busy_us - q->over_busy;
+    if (q->over_base_us < DGRAM_FQ_RATE_US / 2 || !q->over_base_taken) return 1;
+    /* taken / busy < 3/4 of base_taken / base_us */
+    return (double)taken * (double)q->over_base_us * 4.0 <
+           (double)q->over_base_taken * (double)busy * 3.0;
+}
+
 int
 mqvpn_dgram_fq_enqueue(mqvpn_dgram_fq_t *q, uint64_t now_us, uint32_t flow_key,
                        uint32_t flow_hash, size_t stamp_off, const uint8_t *frame,
                        size_t len)
 {
     if (!q || !frame || len == 0) return 0;
+    busy_tick(q, now_us);
     fq_pkt_t *p = malloc(sizeof(*p) + len);
     if (!p) {
         q->dropped++;
@@ -210,8 +273,26 @@ mqvpn_dgram_fq_enqueue(mqvpn_dgram_fq_t *q, uint64_t now_us, uint32_t flow_key,
         /* One packet per packet queued: the largest flow then sends no more
          * than the paths take, and its queue stops growing. */
         int f = fattest(q);
-        if (f >= 0 && now_us > q->buckets[f].head->queued_us + q->max_wait_us)
-            drop_head(q, f);
+        if (f >= 0 && now_us > q->buckets[f].head->queued_us + q->max_wait_us) {
+            if (!q->over) {
+                q->over = 1;
+                q->over_since_us = now_us;
+                q->over_judged = 0;
+                q->over_taken = q->taken;
+                q->over_busy = q->busy_us;
+                q->over_base_taken = q->taken - q->win_taken[0];
+                q->over_base_us = q->busy_us - q->win_busy[0];
+            }
+            if (q->grace_us && !q->over_judged &&
+                q->busy_us - q->over_busy >= DGRAM_FQ_JUDGE_US) {
+                q->over_judged = 1;
+                q->over_dip = stretch_is_dip(q);
+            }
+            int grace = q->grace_us && (!q->over_judged || q->over_dip);
+            if (!grace || now_us - q->over_since_us >= q->grace_us) drop_head(q, f);
+        } else {
+            q->over = 0;
+        }
     }
     while (q->bytes > q->max_bytes && q->packets > 0)
         drop_head(q, fattest(q));
@@ -226,6 +307,7 @@ mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, uint64_t now_us, mqvpn_dgram_fq_send_f
     /* A send can make xquic call dgram_write_notify, which drains again while
      * this call still holds the head packet: the outer loop goes on anyway. */
     if (!q || !send || q->draining) return 0;
+    busy_tick(q, now_us);
     q->draining = 1;
     while (q->rr_head >= 0) {
         int i = q->rr_head;
@@ -244,7 +326,7 @@ mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, uint64_t now_us, mqvpn_dgram_fq_send_f
         }
         fq_pkt_t *h = b->head;
         if (q->max_wait_us &&
-            now_us > h->queued_us + DGRAM_FQ_STALE_WAITS * q->max_wait_us) {
+            now_us > h->queued_us + DGRAM_FQ_STALE_WAITS * q->max_wait_us + q->grace_us) {
             /* waited through a stall with nothing queued behind it to drop it:
              * too late to be worth sending */
             drop_head(q, i);
@@ -262,6 +344,7 @@ mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, uint64_t now_us, mqvpn_dgram_fq_send_f
         b->deficit -= (long)p->len;
         if (rc == 0) {
             sent++;
+            q->taken += p->len;
         } else {
             q->dropped++;
         }

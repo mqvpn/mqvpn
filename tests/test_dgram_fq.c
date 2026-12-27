@@ -441,6 +441,148 @@ test_stale_drain(void)
     mqvpn_dgram_fq_free(q);
 }
 
+/* Enqueues a packet of flow 1 at t; returns the drops it caused. */
+static int
+put_at(mqvpn_dgram_fq_t *q, uint64_t t, uint8_t seq)
+{
+    uint8_t p[PKT];
+    mk(p, 1, seq);
+    return mqvpn_dgram_fq_enqueue(q, t, 1, 1001, 0, p, PKT);
+}
+
+/* With a grace, the largest flow keeps its packets while its head has been
+ * past max_wait for less than the grace, then loses one per packet queued,
+ * as without one. */
+static void
+test_grace(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(100 * PKT, 1000, PKT);
+    mqvpn_dgram_fq_set_grace(q, 5000);
+    assert(put_at(q, 0, 0) == 0);
+    /* the head (queued at 0) is past max_wait from 1001 on: 5000 of grace */
+    for (int i = 1; i <= 5; i++)
+        assert(put_at(q, 1000 + (uint64_t)i * 1000, (uint8_t)i) == 0);
+    assert(mqvpn_dgram_fq_dropped(q) == 0);
+    /* past max_wait since 2000 (the first packet queued past it): 7000 ends the grace */
+    assert(put_at(q, 6999, 6) == 0);
+    assert(put_at(q, 7000, 7) == 1);
+    assert(put_at(q, 7000, 8) == 1);
+    assert(mqvpn_dgram_fq_dropped(q) == 2);
+    sink_t s;
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, 7000, sink_send, &s) == 7);
+    assert(s.seq[0] == 2); /* 0 and 1 went first */
+    mqvpn_dgram_fq_free(q);
+}
+
+/* A dip: the head goes past max_wait and the queue drains within the grace;
+ * nothing is dropped. */
+static void
+test_grace_dip(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(100 * PKT, 1000, PKT);
+    mqvpn_dgram_fq_set_grace(q, 5000);
+    for (int i = 0; i < 4; i++)
+        assert(put_at(q, (uint64_t)i * 1000, (uint8_t)i) == 0);
+    sink_t s;
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, 4000, sink_send, &s) == 4);
+    assert(put_at(q, 4500, 4) == 0); /* under max_wait: the stretch has ended */
+    assert(mqvpn_dgram_fq_dropped(q) == 0);
+    mqvpn_dgram_fq_free(q);
+}
+
+/* With a grace, a drain drops a packet that waited twice max_wait and the
+ * grace, and sends one that waited less. */
+static void
+test_grace_stale(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(100 * PKT, 1000, PKT);
+    mqvpn_dgram_fq_set_grace(q, 5000);
+    assert(put_at(q, 0, 0) == 0);
+    assert(put_at(q, 100, 1) == 0);
+    sink_t s;
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, 7050, sink_send, &s) == 1);
+    assert(mqvpn_dgram_fq_dropped(q) == 1);
+    assert(s.n == 1 && s.seq[0] == 1);
+    mqvpn_dgram_fq_free(q);
+}
+
+/* Takes up to `left` packets, then refuses (AGAIN). */
+static int
+take_send(void *ctx, uint32_t flow_hash, size_t stamp_off, uint8_t *frame, size_t len)
+{
+    int *left = ctx;
+    (void)flow_hash;
+    (void)stamp_off;
+    (void)frame;
+    (void)len;
+    if (*left <= 0) return MQVPN_DGRAM_FQ_AGAIN;
+    (*left)--;
+    return 0;
+}
+
+/* The paths take one packet a ms from the tunnel's queue, which holds a few
+ * of one flow's packets, for `before` ms; then the flow sends `in` packets a
+ * ms while the paths take `out`. Returns the ms, counted from that change, of
+ * the first drop for the wait, -1 when there is none in 400 ms. */
+static int
+first_wait_drop(uint64_t before, int in, int out)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new_tunnel();
+    int seq = 0, left;
+    for (int i = 0; i < 5; i++)
+        assert(put_at(q, 0, (uint8_t)seq++) == 0);
+    for (uint64_t ms = 1; ms <= before; ms++) {
+        assert(put_at(q, ms * 1000, (uint8_t)seq++) == 0);
+        left = 1;
+        mqvpn_dgram_fq_drain(q, ms * 1000, take_send, &left);
+    }
+    int at = -1;
+    for (uint64_t ms = 1; ms <= 400 && at < 0; ms++) {
+        const uint64_t t = (before + ms) * 1000;
+        for (int k = 0; k < in && at < 0; k++)
+            if (put_at(q, t, (uint8_t)seq++) > 0) at = (int)ms;
+        left = out;
+        if (out) mqvpn_dgram_fq_drain(q, t, take_send, &left);
+    }
+    mqvpn_dgram_fq_free(q);
+    return at;
+}
+
+/* The grace is for a dip of the paths. A flow that sends twice what the paths
+ * take, while they take as before, loses packets once its head is past
+ * MQVPN_DGRAM_FQ_MAX_WAIT_US and the stretch past it has been judged, long
+ * before the grace would end; when the paths stop taking, it keeps them for
+ * the grace. With too little history (packets waited 100 ms before), the
+ * overload too gets the grace. */
+static void
+test_grace_dip_only(void)
+{
+    const int g = (int)(MQVPN_DGRAM_FQ_GRACE_US / 1000);
+    int overload = first_wait_drop(600, 2, 1);
+    assert(overload > 0 && overload < g / 2);
+    assert(first_wait_drop(600, 1, 0) > g);
+    assert(first_wait_drop(100, 2, 1) > g);
+}
+
+/* The tunnel's queue: a flow's head past MQVPN_DGRAM_FQ_MAX_WAIT_US loses
+ * nothing for MQVPN_DGRAM_FQ_GRACE_US, then one packet per packet queued. */
+static void
+test_tunnel_queue(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new_tunnel();
+    const uint64_t w = MQVPN_DGRAM_FQ_MAX_WAIT_US, g = MQVPN_DGRAM_FQ_GRACE_US;
+    assert(q);
+    assert(put_at(q, 0, 0) == 0);
+    assert(put_at(q, w + 1, 1) == 0);
+    assert(put_at(q, w + 1 + g - 1, 2) == 0);
+    assert(put_at(q, w + 1 + g, 3) == 1);
+    assert(mqvpn_dgram_fq_dropped(q) == 1);
+    mqvpn_dgram_fq_free(q);
+}
+
 int
 main(void)
 {
@@ -451,6 +593,11 @@ main(void)
     RUN(test_drop_from_fattest);
     RUN(test_wait_limit);
     RUN(test_stale_drain);
+    RUN(test_grace);
+    RUN(test_grace_dip);
+    RUN(test_grace_stale);
+    RUN(test_tunnel_queue);
+    RUN(test_grace_dip_only);
     RUN(test_again_keeps_packet);
     RUN(test_failed_send_drops);
     RUN(test_flow_returns);
