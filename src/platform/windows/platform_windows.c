@@ -671,7 +671,12 @@ client_session_start(platform_win_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     ctx->killswitch_enabled = cfg->kill_switch;
     ctx->manage_routes = cfg->manage_routes;
 
-    if (cfg->n_paths == 0) {
+    /* A path without a name would have no adapter to be bound to, and the
+     * routes into the TUN would catch its packets (routing.c). */
+    int named = cfg->n_paths > 0;
+    for (int i = 0; i < cfg->n_paths; i++)
+        if (!cfg->path_ifaces[i][0]) named = 0;
+    if (!named) {
         LOG_ERR("--path is required on Windows: specify at least one adapter "
                 "FriendlyName (e.g. --path \"Ethernet\"). "
                 "Run 'Get-NetAdapter' in PowerShell to list available adapters.");

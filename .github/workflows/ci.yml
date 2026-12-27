@@ -1382,6 +1382,24 @@ jobs:
           Write-Host "ok: the whole name reached the adapter lookup and was logged as UTF-8"
           exit 0
 
+      # An empty path name is refused like a missing one: its socket would have
+      # no adapter, and the routes into the TUN would catch its packets.
+      - name: Empty path name is refused
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $cfg = Join-Path $PWD 'empty-path.json'
+          $log = Join-Path $PWD 'empty-path.log'
+          Set-Content $cfg '{"server_addr":"127.0.0.1:4433","auth_key":"ci-empty-path","insecure":true,"paths":[""]}'
+          & build/Release/mqvpn.exe --config $cfg --log-file $log
+          $rc = $LASTEXITCODE
+          Get-Content $log
+          if ($rc -ne 1) { throw "mqvpn.exe exited $rc, not 1" }
+          if (-not (Select-String -Path $log -SimpleMatch '--path is required on Windows' -Quiet)) {
+            throw "the log does not say that --path is required"
+          }
+          exit 0
+
       # For on-machine checks the runner cannot do (real certificate stores,
       # a real server). Needs wintun.dll next to it: take it from a release zip.
       - name: Upload mqvpn.exe
