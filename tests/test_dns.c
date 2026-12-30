@@ -340,7 +340,7 @@ test_restore_in_read_only_dir_empties_backup(void)
     mqvpn_dns_t dns;
     dns_on_paths(&dns, &p, "8.8.8.8");
     ASSERT_EQ_INT(mqvpn_dns_apply(&dns), 0, "apply with the backup in the dir");
-    ASSERT_EQ_INT(chmod(dir, 0555), 0, "make the dir read-only");
+    ASSERT_TRUE(chmod(dir, 0555) == 0, "make the dir read-only");
     mqvpn_dns_restore(&dns);
 
     char buf[512];
