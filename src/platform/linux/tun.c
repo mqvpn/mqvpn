@@ -89,6 +89,16 @@ tun_enable_offloads(int fd, unsigned int *flags_out)
     return 0;
 }
 
+/* A persistent TUN keeps its offloads across close and open, so without this a
+ * reader that opens it without IFF_VNET_HDR gets unfinished checksums and
+ * super-packets. */
+static void
+tun_disable_offloads(int fd)
+{
+    if (ioctl(fd, TUNSETOFFLOAD, 0UL) < 0)
+        LOG_DBG("TUNSETOFFLOAD 0: %s", strerror(errno));
+}
+
 /* Open /dev/net/tun and attach it to dev_name. With vnet set, request the
  * virtio header and enable the offloads; returns -1 if any step fails so the
  * caller can fall back to a plain TUN. */
@@ -114,7 +124,9 @@ tun_open(const char *name_buf, int vnet, struct ifreq *ifr, unsigned int *off_fl
         return -1;
     }
 
-    if (vnet && tun_enable_offloads(fd, off_flags) < 0) {
+    if (!vnet) {
+        tun_disable_offloads(fd);
+    } else if (tun_enable_offloads(fd, off_flags) < 0) {
         close(fd);
         return -1;
     }
@@ -665,6 +677,7 @@ mqvpn_tun_destroy(mqvpn_tun_t *tun)
     }
     if (tun->fd >= 0) {
         LOG_INF("TUN %s: destroying", tun->name);
+        tun_disable_offloads(tun->fd);
         close(tun->fd);
         tun->fd = -1;
     }
