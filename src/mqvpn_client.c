@@ -881,7 +881,8 @@ mqvpn_client_test_set_dgram_fq(mqvpn_client_t *c, int on)
 {
     if (!c || !c->conn) return -1;
     mqvpn_dgram_fq_free(c->conn->tx.dgram_fq);
-    c->conn->tx.dgram_fq = on ? mqvpn_dgram_fq_new_tunnel() : NULL;
+    c->conn->tx.dgram_fq =
+        on ? mqvpn_dgram_fq_new_tunnel(MQVPN_DGRAM_FQ_BACKLOG_PACKETS) : NULL;
     return on && !c->conn->tx.dgram_fq ? -1 : 0;
 }
 
@@ -3147,7 +3148,7 @@ cli_start_connection(mqvpn_client_t *c)
 
     c->conn = conn; /* ownership transfer — cleanup won't free */
 
-    conn->tx.dgram_fq = mqvpn_dgram_fq_new_tunnel();
+    conn->tx.dgram_fq = mqvpn_dgram_fq_new_tunnel(MQVPN_DGRAM_FQ_BACKLOG_PACKETS);
     if (!conn->tx.dgram_fq)
         LOG_W(c, "datagram queue alloc failed; dropping datagrams xquic cannot take");
 

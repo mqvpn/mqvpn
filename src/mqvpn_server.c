@@ -1209,7 +1209,7 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
     if (svr_send_tunnel_capsules(s, conn, h3_request) < 0) goto fail_release_ip;
 
     assert(!conn->tx.dgram_fq);
-    conn->tx.dgram_fq = mqvpn_dgram_fq_new_tunnel();
+    conn->tx.dgram_fq = mqvpn_dgram_fq_new_tunnel(MQVPN_DGRAM_FQ_BACKLOG_PACKETS);
     if (!conn->tx.dgram_fq)
         LOG_W(s, "datagram queue alloc failed; dropping datagrams xquic cannot take");
     conn->tunnel_established = 1;
