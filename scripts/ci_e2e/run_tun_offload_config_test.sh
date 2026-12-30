@@ -25,7 +25,9 @@
 #   D. as A on persistent TUNs, which keep their offloads when closed: they are
 #      off once mqvpn has stopped.
 #   E. as B on persistent TUNs whose offloads a killed mqvpn left on.
-# Each arm then pushes TCP both ways through the tunnel with iperf3, since
+#   F. a server that may not configure its persistent TUN (no CAP_NET_ADMIN)
+#      gives it back with the offloads off. No tunnel, so no TCP.
+# Arms A-E then push TCP both ways through the tunnel with iperf3, since
 # TSO reads, GRO writes and their checksum handling only show up on TCP.
 # tcpdump on the receiving TUN counts packets longer than the TUN MTU: only
 # GRO writes them, so the gro arms must see some and the others none. This
@@ -223,9 +225,10 @@ iperf3_tcp() {
     return 0
 }
 
+# Owned by root, so that root can open them without CAP_NET_ADMIN too (arm F).
 add_persistent_tuns() {
-    ip netns exec "$NS_SERVER" ip tuntap add mode tun name mqvpn0 || return 1
-    ip netns exec "$NS_CLIENT" ip tuntap add mode tun name mqvpn0 || return 1
+    ip netns exec "$NS_SERVER" ip tuntap add mode tun name mqvpn0 user root || return 1
+    ip netns exec "$NS_CLIENT" ip tuntap add mode tun name mqvpn0 user root || return 1
 }
 
 # check_tun_offloads <on|off>: checksum, TSO4 and TSO6 of the persistent TUNs.
@@ -321,6 +324,29 @@ test_arm_persistent_offload_off() {
     run_arm "persistent_offload_off" 0 0 "-C $ini" add_tuns_of_killed_mqvpn
 }
 
+test_arm_persistent_setup_failure() {
+    local log="${LOG_DIR}/setup_failure_server.log"
+    local unprivileged="${LOG_DIR}/mqvpn_without_net_admin"
+    printf '#!/bin/sh\nexec setpriv --inh-caps=-net_admin --bounding-set=-net_admin "%s" "$@"\n' \
+        "$MQVPN" >"$unprivileged"
+    chmod +x "$unprivileged"
+
+    bench_cleanup
+    bench_setup_netns
+    add_persistent_tuns || return 1
+    MQVPN="$unprivileged" bench_start_vpn_server "" "$log" || return 1
+
+    if ! grep -q "offloads: csum tso4" "$log" || ! grep -q "ioctl SIOCSIFADDR: " "$log"; then
+        echo "  FAIL: the setup did not fail after the offloads were on; tail of $log:"
+        tail -20 "$log"
+        return 1
+    fi
+    check_tun_offloads off || return 1
+    stop_and_check_sanitizer "$_BENCH_SERVER_PID" "setup failure server" "$log" \
+        || SANITIZER_FAIL=1
+    _BENCH_SERVER_PID=""
+}
+
 echo ""
 echo "================================================================"
 echo " TunOffload / TunGro config-key E2E"
@@ -332,6 +358,7 @@ run_test "Arm B — TunOffload = false: plain TUN, TCP both ways"         test_a
 run_test "Arm C — TunGro = false: offloads without gro, TCP both ways"  test_arm_gro_off
 run_test "Arm D — persistent TUN: offloads off after mqvpn stops"       test_arm_persistent
 run_test "Arm E — persistent TUN of a killed mqvpn, TunOffload = false" test_arm_persistent_offload_off
+run_test "Arm F — persistent TUN the server cannot configure"           test_arm_persistent_setup_failure
 
 echo ""
 echo "================================================================"

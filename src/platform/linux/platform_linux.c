@@ -970,9 +970,10 @@ svr_cb_tunnel_config_ready(const mqvpn_tunnel_info_t *info, void *user_ctx)
     snprintf(base_ip, sizeof(base_ip), "%d.%d.%d.%d", info->server_ip[0],
              info->server_ip[1], info->server_ip[2], info->server_ip[3]);
 
-    if (mqvpn_tun_set_addr(&sp->tun, srv_ip, base_ip, info->assigned_prefix) < 0) return;
-    if (mqvpn_tun_set_mtu(&sp->tun, info->mtu) < 0) return;
-    if (mqvpn_tun_up(&sp->tun) < 0) return;
+    if (mqvpn_tun_set_addr(&sp->tun, srv_ip, base_ip, info->assigned_prefix) < 0)
+        goto fail;
+    if (mqvpn_tun_set_mtu(&sp->tun, info->mtu) < 0) goto fail;
+    if (mqvpn_tun_up(&sp->tun) < 0) goto fail;
 
     /* IPv6 if available */
     if (info->has_v6) {
@@ -986,10 +987,13 @@ svr_cb_tunnel_config_ready(const mqvpn_tunnel_info_t *info, void *user_ctx)
 
     /* Register TUN read event */
     sp->ev_tun = event_new(sp->eb, sp->tun.fd, EV_READ | EV_PERSIST, svr_on_tun_read, sp);
-    if (sp->ev_tun) {
-        event_add(sp->ev_tun, NULL);
-        sp->tun_up = 1;
-    }
+    if (!sp->ev_tun) goto fail;
+    event_add(sp->ev_tun, NULL);
+    sp->tun_up = 1;
+    return;
+
+fail:
+    mqvpn_tun_destroy(&sp->tun);
 }
 
 static void
