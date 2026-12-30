@@ -734,6 +734,19 @@ if(BUILD_TESTING)
         target_link_libraries(test_wintun ${EVENT_LIB} ws2_32 iphlpapi ole32)
     endif()
     add_test(NAME test_wintun COMMAND test_wintun)
+    # Which routes the client installs (the test includes routing.c with the
+    # table-changing calls replaced).
+    add_executable(test_routing_win tests/test_routing_win.c src/log.c)
+    target_include_directories(test_routing_win PRIVATE
+        ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/platform/windows
+        ${WINTUN_INCLUDE_DIR})
+    if(Libevent_FOUND)
+        target_link_libraries(test_routing_win libevent::core ws2_32 iphlpapi)
+    else()
+        target_include_directories(test_routing_win PRIVATE ${EVENT_INCLUDE_DIR})
+        target_link_libraries(test_routing_win ${EVENT_LIB} ws2_32 iphlpapi)
+    endif()
+    add_test(NAME test_routing_win COMMAND test_routing_win)
     # Re-add decision shared with the POSIX path monitors (header only; own
     # checks, not assert(), so the Release CI build is fine).
     add_executable(test_path_readd tests/test_path_readd.c)
