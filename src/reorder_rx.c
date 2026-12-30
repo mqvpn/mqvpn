@@ -234,11 +234,13 @@ typedef struct mqvpn_reorder_flow {
     uint64_t last_progress_us; /* deliver/buffer/advance time (eviction) */
 
     /* ACK-direction demotion. pass_through: demoted, delivered without
-     * reordering (ring freed). classify_*: counts over the first
-     * classify_window real-traffic packets. */
+     * reordering (ring freed); expected is then the highest seq seen + 1.
+     * pass_below: seqs below it were sent while demoted and stay unordered.
+     * classify_*: counts over the current window of real-traffic packets. */
     int pass_through;
     uint16_t classify_seen;
     uint16_t classify_large;
+    uint64_t pass_below;
 
     mqvpn_reorder_stats_t stats;
     struct mqvpn_reorder_flow *next; /* hash chain */
@@ -690,6 +692,7 @@ reset_reorder_flow(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f)
     f->pass_through = 0;
     f->classify_seen = 0;
     f->classify_large = 0;
+    f->pass_below = 0;
 }
 
 /* ───────────────── ACK-direction demotion classifier ──────────────────────
@@ -697,12 +700,18 @@ reset_reorder_flow(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f)
  * Watches the first `classify_window` real-traffic packets of a flow, sized by
  * inner UDP payload so IPv4/IPv6 header sizes do not skew it. If at most
  * ack_demote_max_large_packets were large (a count, tolerating a few client
- * Initials), the flow is the ACK direction and is demoted.
+ * Initials), the flow is the ACK direction and is demoted. One more large
+ * packet makes it data at once, without waiting for the window to end.
+ *
+ * A flow can carry a download first and an upload later (an inner VPN, a reused
+ * HTTP/3 connection), so a demoted flow is judged again on each further window.
+ * A flow judged as data is not judged again.
  */
 
 typedef enum {
     CLASSIFY_UNCHANGED,
-    CLASSIFY_DEMOTED, /* caller flushes and sets pass_through */
+    CLASSIFY_ACK,  /* judged: the ACK direction */
+    CLASSIFY_DATA, /* judged: not the ACK direction */
 } classify_result;
 
 /* Inner UDP payload length of an already-parsed UDP packet; 0 if
@@ -734,8 +743,8 @@ inner_udp_payload_len(const uint8_t *pkt, uint16_t len)
     return (uint32_t)((size_t)len - l4);
 }
 
-/* Count one real-traffic packet; on the window's last packet return
- * CLASSIFY_DEMOTED if few were large. Judges only: the caller acts on it. */
+/* Count one real-traffic packet and return the verdict once there is one.
+ * Judges only: the caller acts on it. */
 static classify_result
 classify_update(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, const uint8_t *pkt,
                 uint16_t len)
@@ -744,18 +753,21 @@ classify_update(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, const uint8_t *
         return CLASSIFY_UNCHANGED; /* eval determinism: never demote */
     }
     if (f->classify_seen >= rx->cfg.classify_window) {
-        return CLASSIFY_UNCHANGED; /* already judged */
+        if (!f->pass_through) {
+            return CLASSIFY_UNCHANGED; /* already judged */
+        }
+        f->classify_seen = 0;
+        f->classify_large = 0;
     }
     f->classify_seen++;
     if (inner_udp_payload_len(pkt, len) >= rx->cfg.small_packet_threshold_bytes) {
         f->classify_large++;
     }
-    if (f->classify_seen == rx->cfg.classify_window) {
-        if (f->classify_large <= rx->cfg.ack_demote_max_large_packets) {
-            return CLASSIFY_DEMOTED; /* nearly all small → ACK direction */
-        }
+    if (f->classify_large > rx->cfg.ack_demote_max_large_packets) {
+        return CLASSIFY_DATA; /* the rest of the window cannot change it */
     }
-    return CLASSIFY_UNCHANGED;
+    return f->classify_seen == rx->cfg.classify_window ? CLASSIFY_ACK
+                                                       : CLASSIFY_UNCHANGED;
 }
 
 /* Switch an ACK-direction flow to pass-through in the same seq space:
@@ -933,6 +945,12 @@ process_reorder_packet(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t
         return deliver_in_order(rx, f, pkt, len, now_us);
     }
 
+    if (seq < f->pass_below) { /* passed through before the demotion ended */
+        deliver_pkt(rx, pkt, len, f, now_us, now_us);
+        f->last_progress_us = now_us;
+        return REORDER_DELIVERED;
+    }
+
     if (seq < f->expected) { /* late */
         f->stats.too_late_drop_count++;
         return REORDER_DROPPED_LATE; /* last_progress NOT updated */
@@ -949,8 +967,8 @@ process_reorder_packet(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t
     return buffer_admit(rx, f, seq, pkt, len, now_us);
 }
 
-/* Dispatch, in order: 1. FLOW_RESET, 2. pass-through, 3. reorder,
- * 4. classify and demote. */
+/* Dispatch, in order: 1. FLOW_RESET, 2. pass-through (until the flow carries
+ * data), 3. reorder, 4. classify and demote. */
 static void
 on_reordered(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq, uint8_t flags,
              const uint8_t *pkt, uint16_t len, uint64_t now_us)
@@ -975,11 +993,20 @@ on_reordered(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq, uint
         }
     }
 
-    /* 2. Demoted flow (mode B): deliver without looking at seq. After
-     *    step 1 so a reset can un-demote it. */
+    /* 2. Demoted flow (mode B): deliver whatever the seq. After step 1 so a
+     *    reset can un-demote it. Data ends the demotion; packets already sent
+     *    may still be on a slower path, so ordering starts above the highest
+     *    seq seen. */
     if (f->pass_through) {
         deliver_pkt(rx, pkt, len, f, now_us, now_us);
         f->last_progress_us = now_us;
+        if (seq >= f->expected) {
+            f->expected = seq + 1;
+        }
+        if (classify_update(rx, f, pkt, len) == CLASSIFY_DATA) {
+            f->pass_through = 0;
+            f->pass_below = f->expected;
+        }
         return;
     }
 
@@ -989,7 +1016,7 @@ on_reordered(mqvpn_reorder_rx_t *rx, mqvpn_reorder_flow_t *f, uint64_t seq, uint
      *    traffic and do not feed the classifier. */
     if (res == REORDER_DELIVERED || res == REORDER_BUFFERED ||
         res == REORDER_DROPPED_LATE) {
-        if (classify_update(rx, f, pkt, len) == CLASSIFY_DEMOTED) {
+        if (classify_update(rx, f, pkt, len) == CLASSIFY_ACK) {
             flush_buffer_for_demote(rx, f, now_us);
             f->pass_through = 1;
             f->stats.ack_demote_count++;

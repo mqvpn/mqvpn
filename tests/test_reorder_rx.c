@@ -1759,6 +1759,133 @@ test_rx_passthrough_B_undemote_on_reset(void)
     mqvpn_reorder_rx_free(rx);
 }
 
+/* Feed one packet of the test flow with `payload` bytes of inner UDP payload. */
+static void
+feed_sized(mqvpn_reorder_rx_t *rx, uint8_t flags, uint64_t seq, uint16_t tag,
+           size_t payload, uint64_t now_us)
+{
+    uint8_t buf[2048];
+    size_t n = build_reorder_dgram(buf, flags, seq, tag, 5000, 443, payload);
+    mqvpn_reorder_rx_on_packet(rx, buf, n, now_us);
+}
+
+static void
+test_rx_demoted_flow_reorders_data_again(void)
+{
+    /* One UDP flow can carry a download first and an upload later (an inner VPN,
+     * a reused HTTP/3 connection). The ACKs of the download demote it; the
+     * upload must be put in order again. */
+    recorder_t rec = {0};
+    mqvpn_reorder_config_t c = rx_cfg_demote(6, 1);
+    mqvpn_reorder_rx_t *rx = mqvpn_reorder_rx_new(&c, 0x1, mock_deliver, &rec);
+    uint64_t seq = 0;
+
+    for (; seq < 6; seq++)
+        feed_sized(rx, 0, seq, (uint16_t)seq, 50, seq + 1);
+    mqvpn_reorder_flow_t *f = only_flow(rx);
+    ASSERT_TRUE(f->pass_through, "demoted by the ACKs");
+
+    feed_sized(rx, 0, seq, (uint16_t)seq, 1200, seq + 1);
+    seq++;
+    ASSERT_TRUE(f->pass_through, "one large packet is tolerated");
+    feed_sized(rx, 0, seq, (uint16_t)seq, 1200, seq + 1);
+    ASSERT_TRUE(!f->pass_through, "the second ends the demotion, mid-window");
+    ASSERT_EQ_INT(rec.n, 8, "nothing held up to here");
+
+    feed_sized(rx, 0, 9, 9, 1200, 20);
+    ASSERT_EQ_INT(rec.n, 8, "seq 9 waits for seq 8");
+    feed_sized(rx, 0, 8, 8, 1200, 21);
+    ASSERT_EQ_INT(rec.n, 10, "seq 8 releases seq 9");
+    ASSERT_EQ_INT(rec.tags[8], 8, "seq 8 first");
+    ASSERT_EQ_INT(rec.tags[9], 9, "then seq 9");
+    ASSERT_EQ_INT(f->stats.gap_filled_count, 1, "one gap, filled");
+
+    for (seq = 10; seq < 18; seq++)
+        feed_sized(rx, 0, seq, (uint16_t)seq, 50, seq + 20);
+    ASSERT_TRUE(!f->pass_through, "judged as data once, not demoted again");
+    ASSERT_TRUE(invariant_holds(rx), "invariant after reordering again");
+    ASSERT_TRUE(accounting_holds_full(f), "accounting after reordering again");
+    mqvpn_reorder_rx_free(rx);
+}
+
+static void
+test_rx_demoted_flow_drops_nothing_when_it_reorders_again(void)
+{
+    /* When the demotion ends, packets sent earlier are still on the slower
+     * path. They were sent to be passed through, so they are neither dropped as
+     * late nor waited for. */
+    recorder_t rec = {0};
+    mqvpn_reorder_config_t c = rx_cfg_demote(4, 1);
+    mqvpn_reorder_rx_t *rx = mqvpn_reorder_rx_new(&c, 0x1, mock_deliver, &rec);
+
+    for (uint64_t s = 0; s < 4; s++)
+        feed_sized(rx, 0, s, (uint16_t)s, 50, s + 1);
+    mqvpn_reorder_flow_t *f = only_flow(rx);
+
+    /* The demotion ends on seq 6, after seq 7 already came out. */
+    feed_sized(rx, 0, 7, 7, 1200, 10);
+    feed_sized(rx, 0, 6, 6, 1200, 11);
+    ASSERT_TRUE(!f->pass_through, "data ends the demotion");
+    ASSERT_EQ_INT(rec.n, 6, "both delivered on arrival");
+
+    feed_sized(rx, 0, 8, 8, 1200, 20);
+    ASSERT_EQ_INT(rec.n, 7, "seq 8 follows the highest seq seen, no wait");
+    feed_sized(rx, 0, 5, 5, 1200, 21);
+    feed_sized(rx, 0, 4, 4, 1200, 22);
+    ASSERT_EQ_INT(rec.n, 9, "the two stragglers are delivered");
+    ASSERT_EQ_INT(f->stats.too_late_drop_count, 0, "none dropped as late");
+    ASSERT_EQ_INT(f->stats.gap_count, 0, "none waited for");
+
+    feed_sized(rx, 0, 8, 99, 1200, 23);
+    ASSERT_EQ_INT(rec.n, 9, "a packet sent after the switch can still be late");
+    ASSERT_EQ_INT(f->stats.too_late_drop_count, 1, "and counts as late");
+    ASSERT_TRUE(invariant_holds(rx), "invariant after the stragglers");
+    mqvpn_reorder_rx_free(rx);
+}
+
+static void
+test_rx_demoted_ack_flow_stays_demoted(void)
+{
+    /* Each window is judged alone: the odd large packet among the ACKs of a
+     * long download must not add up. */
+    recorder_t rec = {0};
+    mqvpn_reorder_config_t c = rx_cfg_demote(4, 1);
+    mqvpn_reorder_rx_t *rx = mqvpn_reorder_rx_new(&c, 0x1, mock_deliver, &rec);
+
+    for (uint64_t s = 0; s < 40; s++)
+        feed_sized(rx, 0, s, (uint16_t)s, s % 4 == 3 ? 1200 : 50, s + 1);
+    mqvpn_reorder_flow_t *f = only_flow(rx);
+    ASSERT_TRUE(f->pass_through, "still demoted");
+    ASSERT_EQ_INT(f->stats.ack_demote_count, 1, "one demotion, not one per window");
+    feed_sized(rx, 0, 45, 45, 50, 50);
+    ASSERT_EQ_INT(rec.tags[rec.n - 1], 45, "ACKs are not held behind a gap");
+    mqvpn_reorder_rx_free(rx);
+}
+
+static void
+test_rx_reset_after_demotion_ended_orders_new_epoch(void)
+{
+    /* The new epoch starts below the seqs the old one passed through; its late
+     * packets are late again. */
+    recorder_t rec = {0};
+    mqvpn_reorder_config_t c = rx_cfg_demote(4, 1);
+    c.reset_idle_grace_ms = 10000;
+    mqvpn_reorder_rx_t *rx = mqvpn_reorder_rx_new(&c, 0x1, mock_deliver, &rec);
+
+    for (uint64_t s = 1000; s < 1008; s++)
+        feed_sized(rx, 0, s, (uint16_t)s, s < 1004 ? 50 : 1200, 1000000 + s);
+    mqvpn_reorder_flow_t *f = only_flow(rx);
+    ASSERT_TRUE(!f->pass_through, "demotion ended before the reset");
+
+    uint64_t later = 1000000 + 20000000ULL;
+    feed_sized(rx, MQVPN_REORDER_FLAG_RESET, 1, 1, 1200, later);
+    int before = rec.n;
+    feed_sized(rx, 0, 0, 0, 1200, later + 1);
+    ASSERT_EQ_INT(rec.n, before, "seq 0 is late in the new epoch");
+    ASSERT_EQ_INT(f->stats.too_late_drop_count, 1, "counted as late");
+    mqvpn_reorder_rx_free(rx);
+}
+
 static void
 test_rx_eval_force_no_demotion(void)
 {
@@ -2515,6 +2642,10 @@ main(void)
     test_rx_demote_current_ahead_order();
     test_rx_passthrough_A_no_state();
     test_rx_passthrough_B_undemote_on_reset();
+    test_rx_demoted_flow_reorders_data_again();
+    test_rx_demoted_flow_drops_nothing_when_it_reorders_again();
+    test_rx_demoted_ack_flow_stays_demoted();
+    test_rx_reset_after_demotion_ended_orders_new_epoch();
     test_rx_eval_force_no_demotion();
 
     /* per-rule wait/cap resolution + per-flow zero-wait */
