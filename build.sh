@@ -63,31 +63,28 @@ echo "=== Building BoringSSL ==="
 source "$SCRIPT_DIR/scripts/bssl_build_guard.sh"
 bssl_guard_build_dir "$BSSL_DIR" "$BSSL_BUILD"
 mkdir -p "$BSSL_BUILD"
+# A build dir configured without a Rel* build type (the prefix BoringSSL's
+# own CMakeLists tests to decide whether the build is an optimized one)
+# starts over.
+if [ -f "$BSSL_BUILD/CMakeCache.txt" ] \
+   && ! grep -qiE '^CMAKE_BUILD_TYPE:STRING=Rel' "$BSSL_BUILD/CMakeCache.txt"; then
+    echo "BoringSSL build dir was configured without CMAKE_BUILD_TYPE=Release — reconfiguring"
+    rm -rf "$BSSL_BUILD"
+    mkdir -p "$BSSL_BUILD"
+fi
+# Each of the three steps configures on every run: it costs little on an
+# existing tree, and a configure skipped because CMakeCache.txt exists would
+# not retry one that failed, as CMake writes the cache anyway.
 # CMAKE_BUILD_TYPE is mandatory: BoringSSL's CMakeLists sets no default, so
 # omitting it compiles the whole library at -O0 with asserts live, and its
 # `NOT CMAKE_BUILD_TYPE MATCHES "rel"` guard additionally defines
 # BORINGSSL_DISPATCH_TEST (CPU-dispatch test instrumentation). Measured cost
 # of the omission: ~21% VPN throughput and ~7x on X25519.
-if [ ! -f "$BSSL_BUILD/CMakeCache.txt" ]; then
-    cmake -S "$BSSL_DIR" -B "$BSSL_BUILD" \
-        -DBUILD_SHARED_LIBS=0 \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_C_FLAGS="-fPIC" \
-        -DCMAKE_CXX_FLAGS="-fPIC"
-elif ! grep -qiE '^CMAKE_BUILD_TYPE:STRING=Rel' "$BSSL_BUILD/CMakeCache.txt"; then
-    # A build dir configured before that flag existed would silently keep its
-    # -O0 objects, since the configure above is skipped once a cache exists.
-    # Any Rel* type is left alone — that is the same prefix BoringSSL's own
-    # CMakeLists tests to decide whether the build is an optimized one.
-    echo "BoringSSL build dir was configured without CMAKE_BUILD_TYPE=Release — reconfiguring"
-    rm -rf "$BSSL_BUILD"
-    mkdir -p "$BSSL_BUILD"
-    cmake -S "$BSSL_DIR" -B "$BSSL_BUILD" \
-        -DBUILD_SHARED_LIBS=0 \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_C_FLAGS="-fPIC" \
-        -DCMAKE_CXX_FLAGS="-fPIC"
-fi
+cmake -S "$BSSL_DIR" -B "$BSSL_BUILD" \
+    -DBUILD_SHARED_LIBS=0 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS="-fPIC" \
+    -DCMAKE_CXX_FLAGS="-fPIC"
 make -C "$BSSL_BUILD" -j"$NPROC" ssl crypto
 bssl_stamp_build_dir "$BSSL_DIR" "$BSSL_BUILD"
 
@@ -100,8 +97,11 @@ echo "=== Building xquic ==="
 mkdir -p "$XQUIC_BUILD"
 # The xquic feature flags, shared with CI.
 XQUIC_FLAGS=$(cat "$SCRIPT_DIR/scripts/xquic-cmake-flags")
-# Re-configure if cache is missing OR if a prior configure lacks one of the
-# XQC_ENABLE_* flags (older checkouts built xquic with fewer).
+# Start over if a prior configure lacks one of the XQC_ENABLE_* flags (older
+# checkouts built xquic with fewer). Configuring every time matters here as
+# well: include/xquic/xqc_configure.h is generated in the source tree, and a
+# configure of another build of it, such as scripts/build_android.sh's,
+# rewrites that header with its own flags.
 xquic_cache_has_flags() {
     local f
     for f in $XQUIC_FLAGS; do
@@ -114,33 +114,25 @@ xquic_cache_has_flags() {
     done
     return 0
 }
-NEED_CONFIGURE=0
-if [ ! -f "$XQUIC_BUILD/CMakeCache.txt" ]; then
-    NEED_CONFIGURE=1
-elif ! xquic_cache_has_flags; then
+if [ -f "$XQUIC_BUILD/CMakeCache.txt" ] && ! xquic_cache_has_flags; then
     echo "  Existing xquic build lacks required flags — wiping and reconfiguring"
     rm -rf "$XQUIC_BUILD"
     mkdir -p "$XQUIC_BUILD"
-    NEED_CONFIGURE=1
 fi
-if [ "$NEED_CONFIGURE" -eq 1 ]; then
-    # shellcheck disable=SC2086 # one flag per word
-    cmake -S "$XQUIC_DIR" -B "$XQUIC_BUILD" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DSSL_PATH="$BSSL_DIR" \
-        $XQUIC_FLAGS
-fi
+# shellcheck disable=SC2086 # one flag per word
+cmake -S "$XQUIC_DIR" -B "$XQUIC_BUILD" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DSSL_PATH="$BSSL_DIR" \
+    $XQUIC_FLAGS
 make -C "$XQUIC_BUILD" -j"$NPROC"
 
 # ---------- 3. mqvpn ----------
 
 echo "=== Building mqvpn ==="
 mkdir -p "$SCRIPT_DIR/build"
-if [ ! -f "$SCRIPT_DIR/build/CMakeCache.txt" ]; then
-    cmake -S "$SCRIPT_DIR" -B "$SCRIPT_DIR/build" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DXQUIC_BUILD_DIR="$XQUIC_BUILD"
-fi
+cmake -S "$SCRIPT_DIR" -B "$SCRIPT_DIR/build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DXQUIC_BUILD_DIR="$XQUIC_BUILD"
 make -C "$SCRIPT_DIR/build" -j"$NPROC"
 
 # ---------- Done ----------
