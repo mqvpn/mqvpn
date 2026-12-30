@@ -120,7 +120,9 @@ cb_tunnel_config_ready(const mqvpn_tunnel_info_t *info, void *user_ctx)
         p->has_v6 = 1;
         char v6str[INET6_ADDRSTRLEN];
         inet_ntop(AF_INET6, info->assigned_ip6, v6str, sizeof(v6str));
-        if (mqvpn_tun_set_addr6(&p->tun, v6str, info->assigned_prefix6) < 0)
+        /* The kernel could send from another address, and the library drops
+         * what does not come from the assigned one. */
+        if (mqvpn_tun_set_only_addr6(&p->tun, v6str, info->assigned_prefix6) < 0)
             LOG_WRN("failed to set IPv6 address on TUN (continuing IPv4-only)");
     }
 

@@ -6,6 +6,7 @@
 #include "log.h"
 
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <unistd.h>
 #include <string.h>
 #include <errno.h>
@@ -357,12 +358,13 @@ tun_ifindex(const char *ifname)
 }
 
 /*
- * Add an IPv6 address with RTM_NEWADDR, as `ip addr add` does. A TUN
- * (ARPHRD_NONE) has no inet6_dev at registration, so ioctl(SIOCSIFADDR)
- * silently fails; RTM_NEWADDR creates it.
+ * Set an IPv6 address with RTM_NEWADDR, as `ip addr replace` does, or delete
+ * it with RTM_DELADDR. A TUN (ARPHRD_NONE) has no inet6_dev at registration,
+ * so ioctl(SIOCSIFADDR) silently fails; RTM_NEWADDR creates it.
  */
 static int
-tun_netlink_add_addr6(unsigned int ifindex, const struct in6_addr *addr, int prefix_len)
+tun_netlink_addr6(int type, unsigned int ifindex, const struct in6_addr *addr,
+                  int prefix_len)
 {
     int fd = socket(AF_NETLINK, SOCK_DGRAM, NETLINK_ROUTE);
     if (fd < 0) {
@@ -393,8 +395,9 @@ tun_netlink_add_addr6(unsigned int ifindex, const struct in6_addr *addr, int pre
 
     memset(&req, 0, sizeof(req));
     req.nlh.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifaddrmsg));
-    req.nlh.nlmsg_type = RTM_NEWADDR;
-    req.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
+    req.nlh.nlmsg_type = (uint16_t)type;
+    req.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+    if (type == RTM_NEWADDR) req.nlh.nlmsg_flags |= NLM_F_CREATE | NLM_F_REPLACE;
     req.nlh.nlmsg_seq = 1;
 
     req.ifa.ifa_family = AF_INET6;
@@ -418,7 +421,7 @@ tun_netlink_add_addr6(unsigned int ifindex, const struct in6_addr *addr, int pre
 
     /* Send */
     if (send(fd, &req, req.nlh.nlmsg_len, 0) < 0) {
-        LOG_ERR("send(netlink RTM_NEWADDR): %s", strerror(errno));
+        LOG_ERR("send(netlink): %s", strerror(errno));
         close(fd);
         return -1;
     }
@@ -447,8 +450,51 @@ tun_netlink_add_addr6(unsigned int ifindex, const struct in6_addr *addr, int pre
     return -1;
 }
 
-int
-mqvpn_tun_set_addr6(mqvpn_tun_t *tun, const char *addr6_str, int prefix_len)
+/*
+ * Remove IPv6 addresses the TUN already has: addr with another prefix length,
+ * which RTM_NEWADDR would not change, and with only = 1 also all others that
+ * are not link-local.
+ */
+static void
+tun_remove_addr6(const mqvpn_tun_t *tun, unsigned int ifindex,
+                 const struct in6_addr *addr, int prefix_len, int only)
+{
+    struct ifaddrs *list;
+    if (getifaddrs(&list) < 0) {
+        LOG_WRN("TUN %s: getifaddrs: %s", tun->name, strerror(errno));
+        return;
+    }
+
+    for (const struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET6 ||
+            strcmp(ifa->ifa_name, tun->name) != 0)
+            continue;
+        const struct sockaddr_in6 *s6 =
+            (const struct sockaddr_in6 *)(const void *)ifa->ifa_addr;
+        const struct sockaddr_in6 *mask =
+            (const struct sockaddr_in6 *)(const void *)ifa->ifa_netmask;
+        const struct in6_addr *old = &s6->sin6_addr;
+        int len = 0;
+        while (len < 128 && (mask->sin6_addr.s6_addr[len / 8] & (0x80 >> (len % 8))))
+            len++;
+
+        int keep = IN6_ARE_ADDR_EQUAL(old, addr) ? len == prefix_len
+                                                 : !only || IN6_IS_ADDR_LINKLOCAL(old);
+        if (keep) continue;
+
+        char str[INET6_ADDRSTRLEN];
+        inet_ntop(AF_INET6, old, str, sizeof(str));
+        if (tun_netlink_addr6(RTM_DELADDR, ifindex, old, len) < 0)
+            LOG_WRN("TUN %s: cannot remove IPv6 addr=%s/%d: %s", tun->name, str, len,
+                    strerror(errno));
+        else
+            LOG_INF("TUN %s: removed IPv6 addr=%s/%d", tun->name, str, len);
+    }
+    freeifaddrs(list);
+}
+
+static int
+tun_set_addr6(mqvpn_tun_t *tun, const char *addr6_str, int prefix_len, int only)
 {
     struct in6_addr addr;
     if (inet_pton(AF_INET6, addr6_str, &addr) != 1) {
@@ -471,8 +517,10 @@ mqvpn_tun_set_addr6(mqvpn_tun_t *tun, const char *addr6_str, int prefix_len)
     snprintf(path, sizeof(path), "/proc/sys/net/ipv6/conf/%s/disable_ipv6", tun->name);
     tun_write_proc(path, "0");
 
+    tun_remove_addr6(tun, ifindex, &addr, prefix_len, only);
+
     /* Try to add the address via netlink */
-    int rc = tun_netlink_add_addr6(ifindex, &addr, prefix_len);
+    int rc = tun_netlink_addr6(RTM_NEWADDR, ifindex, &addr, prefix_len);
     if (rc == 0) goto done;
 
     /*
@@ -488,7 +536,7 @@ mqvpn_tun_set_addr6(mqvpn_tun_t *tun, const char *addr6_str, int prefix_len)
             return -1;
         }
 
-        rc = tun_netlink_add_addr6(ifindex, &addr, prefix_len);
+        rc = tun_netlink_addr6(RTM_NEWADDR, ifindex, &addr, prefix_len);
         if (rc == 0) goto done;
     }
 
@@ -501,6 +549,18 @@ done:
     tun->has_v6 = 1;
     LOG_INF("TUN %s: IPv6 addr=%s/%d", tun->name, addr6_str, prefix_len);
     return 0;
+}
+
+int
+mqvpn_tun_set_addr6(mqvpn_tun_t *tun, const char *addr6_str, int prefix_len)
+{
+    return tun_set_addr6(tun, addr6_str, prefix_len, 0);
+}
+
+int
+mqvpn_tun_set_only_addr6(mqvpn_tun_t *tun, const char *addr6_str, int prefix_len)
+{
+    return tun_set_addr6(tun, addr6_str, prefix_len, 1);
 }
 
 /*
