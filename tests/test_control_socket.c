@@ -1178,10 +1178,12 @@ test_stalled_reader_times_out(void)
     ctrl_socket_t *cs = reply_fixture(&eb, &cfd);
     if (!cs) return;
 
-    event_base_loop(eb, EVLOOP_NONBLOCK); /* reads the request, sends what fits */
-    CHECK(cs->n_conns == 1);              /* the rest waits for the client */
+    /* Before the loop: libevent counts the timeout from the start of the pass
+     * that adds it, and building the reply in that pass is slow under MSan. */
     struct timeval t0, t1;
     gettimeofday(&t0, NULL);
+    event_base_loop(eb, EVLOOP_NONBLOCK); /* reads the request, sends what fits */
+    CHECK(cs->n_conns == 1);              /* the rest waits for the client */
     for (int i = 0; i < 50 && cs->n_conns; i++)
         event_base_loop(eb, EVLOOP_ONCE); /* blocks until the write timeout */
     gettimeofday(&t1, NULL);
