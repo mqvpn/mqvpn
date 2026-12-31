@@ -68,11 +68,13 @@ int svr_auth_required(const mqvpn_server_t *s);
 /* Credential check shared by every authenticated request type. Constant-
  * time over the global PSK and ALL configured users regardless of early
  * match. Returns 0 and writes the matched identity ("(global)" or the user
- * name) into out_username on success; -1 on failure. Precondition: caller
- * has already determined auth is required (svr_auth_required) — with no
- * credentials configured this always returns -1. */
+ * name) into out_username on success; -1 on failure. *out_named (may be
+ * NULL) is 1 when a user's key matched, 0 for the global PSK: a user may
+ * also be named "(global)". Precondition: caller has already determined
+ * auth is required (svr_auth_required) — with no credentials configured
+ * this always returns -1. */
 int svr_auth_check(const mqvpn_server_t *s, const char *auth_token, size_t auth_token_len,
-                   char *out_username, size_t username_cap);
+                   char *out_username, size_t username_cap, int *out_named);
 
 /* Egress ACL snapshot for the connect-tcp destination check. *allow and
  * *deny point into the server's config (server lifetime; do not free).

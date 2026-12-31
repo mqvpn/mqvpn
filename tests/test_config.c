@@ -2628,6 +2628,39 @@ test_advanced_tun_offload(void)
     ASSERT_EQ_INT(cfg.tun_gro, 0, "json tun_gro=false");
 }
 
+static void
+test_advanced_tun_tx_queue_len(void)
+{
+    mqvpn_file_config_t cfg;
+    mqvpn_config_defaults(&cfg);
+    ASSERT_EQ_INT(cfg.tun_tx_queue_len, 0, "tun_tx_queue_len default 0 (absent)");
+
+    char *p = write_tmp("[Advanced]\nTunTxQueueLen = 64\n");
+    mqvpn_config_defaults(&cfg);
+    ASSERT_EQ_INT(mqvpn_config_load(&cfg, p), 0, "advanced ini load ok");
+    unlink(p);
+    ASSERT_EQ_INT(cfg.tun_tx_queue_len, 64, "ini TunTxQueueLen=64");
+
+    p = write_tmp("{\"advanced\": {\"tun_tx_queue_len\": 65535}}");
+    mqvpn_config_defaults(&cfg);
+    ASSERT_EQ_INT(mqvpn_config_load(&cfg, p), 0, "advanced json load ok");
+    unlink(p);
+    ASSERT_EQ_INT(cfg.tun_tx_queue_len, 65535, "json tun_tx_queue_len=65535 (max)");
+
+    /* Above the u16 range: a warning, and the kernel's default stays. */
+    p = write_tmp("[Advanced]\nTunTxQueueLen = 65536\n");
+    mqvpn_config_defaults(&cfg);
+    ASSERT_EQ_INT(mqvpn_config_load(&cfg, p), 0, "over-max ini warns, load rc 0");
+    unlink(p);
+    ASSERT_EQ_INT(cfg.tun_tx_queue_len, 0, "over-max ini rejected → default 0");
+
+    p = write_tmp("{\"advanced\": {\"tun_tx_queue_len\": -1}}");
+    mqvpn_config_defaults(&cfg);
+    ASSERT_EQ_INT(mqvpn_config_load(&cfg, p), 0, "negative json warns, load rc 0");
+    unlink(p);
+    ASSERT_EQ_INT(cfg.tun_tx_queue_len, 0, "negative json rejected → default 0");
+}
+
 /* ── [Hybrid] EgressAllow/EgressDeny lists + TcpConnectTimeoutSec ───────── */
 
 static void
@@ -3007,7 +3040,8 @@ test_ini_json_scalar_parity(void)
                       "UdpGso = false\n"
                       "UdpGro = false\n"
                       "TunOffload = false\n"
-                      "TunGro = false\n";
+                      "TunGro = false\n"
+                      "TunTxQueueLen = 64\n";
     /* NOTE: [Auth] Key is INI-only dual-write (auth_key + server_auth_key);
      * mirror it in JSON by setting BOTH json keys to the same value. */
     const char *ini_auth_extra = "[Auth]\nKey = parity-secret\n";
@@ -3080,7 +3114,8 @@ test_ini_json_scalar_parity(void)
                        "\"udp_gso\":false,"
                        "\"udp_gro\":false,"
                        "\"tun_offload\":false,"
-                       "\"tun_gro\":false"
+                       "\"tun_gro\":false,"
+                       "\"tun_tx_queue_len\":64"
                        "}"
                        "}";
 
@@ -3174,6 +3209,8 @@ test_ini_json_scalar_parity(void)
     ASSERT_EQ_INT(a.udp_gro, b.udp_gro, "parity advanced udp_gro");
     ASSERT_EQ_INT(a.tun_offload, b.tun_offload, "parity advanced tun_offload");
     ASSERT_EQ_INT(a.tun_gro, b.tun_gro, "parity advanced tun_gro");
+    ASSERT_EQ_INT(a.tun_tx_queue_len, b.tun_tx_queue_len,
+                  "parity advanced tun_tx_queue_len");
 
     /* Non-default guards: prove these asserts pass because the value was
      * actually parsed, not because it silently failed to parse on BOTH
@@ -3208,6 +3245,8 @@ test_ini_json_scalar_parity(void)
     ASSERT_EQ_INT(a.udp_gro, 0, "parity advanced udp_gro is non-default");
     ASSERT_EQ_INT(a.tun_offload, 0, "parity advanced tun_offload is non-default");
     ASSERT_EQ_INT(a.tun_gro, 0, "parity advanced tun_gro is non-default");
+    ASSERT_EQ_INT(a.tun_tx_queue_len, 64,
+                  "parity advanced tun_tx_queue_len is non-default");
 
     /* Both structs were memset by mqvpn_config_defaults → padding is zero
      * → whole-struct compare is deterministic. */
@@ -3620,6 +3659,7 @@ main(void)
     test_advanced_udp_gso();
     test_advanced_udp_gro();
     test_advanced_tun_offload();
+    test_advanced_tun_tx_queue_len();
     test_hybrid_egress_acl_ini();
     test_hybrid_egress_acl_ini_invalid_ignored();
     test_hybrid_egress_acl_ini_v6();

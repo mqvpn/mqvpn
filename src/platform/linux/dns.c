@@ -148,6 +148,19 @@ resolv_is_leftover(const mqvpn_dns_t *dns)
            stat(dns->backup_path, &bs) == 0 && bs.st_size > 0;
 }
 
+/* Drop the backup once resolv.conf holds the user's file again. Unlinking
+ * needs a writable parent directory, which a sandboxed unit lacks (the
+ * systemd units' ProtectSystem=strict, with the backup bind-mounted by
+ * ReadWritePaths=): then empty it, which leaves no backup either, since an
+ * empty backup proves nothing (resolv_is_leftover). */
+static void
+dns_backup_discard(const mqvpn_dns_t *dns)
+{
+    if (unlink(dns->backup_path) == 0 || errno == ENOENT) return;
+    if (truncate(dns->backup_path, 0) != 0)
+        LOG_WRN("dns: cannot remove or empty %s: %m", dns->backup_path);
+}
+
 /* Take the lock that marks a running instance as the owner of resolv.conf.
  * The kernel drops it when the process dies, so holding it proves no other
  * instance is alive. It is held on the backup file, the one place every
@@ -286,7 +299,7 @@ mqvpn_dns_restore(mqvpn_dns_t *dns)
     if (dns->restore_failed) {
         LOG_ERR("dns: failed to restore %s from %s", dns->resolv_path, dns->backup_path);
     } else {
-        unlink(dns->backup_path);
+        dns_backup_discard(dns);
         LOG_INF("dns: restored %s", dns->resolv_path);
     }
 
@@ -324,7 +337,7 @@ mqvpn_dns_restore_stale(mqvpn_dns_t *dns)
     if (copy_file(dns->backup_path, dns->resolv_path) < 0) {
         LOG_ERR("dns: failed to restore from stale backup");
     } else {
-        unlink(dns->backup_path);
+        dns_backup_discard(dns);
         LOG_INF("dns: restored %s from stale backup", dns->resolv_path);
     }
     dns_lock_release(dns);

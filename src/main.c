@@ -882,6 +882,8 @@ build_client_cfg(const mqvpn_file_config_t *f, const struct eff_settings *eff,
         /* [Advanced] TunOffload / TunGro; default 1. Linux only. */
         .tun_offload = f->tun_offload,
         .tun_gro = f->tun_gro,
+        /* [Advanced] TunTxQueueLen; 0 = the kernel's. Linux only. */
+        .tun_tx_queue_len = f->tun_tx_queue_len,
     };
     memcpy(cfg->redundant_ports, eff->redundant_ports,
            (size_t)eff->n_redundant_ports * sizeof(eff->redundant_ports[0]));
@@ -1207,6 +1209,8 @@ build_server_cfg(const mqvpn_file_config_t *f, const struct eff_settings *eff,
         /* [Advanced] TunOffload / TunGro; default 1. Linux only. */
         .tun_offload = f->tun_offload,
         .tun_gro = f->tun_gro,
+        /* [Advanced] TunTxQueueLen; 0 = the kernel's. Linux only. */
+        .tun_tx_queue_len = f->tun_tx_queue_len,
     };
 }
 

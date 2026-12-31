@@ -102,6 +102,9 @@ cb_tunnel_config_ready(const mqvpn_tunnel_info_t *info, void *user_ctx)
         LOG_ERR("TUN create failed");
         goto fail;
     }
+    /* A failure leaves the kernel's queue length; the tunnel works either way. */
+    if (p->tun_tx_queue_len > 0)
+        (void)mqvpn_tun_set_tx_queue_len(&p->tun, p->tun_tx_queue_len);
 
     /* Set IPv4 address */
     char local_ip[INET_ADDRSTRLEN];
@@ -508,6 +511,7 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     ctx->udp_gso = cfg->udp_gso;
     ctx->tun_offload = cfg->tun_offload;
     ctx->tun_gro = cfg->tun_gro;
+    ctx->tun_tx_queue_len = cfg->tun_tx_queue_len;
 
     /* Pre-set TUN name (save to tun_name_cfg too — survives TUN destroy/recreate) */
     if (cfg->tun_name) {
@@ -885,8 +889,9 @@ typedef struct server_platform_ctx_s {
     mqvpn_stop_signals_t stop_signals;
     mqvpn_tun_t tun;
     int tun_up;
-    int tun_offload; /* [Advanced] TunOffload */
-    int tun_gro;     /* [Advanced] TunGro */
+    int tun_offload;      /* [Advanced] TunOffload */
+    int tun_gro;          /* [Advanced] TunGro */
+    int tun_tx_queue_len; /* [Advanced] TunTxQueueLen; 0 = the kernel's */
     int udp_fd;
     /* mqvpn_bind_posix server transport over udp_fd; owned by the library
      * after set_transport (finalised inside mqvpn_server_destroy). */
@@ -962,6 +967,8 @@ svr_cb_tunnel_config_ready(const mqvpn_tunnel_info_t *info, void *user_ctx)
         LOG_ERR("TUN create failed");
         return;
     }
+    if (sp->tun_tx_queue_len > 0)
+        (void)mqvpn_tun_set_tx_queue_len(&sp->tun, sp->tun_tx_queue_len);
 
     /* Set IPv4 address — server gets assigned_ip (the .1 address) */
     char srv_ip[INET_ADDRSTRLEN], base_ip[INET_ADDRSTRLEN];
@@ -1267,6 +1274,7 @@ linux_platform_run_server(const mqvpn_server_cfg_t *cfg)
     sp.udp_fd = -1;
     sp.tun_offload = cfg->tun_offload;
     sp.tun_gro = cfg->tun_gro;
+    sp.tun_tx_queue_len = cfg->tun_tx_queue_len;
 
     if (cfg->tun_name) snprintf(sp.tun.name, sizeof(sp.tun.name), "%s", cfg->tun_name);
 

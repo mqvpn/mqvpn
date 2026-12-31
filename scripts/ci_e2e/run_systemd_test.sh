@@ -4,7 +4,11 @@
 # run_systemd_test.sh — Systemd service integration test using network namespaces
 #
 # Validates the full systemd lifecycle for mqvpn-server.service and
-# mqvpn-client@.service using drop-in overrides to run inside netns.
+# mqvpn-client@.service using drop-in overrides to run inside netns. The
+# drop-ins set only NetworkNamespacePath= (phase 7 adds test files for DNS),
+# so the units run their shipped commands with their shipped sandbox and
+# capability bounding set ("ip netns exec" around ExecStart= would need
+# CAP_SYS_ADMIN, which the units drop).
 #
 # Topology (same pattern as run_nat_test.sh):
 #   sd-client                  sd-server                    sd-external
@@ -122,6 +126,7 @@ cleanup() {
     systemctl stop mqvpn-client@test1 2>/dev/null || true
     systemctl stop mqvpn-server 2>/dev/null || true
     sleep 1
+    rm -rf /run/mqvpn-sd-dns
     rm -rf /run/systemd/system/mqvpn-server.service.d
     rm -rf /run/systemd/system/mqvpn-client@test1.service.d
     systemctl daemon-reload 2>/dev/null || true
@@ -198,13 +203,7 @@ cat > /run/systemd/system/mqvpn-server.service.d/override.conf <<'DROPIN'
 StartLimitBurst=10
 
 [Service]
-ExecStartPre=
-ExecStartPre=/usr/bin/ip netns exec sd-server /usr/local/lib/mqvpn/mqvpn-server-nat.sh setup /etc/mqvpn/server.conf
-ExecStart=
-ExecStart=/usr/bin/ip netns exec sd-server /usr/local/bin/mqvpn --config /etc/mqvpn/server.conf
-ExecStopPost=
-ExecStopPost=/usr/bin/ip netns exec sd-server /usr/local/lib/mqvpn/mqvpn-server-nat.sh teardown /etc/mqvpn/server.conf
-ReadWritePaths=/run/netns /proc/sys/net
+NetworkNamespacePath=/run/netns/sd-server
 DROPIN
 
 mkdir -p /run/systemd/system/mqvpn-client@test1.service.d
@@ -213,9 +212,7 @@ cat > /run/systemd/system/mqvpn-client@test1.service.d/override.conf <<'DROPIN'
 StartLimitBurst=10
 
 [Service]
-ExecStart=
-ExecStart=/usr/bin/ip netns exec sd-client /usr/local/bin/mqvpn --config /etc/mqvpn/client-%i.conf
-ReadWritePaths=/run/netns
+NetworkNamespacePath=/run/netns/sd-client
 DROPIN
 
 systemctl daemon-reload
@@ -257,6 +254,16 @@ FWD_RULES=$(ip netns exec sd-server iptables -L FORWARD -n 2>/dev/null \
     | grep -c "mqvpn-server-nat" || true)
 echo "OK: FORWARD rules present ($FWD_RULES rules)"
 
+# The unit's CapabilityBoundingSet= is in effect: CAP_NET_BIND_SERVICE (10),
+# CAP_NET_ADMIN (12) and CAP_NET_RAW (13), nothing else.
+SRV_PID=$(systemctl show -p MainPID --value mqvpn-server)
+SRV_CAPBND=$(awk '/^CapBnd:/ {print $2}' "/proc/$SRV_PID/status")
+if [ "$SRV_CAPBND" != "0000000000003400" ]; then
+    echo "FAIL: mqvpn-server bounding set is $SRV_CAPBND, expected 0000000000003400"
+    fail "Phase 3 (capabilities)"
+fi
+echo "OK: mqvpn-server bounding set $SRV_CAPBND"
+
 pass "Phase 3 (server start)"
 
 # ── Phase 4: Client start ───────────────────────────────────────────────────
@@ -288,6 +295,16 @@ if ! ip netns exec sd-client ip link show mqvpn0 >/dev/null 2>&1; then
     fail "Phase 4 (client TUN)"
 fi
 echo "OK: mqvpn0 present in sd-client"
+
+# CapabilityBoundingSet=: CAP_CHOWN (0), CAP_DAC_OVERRIDE (1), CAP_NET_ADMIN
+# (12), CAP_NET_RAW (13).
+CLI_PID=$(systemctl show -p MainPID --value mqvpn-client@test1)
+CLI_CAPBND=$(awk '/^CapBnd:/ {print $2}' "/proc/$CLI_PID/status")
+if [ "$CLI_CAPBND" != "0000000000003003" ]; then
+    echo "FAIL: mqvpn-client@test1 bounding set is $CLI_CAPBND, expected 0000000000003003"
+    fail "Phase 4 (capabilities)"
+fi
+echo "OK: mqvpn-client@test1 bounding set $CLI_CAPBND"
 
 # Ping through tunnel to external
 echo "Pinging 172.16.0.2 through VPN tunnel + NAT..."
@@ -413,6 +430,74 @@ systemctl stop mqvpn-client@test1 2>/dev/null || true
 systemctl stop mqvpn-server 2>/dev/null || true
 
 pass "Phase 6 (restart + reconnect)"
+
+# ── Phase 7: DNS fallback ────────────────────────────────────────────────────
+
+# Without resolvectl the client writes /etc/resolv.conf itself and keeps the
+# original in /etc/resolv.conf.mqvpn.bak. The unit's sandbox cannot unlink
+# that file (ProtectSystem=strict), so the restore must leave it empty: a
+# backup holding the old file would be taken for one left by a run that died.
+# The drop-in hides resolvectl and binds test files over both paths, so this
+# host's DNS is not touched.
+
+echo ""
+echo "=== Phase 7: DNS fallback leaves no backup behind ==="
+
+DNS_DIR=/run/mqvpn-sd-dns
+mkdir -p "$DNS_DIR"
+printf 'nameserver 192.0.2.53\n' > "$DNS_DIR/resolv.conf"
+: > "$DNS_DIR/resolv.conf.mqvpn.bak"
+HOST_RESOLV_SUM=$(sha256sum /etc/resolv.conf | cut -d' ' -f1)
+echo "DNS = 10.0.0.1" >> /etc/mqvpn/client-test1.conf
+cat > /run/systemd/system/mqvpn-client@test1.service.d/dns.conf <<DROPIN
+[Service]
+BindPaths=$DNS_DIR/resolv.conf:/etc/resolv.conf $DNS_DIR/resolv.conf.mqvpn.bak:/etc/resolv.conf.mqvpn.bak
+InaccessiblePaths=-/usr/bin/resolvectl
+DROPIN
+systemctl daemon-reload
+
+systemctl start mqvpn-server
+sleep 2
+DNS_SINCE=$(date '+%Y-%m-%d %H:%M:%S')
+systemctl start mqvpn-client@test1
+UP=0
+for i in $(seq 1 20); do
+    if ip netns exec sd-client ping -c 1 -W 1 172.16.0.2 >/dev/null 2>&1; then
+        UP=1
+        break
+    fi
+    sleep 1
+done
+[ "$UP" -eq 1 ] || fail "Phase 7 (tunnel up)"
+sleep 1
+if ! grep -qx "nameserver 10.0.0.1" "$DNS_DIR/resolv.conf"; then
+    echo "FAIL: the client did not write its DNS server; resolv.conf has:"
+    cat "$DNS_DIR/resolv.conf"
+    journalctl -u mqvpn-client@test1 --since "$DNS_SINCE" --no-pager | grep 'dns:' || true
+    fail "Phase 7 (DNS applied)"
+fi
+echo "OK: resolv.conf fallback applied the tunnel's DNS server"
+
+systemctl stop mqvpn-client@test1
+sleep 1
+if ! grep -qx "nameserver 192.0.2.53" "$DNS_DIR/resolv.conf"; then
+    echo "FAIL: resolv.conf not restored on stop:"
+    cat "$DNS_DIR/resolv.conf"
+    fail "Phase 7 (DNS restored)"
+fi
+echo "OK: resolv.conf restored on stop"
+if [ -s "$DNS_DIR/resolv.conf.mqvpn.bak" ]; then
+    echo "FAIL: the backup still holds a file after the restore:"
+    cat "$DNS_DIR/resolv.conf.mqvpn.bak"
+    fail "Phase 7 (backup left)"
+fi
+echo "OK: no backup left behind"
+if [ "$(sha256sum /etc/resolv.conf | cut -d' ' -f1)" != "$HOST_RESOLV_SUM" ]; then
+    fail "Phase 7 (this host's resolv.conf changed)"
+fi
+systemctl stop mqvpn-server 2>/dev/null || true
+
+pass "Phase 7 (DNS fallback)"
 
 # ── Done ─────────────────────────────────────────────────────────────────────
 

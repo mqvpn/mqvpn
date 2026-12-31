@@ -15,7 +15,9 @@ Prometheus exporter.
 - **Response:** one JSON object, newline-terminated; server closes the
   connection after writing the response.
 - **Idle timeout:** 5 seconds — connections that do not deliver a complete
-  request within 5 seconds are closed without a response.
+  request within 5 seconds are closed without a response. A reply that the
+  client stops reading for 5 seconds is not finished: the server closes the
+  connection.
 - **Concurrency:** maximum 8 simultaneous control connections. A 9th connection
   receives `{"ok":false,"error":"too many connections"}` and is immediately
   closed.
@@ -99,7 +101,10 @@ each, is about 853 KiB), the server instead returns:
 ### 5.1 `add_user`
 
 Add a user (name + pre-shared key) to the server's active auth table. If the
-name already exists, the key is updated in place.
+name already exists, the key is updated in place. Changing only the key ends
+nothing already open: the user's sessions and connect-tcp flows (`[Hybrid]`)
+stay up. To cut off the old key, `remove_user` (§5.2) first, then add the user
+with the new key.
 
 **Request**
 
@@ -147,7 +152,9 @@ name already exists, the key is updated in place.
 
 Remove a user from the auth table. The user's active sessions end before the
 reply is sent, so `get_status` no longer shows them, and the server closes
-their connections. Removing a user also frees its fixed address (§5.1 `ip`).
+their connections. Its connect-tcp flows (`[Hybrid]`) end too, also on a
+connection that has no tunnel. Removing a user also frees its fixed address
+(§5.1 `ip`).
 
 Removing the last user of a server that has no global key does not open the
 server: every client is refused until a user is added again.

@@ -58,6 +58,7 @@ typedef struct mqvpn_client_cfg_s {
     int udp_gro;                  /* [Advanced] UdpGro; default 1 */
     int tun_offload;              /* [Advanced] TunOffload; default 1 */
     int tun_gro;                  /* [Advanced] TunGro; default 1 */
+    int tun_tx_queue_len;         /* [Advanced] TunTxQueueLen; 0 = kernel's */
     int client_mgmt_enabled;      /* [ClientManagement] Enabled; default 0 */
     int client_mgmt_persistent;   /* [ClientManagement] Persistent; default 0 */
     const char *client_mgmt_endpoint;     /* "" = OS default path */

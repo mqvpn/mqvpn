@@ -8,7 +8,8 @@
  * Drives dispatch() end to end with the server-facing API mocked, covering
  * command routing, argument validation, error codes and the response JSON
  * (shape, escaping, the worst-case get_status size bound, the too-large
- * envelope) without sudo/netns.
+ * envelope) without sudo/netns, and the connection handlers over loopback
+ * sockets (a reply larger than the send buffer, a client that stops reading).
  *
  * dispatch() is static, so this file #includes the .c and stubs the
  * mqvpn_server_* / mqvpn_* symbols the handlers call (no mqvpn_server.c
@@ -243,7 +244,9 @@ mqvpn_reorder_latency_buffered_percentile(const mqvpn_reorder_stats_t *st, doubl
     return 2.5;
 }
 
-/* Pull in dispatch() + the command handlers (all static). */
+/* Pull in dispatch() + the command handlers (all static). The stalled-reader
+ * test waits out the write timeout, so keep it short. */
+#define CTRL_WRITE_TIMEOUT_SEC 1
 #include "control_socket.c"
 
 /* ── Harness ──────────────────────────────────────────────────────────────── */
@@ -1052,6 +1055,168 @@ test_too_many_connections_reply_survives_an_early_request(void)
     close(lfd);
 }
 
+/* ── Sending the reply ────────────────────────────────────────────────────── */
+
+/* A connected loopback pair: *lfd listening, *cfd the client, which has sent
+ * req. Buffers of a few KiB stand in for a path where a get_status reply
+ * does not fit in one write (the accepted socket inherits SO_SNDBUF). */
+static void
+small_buffer_pair(int *lfd, int *cfd, const char *req)
+{
+    int small = 4096;
+    *lfd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(*lfd >= 0);
+    CHECK(setsockopt(*lfd, SOL_SOCKET, SO_SNDBUF, &small, sizeof(small)) == 0);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(bind(*lfd, (struct sockaddr *)&a, sizeof(a)) == 0);
+    CHECK(listen(*lfd, 4) == 0);
+    socklen_t alen = sizeof(a);
+    CHECK(getsockname(*lfd, (struct sockaddr *)&a, &alen) == 0);
+
+    *cfd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(*cfd >= 0);
+    CHECK(setsockopt(*cfd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small)) == 0);
+    CHECK(connect(*cfd, (struct sockaddr *)&a, sizeof(a)) == 0);
+    CHECK(send(*cfd, req, strlen(req), 0) == (ssize_t)strlen(req));
+}
+
+/* The fixture of the reply tests: an event base, a small_buffer_pair() whose
+ * client sent a get_status, and a ctrl_socket_t over its listening socket
+ * with the connection accepted. NULL, with a failed CHECK and everything
+ * released, if an allocation fails. */
+static ctrl_socket_t *
+reply_fixture(struct event_base **eb_out, int *cfd_out)
+{
+    struct event_base *eb = event_base_new();
+    CHECK(eb != NULL);
+    if (!eb) return NULL;
+    int lfd, cfd;
+    small_buffer_pair(&lfd, &cfd, "{\"cmd\":\"get_status\"}\n");
+    ctrl_socket_t *cs = calloc(1, sizeof(*cs));
+    CHECK(cs != NULL);
+    if (!cs) {
+        close(lfd);
+        close(cfd);
+        event_base_free(eb);
+        return NULL;
+    }
+    cs->eb = eb;
+    cs->listen_fd = lfd;
+    cs->server = (mqvpn_server_t *)&g_dummy_server;
+    cs->rx_stats = test_rx_stats;
+    ctrl_on_accept(lfd, EV_READ, cs);
+    CHECK(cs->n_conns == 1);
+    *eb_out = eb;
+    *cfd_out = cfd;
+    return cs;
+}
+
+/* A reply larger than the send buffer arrives whole and in order, then the
+ * server closes: one send() takes only what fits, the rest goes out on
+ * EV_WRITE as the client reads. */
+static void
+test_large_reply_sent_in_full(void)
+{
+    seed_worst_case();
+    call("{\"cmd\":\"get_status\"}");
+    size_t want_len = strlen(g_resp);
+    char *want = malloc(want_len + 1);
+    char *got = malloc(want_len + 2);
+    CHECK(want && got);
+    struct event_base *eb = NULL;
+    int cfd = -1;
+    ctrl_socket_t *cs = want && got ? reply_fixture(&eb, &cfd) : NULL;
+    if (!cs) {
+        free(want);
+        free(got);
+        return;
+    }
+    memcpy(want, g_resp, want_len);
+    want[want_len] = '\n';
+
+    size_t got_len = 0;
+    int eof = 0;
+    for (int i = 0; i < 100000 && !eof; i++) {
+        event_base_loop(eb, EVLOOP_NONBLOCK);
+        ssize_t n = recv(cfd, got + got_len, want_len + 2 - got_len, MSG_DONTWAIT);
+        if (n > 0)
+            got_len += (size_t)n;
+        else if (n == 0)
+            eof = 1;
+        else if (errno != EAGAIN && errno != EWOULDBLOCK)
+            break;
+        else {
+            struct pollfd pfd = {.fd = cfd, .events = POLLIN};
+            (void)poll(&pfd, 1, 1);
+        }
+    }
+    CHECK(eof);
+    CHECK(got_len == want_len + 1);
+    CHECK(got_len == want_len + 1 && memcmp(got, want, want_len + 1) == 0);
+    CHECK(cs->n_conns == 0);
+    if (got_len != want_len + 1)
+        fprintf(stderr, "  large reply: got %zu of %zu bytes\n", got_len, want_len + 1);
+
+    close(cfd);
+    ctrl_socket_destroy(cs);
+    event_base_free(eb);
+    free(want);
+    free(got);
+}
+
+/* A client that stops reading frees its slot once the reply has made no
+ * progress for CTRL_WRITE_TIMEOUT_SEC, and the server stays usable. */
+static void
+test_stalled_reader_times_out(void)
+{
+    seed_worst_case();
+    struct event_base *eb = NULL;
+    int cfd = -1;
+    ctrl_socket_t *cs = reply_fixture(&eb, &cfd);
+    if (!cs) return;
+
+    event_base_loop(eb, EVLOOP_NONBLOCK); /* reads the request, sends what fits */
+    CHECK(cs->n_conns == 1);              /* the rest waits for the client */
+    struct timeval t0, t1;
+    gettimeofday(&t0, NULL);
+    for (int i = 0; i < 50 && cs->n_conns; i++)
+        event_base_loop(eb, EVLOOP_ONCE); /* blocks until the write timeout */
+    gettimeofday(&t1, NULL);
+    double waited = (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_usec - t0.tv_usec) / 1e6;
+    CHECK(cs->n_conns == 0);
+    CHECK(waited >= 0.9 * CTRL_WRITE_TIMEOUT_SEC && waited < 5.0);
+
+    close(cfd);
+    ctrl_socket_destroy(cs);
+    event_base_free(eb);
+}
+
+/* ctrl_socket_destroy ends a reply still being sent (and frees it: the
+ * sanitizer build checks for leaks). */
+static void
+test_destroy_ends_a_reply_in_progress(void)
+{
+    seed_worst_case();
+    struct event_base *eb = NULL;
+    int cfd = -1;
+    ctrl_socket_t *cs = reply_fixture(&eb, &cfd);
+    if (!cs) return;
+    event_base_loop(eb, EVLOOP_NONBLOCK);
+    CHECK(cs->n_conns == 1);
+
+    ctrl_socket_destroy(cs);
+    char buf[65536];
+    ssize_t n;
+    while ((n = recv(cfd, buf, sizeof(buf), 0)) > 0) {}
+    CHECK(n == 0); /* an orderly end, not a reset */
+
+    close(cfd);
+    event_base_free(eb);
+}
+
 int
 main(void)
 {
@@ -1109,6 +1274,9 @@ main(void)
     test_exact_shapes();
 
     test_too_many_connections_reply_survives_an_early_request();
+    test_large_reply_sent_in_full();
+    test_stalled_reader_times_out();
+    test_destroy_ends_a_reply_in_progress();
 
     if (g_failed) {
         fprintf(stderr, "test_control_socket: %d CHECK(s) FAILED\n", g_failed);

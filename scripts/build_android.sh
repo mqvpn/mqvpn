@@ -49,9 +49,21 @@ else
     CMAKE_GEN="Unix Makefiles"
 fi
 
+# Run a build step with its output hidden, and print that output if it fails.
+quiet() {
+    local log rc=0
+    log="$(mktemp)"
+    "$@" > "$log" 2>&1 || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        cat "$log" >&2
+    fi
+    rm -f "$log"
+    return "$rc"
+}
+
 # The NDK the build trees below were configured with: CMake keeps the
-# compilers it found first, and the BoringSSL and xquic archives are reused
-# as they are, so a tree built with another NDK starts over.
+# compilers it found first, and the BoringSSL archives are reused as they
+# are, so a tree built with another NDK starts over.
 NDK_REVISION="$(sed -n 's/^Pkg\.Revision *= *//p' "${NDK_ROOT}/source.properties" 2>/dev/null || true)"
 
 XQUIC_DIR="${PROJECT_ROOT}/third_party/xquic"
@@ -97,7 +109,7 @@ for ABI in $ABIS; do
         # CMAKE_ASM_FLAGS too: BoringSSL's assembly is compiled as ASM, which
         # the C and C++ flags do not reach, and its debug info would keep the
         # build directory.
-        cmake -S "$BORINGSSL_DIR" -B "$BSSL_BUILD" \
+        quiet cmake -S "$BORINGSSL_DIR" -B "$BSSL_BUILD" \
             -DCMAKE_C_FLAGS="-ffile-prefix-map=$PROJECT_ROOT=/mqvpn" \
             -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$PROJECT_ROOT=/mqvpn" \
             -DCMAKE_ASM_FLAGS="-ffile-prefix-map=$PROJECT_ROOT=/mqvpn" \
@@ -106,9 +118,8 @@ for ABI in $ABIS; do
             -DANDROID_NATIVE_API_LEVEL="$API_LEVEL" \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
-            -G "$CMAKE_GEN" \
-            > /dev/null 2>&1
-        cmake --build "$BSSL_BUILD" --target ssl --target crypto -j"$JOBS" > /dev/null 2>&1
+            -G "$CMAKE_GEN"
+        quiet cmake --build "$BSSL_BUILD" --target ssl --target crypto -j"$JOBS"
         bssl_stamp_build_dir "$BORINGSSL_DIR" "$BSSL_BUILD"
     else
         echo "  [1/3] BoringSSL (cached)"
@@ -129,43 +140,46 @@ for ABI in $ABIS; do
         echo "  [2/3] Existing xquic build lacks FEC flags — wiping"
         rm -rf "$XQC_BUILD"
     fi
-    if [[ ! -f "${XQC_BUILD}/libxquic-static.a" ]]; then
-        echo "  [2/3] Building xquic..."
-        mkdir -p "$XQC_BUILD"
-        # Flags aligned with xquic/xqc_build.sh Android config
-        # -Wno-unknown-warning-option: xquic uses GCC-only -Wno-dangling-pointer
-        cmake -S "$XQUIC_DIR" -B "$XQC_BUILD" \
-            -DCMAKE_TOOLCHAIN_FILE="$NDK_CMAKE" \
-            -DANDROID_ABI="$ABI" \
-            -DANDROID_NATIVE_API_LEVEL="$API_LEVEL" \
-            -DCMAKE_BUILD_TYPE=MinSizeRel \
-            -DCMAKE_C_FLAGS="-Wno-unknown-warning-option -ffile-prefix-map=$PROJECT_ROOT=/mqvpn" \
-            -DSSL_TYPE=boringssl \
-            -DSSL_PATH="$BSSL_BUILD" \
-            -DSSL_INC_PATH="${BORINGSSL_DIR}/include" \
-            -DXQC_ENABLE_BBR2=ON \
-            -DXQC_ENABLE_FEC=ON \
-            -DXQC_ENABLE_XOR=ON \
-            -DXQC_ENABLE_TH3=ON \
-            -DXQC_ENABLE_TESTING=OFF \
-            -DXQC_BUILD_SAMPLE=OFF \
-            -DXQC_ONLY_ERROR_LOG=ON \
-            -DXQC_COMPAT_GENERATE_SR_PKT=ON \
-            -DXQC_NO_PID_PACKET_PROCESS=1 \
-            -DBUILD_SHARED_LIBS=OFF \
-            -G "$CMAKE_GEN" \
-            > /dev/null 2>&1
-        cmake --build "$XQC_BUILD" --target xquic-static -j"$JOBS" > /dev/null 2>&1
-    else
-        echo "  [2/3] xquic (cached)"
-    fi
+    # Configured and built on every run, as build.sh and ios/build-ios.sh do;
+    # both cost little on a tree that is up to date. An archive reused
+    # because it exists would link the old xquic with the new headers after
+    # a pin bump (a field added to xqc_conn_settings_t moves the ones after
+    # it). A configure skipped because CMakeCache.txt exists would not retry
+    # one that failed, as CMake writes the cache anyway, nor restore
+    # include/xquic/xqc_configure.h, which every configure of this source
+    # tree, build.sh's too, rewrites with its own flags.
+    echo "  [2/3] Building xquic..."
+    mkdir -p "$XQC_BUILD"
+    # Flags aligned with xquic/xqc_build.sh Android config
+    # -Wno-unknown-warning-option: xquic uses GCC-only -Wno-dangling-pointer
+    quiet cmake -S "$XQUIC_DIR" -B "$XQC_BUILD" \
+        -DCMAKE_TOOLCHAIN_FILE="$NDK_CMAKE" \
+        -DANDROID_ABI="$ABI" \
+        -DANDROID_NATIVE_API_LEVEL="$API_LEVEL" \
+        -DCMAKE_BUILD_TYPE=MinSizeRel \
+        -DCMAKE_C_FLAGS="-Wno-unknown-warning-option -ffile-prefix-map=$PROJECT_ROOT=/mqvpn" \
+        -DSSL_TYPE=boringssl \
+        -DSSL_PATH="$BSSL_BUILD" \
+        -DSSL_INC_PATH="${BORINGSSL_DIR}/include" \
+        -DXQC_ENABLE_BBR2=ON \
+        -DXQC_ENABLE_FEC=ON \
+        -DXQC_ENABLE_XOR=ON \
+        -DXQC_ENABLE_TH3=ON \
+        -DXQC_ENABLE_TESTING=OFF \
+        -DXQC_BUILD_SAMPLE=OFF \
+        -DXQC_ONLY_ERROR_LOG=ON \
+        -DXQC_COMPAT_GENERATE_SR_PKT=ON \
+        -DXQC_NO_PID_PACKET_PROCESS=1 \
+        -DBUILD_SHARED_LIBS=OFF \
+        -G "$CMAKE_GEN"
+    quiet cmake --build "$XQC_BUILD" --target xquic-static -j"$JOBS"
     cp "$XQC_BUILD/libxquic-static.a" "$PREBUILT_DIR/libxquic.a"
 
     # ── 3. libmqvpn ──
     MQ_BUILD="${BUILD_DIR}/mqvpn"
     echo "  [3/3] Building libmqvpn..."
     mkdir -p "$MQ_BUILD"
-    cmake -S "$PROJECT_ROOT" -B "$MQ_BUILD" \
+    quiet cmake -S "$PROJECT_ROOT" -B "$MQ_BUILD" \
         -DCMAKE_C_FLAGS="-ffile-prefix-map=$PROJECT_ROOT=/mqvpn" \
         -DCMAKE_TOOLCHAIN_FILE="$NDK_CMAKE" \
         -DANDROID_ABI="$ABI" \
@@ -174,9 +188,8 @@ for ABI in $ABIS; do
         -DXQUIC_BUILD_DIR="$XQC_BUILD" \
         -DBORINGSSL_BUILD_DIR="$BSSL_BUILD" \
         -DANDROID_CROSS_COMPILE=ON \
-        -G "$CMAKE_GEN" \
-        > /dev/null 2>&1
-    cmake --build "$MQ_BUILD" --target mqvpn_lib --target lwip_core -j"$JOBS" > /dev/null 2>&1
+        -G "$CMAKE_GEN"
+    quiet cmake --build "$MQ_BUILD" --target mqvpn_lib --target lwip_core -j"$JOBS"
 
     if [[ -f "${MQ_BUILD}/libmqvpn.a" ]]; then
         cp "$MQ_BUILD/libmqvpn.a" "$PREBUILT_DIR/"

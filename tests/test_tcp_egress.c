@@ -342,7 +342,8 @@ probe_open_connect_ip(probe_conn_t *p)
     xqc_h3_request_t *req = xqc_h3_request_create(p->engine, &p->cid, NULL, p);
     if (!req) return -1;
 
-    xqc_http_header_t hdrs[6] = {
+    char bearer[96];
+    xqc_http_header_t hdrs[7] = {
         {.name = {.iov_base = ":method", .iov_len = 7},
          .value = {.iov_base = "CONNECT", .iov_len = 7},
          .flags = 0},
@@ -362,7 +363,15 @@ probe_open_connect_ip(probe_conn_t *p)
          .value = {.iov_base = "?1", .iov_len = 2},
          .flags = 0},
     };
-    xqc_http_headers_t headers = {.headers = hdrs, .count = 6, .capacity = 6};
+    xqc_http_headers_t headers = {.headers = hdrs, .count = 6, .capacity = 7};
+    if (g_probe_auth) { /* as in probe_open_request */
+        snprintf(bearer, sizeof(bearer), "Bearer %s", g_probe_auth);
+        hdrs[6] =
+            (xqc_http_header_t){.name = {.iov_base = "authorization", .iov_len = 13},
+                                .value = {.iov_base = bearer, .iov_len = strlen(bearer)},
+                                .flags = 0};
+        headers.count = 7;
+    }
 
     if (xqc_h3_request_send_headers(req, &headers, 0) < 0) return -1;
     p->masque_stream_id = xqc_h3_stream_id(req);
@@ -703,6 +712,7 @@ struct harness {
     harness_egress_fd_t egress_fds[HARNESS_MAX_EGRESS_FDS];
     int egress_dispatches;    /* mqvpn_server_on_egress_fd_ready calls made by
                                * harness_pump — a test resets and reads it. */
+    int egress_rearms;        /* registrations that turned read interest back on */
     int freeze_probe;         /* 1: harness_pump neither feeds nor runs the
                                * probe engine, so nothing the server sends is
                                * ever answered (keeps an H3 stream from ever
@@ -731,6 +741,7 @@ harness_egress_fd_register(int fd, int want_read, int want_write, void *fd_ctx,
     harness_t *h = (harness_t *)user_ctx;
     for (int i = 0; i < HARNESS_MAX_EGRESS_FDS; i++) {
         if (h->egress_fds[i].active && h->egress_fds[i].fd == fd) {
+            if (want_read && !h->egress_fds[i].want_read) h->egress_rearms++;
             h->egress_fds[i].fd_ctx = fd_ctx;
             h->egress_fds[i].want_read = want_read;
             h->egress_fds[i].want_write = want_write;
@@ -1147,7 +1158,8 @@ probe_open_tcp_request(harness_t *h, probe_req_t *r, uint16_t dst_port)
 
     char path[64];
     snprintf(path, sizeof(path), "/.well-known/mqvpn/tcp/127.0.0.1/%u/", dst_port);
-    xqc_http_header_t hdrs[5] = {
+    char bearer[96];
+    xqc_http_header_t hdrs[6] = {
         {.name = {.iov_base = ":method", .iov_len = 7},
          .value = {.iov_base = "CONNECT", .iov_len = 7},
          .flags = 0},
@@ -1164,7 +1176,15 @@ probe_open_tcp_request(harness_t *h, probe_req_t *r, uint16_t dst_port)
          .value = {.iov_base = path, .iov_len = strlen(path)},
          .flags = 0},
     };
-    xqc_http_headers_t headers = {.headers = hdrs, .count = 5, .capacity = 5};
+    xqc_http_headers_t headers = {.headers = hdrs, .count = 5, .capacity = 6};
+    if (g_probe_auth) { /* as in probe_open_request */
+        snprintf(bearer, sizeof(bearer), "Bearer %s", g_probe_auth);
+        hdrs[5] =
+            (xqc_http_header_t){.name = {.iov_base = "authorization", .iov_len = 13},
+                                .value = {.iov_base = bearer, .iov_len = strlen(bearer)},
+                                .flags = 0};
+        headers.count = 6;
+    }
     if (xqc_h3_request_send_headers(req, &headers, 0) < 0) return -1;
     r->req = req;
     return 0;
@@ -1543,6 +1563,30 @@ harness_cfg_allow_127(mqvpn_config_t *cfg)
     const char *allow[] = {"127.0.0.1/32"};
     if (mqvpn_config_set_hybrid_egress_acl(cfg, allow, 1, NULL, 0) != MQVPN_OK) {
         printf("FAIL\n    mqvpn_config_set_hybrid_egress_acl rejected valid input\n");
+        exit(1);
+    }
+}
+
+/* Allow hole plus the users alice and bob. */
+static void
+harness_cfg_allow_127_alice_bob(mqvpn_config_t *cfg)
+{
+    harness_cfg_allow_127(cfg);
+    if (mqvpn_config_add_user(cfg, "alice", "alice-test-key") != MQVPN_OK ||
+        mqvpn_config_add_user(cfg, "bob", "bob-test-key") != MQVPN_OK) {
+        printf("FAIL\n    mqvpn_config_add_user rejected valid input\n");
+        exit(1);
+    }
+}
+
+/* Allow hole, a global PSK, and a user named like the global PSK's logins. */
+static void
+harness_cfg_allow_127_global_and_named_global(mqvpn_config_t *cfg)
+{
+    harness_cfg_allow_127(cfg);
+    if (mqvpn_config_set_auth_key(cfg, "global-test-key") != MQVPN_OK ||
+        mqvpn_config_add_user(cfg, "(global)", "named-global-key") != MQVPN_OK) {
+        printf("FAIL\n    the global key or the user (global) was rejected\n");
         exit(1);
     }
 }
@@ -2702,6 +2746,183 @@ TEST(mqvpn_tcp_active_idle_timeout_evicts)
     free(h.probe.raw_recv_buf);
 }
 
+/* remove_user ends the removed user's flows also on a connection that
+ * holds no CONNECT-IP tunnel, where it has no session to end; another
+ * user's flow on the same connection keeps relaying. */
+TEST(mqvpn_tcp_remove_user_closes_its_flows)
+{
+    tcp_sink_t sa, sb;
+    ASSERT_EQ(tcp_sink_open(&sa, /*echo=*/1), 0);
+    ASSERT_EQ(tcp_sink_open(&sb, /*echo=*/1), 0);
+
+    harness_t h;
+    ASSERT_EQ(harness_start(&h, "mqvpn-tcp", 9, /*auto_open=*/0,
+                            harness_cfg_allow_127_alice_bob),
+              0);
+    harness_pump(&h, &h.probe.handshake_done, 10000);
+    ASSERT_EQ(h.probe.handshake_done, 1);
+
+    probe_req_t ra, rb;
+    g_probe_auth = "alice-test-key";
+    ASSERT_EQ(probe_open_tcp_request(&h, &ra, (uint16_t)sa.port), 0);
+    g_probe_auth = "bob-test-key";
+    ASSERT_EQ(probe_open_tcp_request(&h, &rb, (uint16_t)sb.port), 0);
+    g_probe_auth = NULL;
+    int up = 0;
+    for (int i = 0; i < 500 && !up; i++) {
+        tcp_sink_pump(&sb);
+        bp_pump(&h, &sa, 20);
+        up = ra.status[0] && rb.status[0] && sa.conn_fd >= 0 && sb.conn_fd >= 0;
+    }
+    ASSERT_STREQ(ra.status, "200");
+    ASSERT_STREQ(rb.status, "200");
+    ASSERT_EQ(mqvpn_server_get_n_clients(h.svr), 0); /* no tunnel, no session */
+
+    ASSERT_EQ(mqvpn_server_remove_user(h.svr, "alice"), MQVPN_OK);
+    /* alice's flow is gone before remove_user returns, as her sessions are */
+    mqvpn_stats_t st;
+    memset(&st, 0, sizeof(st));
+    ASSERT_EQ(mqvpn_server_get_stats(h.svr, &st), MQVPN_OK);
+    ASSERT_EQ(st.tcp_flows_active, 1);
+
+    /* alice's stream and egress socket close; bob's do not */
+    uint64_t t0 = test_now_us();
+    while (!(ra.closed && sa.eof_seen) && test_now_us() - t0 < 4000000ull) {
+        tcp_sink_pump(&sb);
+        bp_pump(&h, &sa, 20);
+    }
+    ASSERT_EQ(ra.closed, 1);
+    ASSERT_EQ(sa.eof_seen, 1);
+    ASSERT_EQ(rb.closed, 0);
+    ASSERT_EQ(sb.eof_seen, 0);
+
+    /* bob's relay still echoes */
+    const char *msg = "bob still relays";
+    size_t len = strlen(msg);
+    size_t rcvd0 = rb.body_rcvd;
+    ASSERT_EQ(xqc_h3_request_send_body(rb.req, (unsigned char *)msg, len, 0),
+              (ssize_t)len);
+    for (int i = 0; i < 500 && rb.body_rcvd < rcvd0 + len; i++)
+        bp_pump(&h, &sb, 20);
+    ASSERT_EQ(rb.body_rcvd, rcvd0 + len);
+
+    harness_stop(&h);
+    tcp_sink_close(&sa);
+    tcp_sink_close(&sb);
+}
+
+/* remove_user on a connection that also holds the user's own tunnel: the
+ * session eviction closes the connection, then the flow is aborted on that
+ * closing connection. Both end, and nothing is used after it is freed. */
+TEST(mqvpn_tcp_remove_user_with_its_tunnel_ends_both)
+{
+    tcp_sink_t sa;
+    ASSERT_EQ(tcp_sink_open(&sa, /*echo=*/1), 0);
+
+    harness_t h;
+    ASSERT_EQ(harness_start(&h, "mqvpn-tcp", 9, /*auto_open=*/0,
+                            harness_cfg_allow_127_alice_bob),
+              0);
+    probe_conn_t *p = &h.probe;
+    harness_pump(&h, &p->handshake_done, 10000);
+    ASSERT_EQ(p->handshake_done, 1);
+
+    g_probe_auth = "alice-test-key";
+    ASSERT_EQ(probe_open_connect_ip(p), 0);
+    harness_pump(&h, &p->tunnel_ready, 10000);
+    ASSERT_EQ(p->tunnel_ready, 1);
+    ASSERT_STREQ(p->status, "200");
+    probe_req_t ra;
+    ASSERT_EQ(probe_open_tcp_request(&h, &ra, (uint16_t)sa.port), 0);
+    g_probe_auth = NULL;
+    for (int i = 0; i < 500 && !(ra.status[0] && sa.conn_fd >= 0); i++)
+        bp_pump(&h, &sa, 20);
+    ASSERT_STREQ(ra.status, "200");
+    ASSERT_EQ(mqvpn_server_get_n_clients(h.svr), 1);
+
+    ASSERT_EQ(mqvpn_server_remove_user(h.svr, "alice"), MQVPN_OK);
+    mqvpn_stats_t st;
+    memset(&st, 0, sizeof(st));
+    ASSERT_EQ(mqvpn_server_get_stats(h.svr, &st), MQVPN_OK);
+    ASSERT_EQ(mqvpn_server_get_n_clients(h.svr), 0);
+    ASSERT_EQ(st.tcp_flows_active, 0);
+
+    uint64_t t0 = test_now_us();
+    while (!(ra.closed && sa.eof_seen) && test_now_us() - t0 < 4000000ull)
+        bp_pump(&h, &sa, 20);
+    ASSERT_EQ(ra.closed, 1);
+    ASSERT_EQ(sa.eof_seen, 1);
+
+    harness_stop(&h);
+    tcp_sink_close(&sa);
+}
+
+/* Logins with the global PSK are also named "(global)": removing a user of
+ * that name ends that user's flow, not the global PSK's tunnel or flow on
+ * the same connection. */
+TEST(mqvpn_tcp_remove_user_named_global_keeps_global_psk_logins)
+{
+    tcp_sink_t sg, sn;
+    ASSERT_EQ(tcp_sink_open(&sg, /*echo=*/1), 0);
+    ASSERT_EQ(tcp_sink_open(&sn, /*echo=*/1), 0);
+
+    harness_t h;
+    ASSERT_EQ(harness_start(&h, "mqvpn-tcp", 9, /*auto_open=*/0,
+                            harness_cfg_allow_127_global_and_named_global),
+              0);
+    probe_conn_t *p = &h.probe;
+    harness_pump(&h, &p->handshake_done, 10000);
+    ASSERT_EQ(p->handshake_done, 1);
+
+    g_probe_auth = "global-test-key";
+    ASSERT_EQ(probe_open_connect_ip(p), 0);
+    harness_pump(&h, &p->tunnel_ready, 10000);
+    ASSERT_EQ(p->tunnel_ready, 1);
+    probe_req_t rg, rn;
+    ASSERT_EQ(probe_open_tcp_request(&h, &rg, (uint16_t)sg.port), 0);
+    g_probe_auth = "named-global-key";
+    ASSERT_EQ(probe_open_tcp_request(&h, &rn, (uint16_t)sn.port), 0);
+    g_probe_auth = NULL;
+    int up = 0;
+    for (int i = 0; i < 500 && !up; i++) {
+        tcp_sink_pump(&sn);
+        bp_pump(&h, &sg, 20);
+        up = rg.status[0] && rn.status[0] && sg.conn_fd >= 0 && sn.conn_fd >= 0;
+    }
+    ASSERT_STREQ(rg.status, "200");
+    ASSERT_STREQ(rn.status, "200");
+    ASSERT_EQ(mqvpn_server_get_n_clients(h.svr), 1);
+
+    ASSERT_EQ(mqvpn_server_remove_user(h.svr, "(global)"), MQVPN_OK);
+    mqvpn_stats_t st;
+    memset(&st, 0, sizeof(st));
+    ASSERT_EQ(mqvpn_server_get_stats(h.svr, &st), MQVPN_OK);
+    ASSERT_EQ(st.tcp_flows_active, 1);               /* the global PSK's flow */
+    ASSERT_EQ(mqvpn_server_get_n_clients(h.svr), 1); /* and its tunnel */
+
+    uint64_t t0 = test_now_us();
+    while (!(rn.closed && sn.eof_seen) && test_now_us() - t0 < 4000000ull) {
+        tcp_sink_pump(&sn);
+        bp_pump(&h, &sg, 20);
+    }
+    ASSERT_EQ(rn.closed, 1);
+    ASSERT_EQ(sn.eof_seen, 1);
+    ASSERT_EQ(rg.closed, 0);
+
+    const char *msg = "global still relays";
+    size_t len = strlen(msg);
+    size_t rcvd0 = rg.body_rcvd;
+    ASSERT_EQ(xqc_h3_request_send_body(rg.req, (unsigned char *)msg, len, 0),
+              (ssize_t)len);
+    for (int i = 0; i < 500 && rg.body_rcvd < rcvd0 + len; i++)
+        bp_pump(&h, &sg, 20);
+    ASSERT_EQ(rg.body_rcvd, rcvd0 + len);
+
+    harness_stop(&h);
+    tcp_sink_close(&sg);
+    tcp_sink_close(&sn);
+}
+
 /* Two flows on one connection with aligned idle clocks, so one sweep
  * usually evicts both. The flow list head-inserts, so the walk evicts flow 2
  * with flow 1 as a live successor: the save-next case in
@@ -2987,10 +3208,13 @@ TEST(mqvpn_tcp_downlink_stalled_probe_resumes)
     uint8_t chunk[65536];
 
     /* A sustained stall: read interest off for 500 ms straight while the
-     * destination's send() is blocked (a momentarily full send queue turns
-     * interest back on; exhausted flow-control credit does not). */
-    uint64_t t0 = test_now_us(), off_since = 0;
-    int stalled = 0, dst_blocked = 0;
+     * destination's send() is blocked. A momentarily full send queue turns
+     * interest back on, often only within one pump, so a re-arm restarts the
+     * 500 ms; exhausted flow-control credit leaves interest off. A slow build
+     * takes long to fill the stream window, so the deadline restarts while
+     * the destination's bytes go out. */
+    uint64_t t0 = test_now_us(), off_since = 0, last_sent = 0;
+    int stalled = 0, dst_blocked = 0, rearms = h.egress_rearms;
     while (!stalled && test_now_us() - t0 < 10000000ull) {
         dst_blocked = 0;
         while (sent < total) {
@@ -3007,14 +3231,19 @@ TEST(mqvpn_tcp_downlink_stalled_probe_resumes)
             dst_blocked = 1;
             break;
         }
+        if (sent != last_sent) {
+            last_sent = sent;
+            t0 = test_now_us();
+        }
         bp_pump(&h, &sink, 2);
         const harness_egress_fd_t *slot = bp_egress_slot(&h);
-        if (slot && !slot->want_read) {
+        if (slot && !slot->want_read && h.egress_rearms == rearms) {
             if (!off_since) off_since = test_now_us();
             if (dst_blocked && test_now_us() - off_since >= 500000ull) stalled = 1;
         } else {
             off_since = 0;
         }
+        rearms = h.egress_rearms;
     }
     ASSERT_EQ(stalled, 1);
     ASSERT_EQ(r.body_rcvd, 0);
@@ -4036,6 +4265,9 @@ main(void)
     run_mqvpn_tcp_global_cap_gets_503();
     run_mqvpn_tcp_invalid_hybrid_field_sanitized_acl_survives();
     run_mqvpn_tcp_echo_roundtrip();
+    run_mqvpn_tcp_remove_user_closes_its_flows();
+    run_mqvpn_tcp_remove_user_with_its_tunnel_ends_both();
+    run_mqvpn_tcp_remove_user_named_global_keeps_global_psk_logins();
     run_mqvpn_tcp_uplink_relay_stops_at_budget();
     run_mqvpn_tcp_egress_eof_becomes_h3_fin();
     run_mqvpn_tcp_h3_fin_becomes_shut_wr();

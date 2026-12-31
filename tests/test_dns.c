@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <arpa/inet.h>
 
 static int g_pass = 0, g_fail = 0;
@@ -319,6 +320,50 @@ test_restore_stale_after_crash(void)
     ASSERT_EQ_INT(mqvpn_dns_has_stale_backup(&dns), 0, "backup gone after restore");
     ASSERT_EQ_INT(dns.lock_fd, -1, "stale restore leaves no lock held");
     dns_paths_remove(&p);
+}
+
+/* The backup in a directory the client may not write, as in the systemd
+ * units (ProtectSystem=strict makes /etc read-only and ReadWritePaths= opens
+ * only the backup file): unlinking it fails, so the restore empties it. The
+ * user's file must not stay behind in it, or an empty resolv.conf later on
+ * would look like a cut-off restore and get that old file back. As root the
+ * unlink succeeds anyway and the backup is gone, which passes too. */
+static void
+test_restore_in_read_only_dir_empties_backup(void)
+{
+    char dir[] = "/tmp/test_dns_dir_XXXXXX";
+    ASSERT_TRUE(mkdtemp(dir) != NULL, "temp dir for the backup");
+    dns_paths_t p;
+    dns_paths_make(&p, ORIGINAL_RESOLV);
+    snprintf(p.backup, sizeof(p.backup), "%s/bak", dir);
+
+    mqvpn_dns_t dns;
+    dns_on_paths(&dns, &p, "8.8.8.8");
+    ASSERT_EQ_INT(mqvpn_dns_apply(&dns), 0, "apply with the backup in the dir");
+    ASSERT_TRUE(chmod(dir, 0555) == 0, "make the dir read-only");
+    mqvpn_dns_restore(&dns);
+
+    char buf[512];
+    read_file(p.resolv, buf, sizeof(buf));
+    ASSERT_EQ_STR(buf, ORIGINAL_RESOLV, "original back in place");
+    ASSERT_EQ_INT(dns.restore_failed, 0, "restore not reported as failed");
+    struct stat st;
+    ASSERT_TRUE(stat(p.backup, &st) != 0 || st.st_size == 0,
+                "backup removed or emptied, the original not left in it");
+
+    /* the same after a crash, through the startup recovery */
+    chmod(dir, 0755);
+    dns_apply_then_crash(&p);
+    chmod(dir, 0555);
+    mqvpn_dns_restore_stale(&dns);
+    read_file(p.resolv, buf, sizeof(buf));
+    ASSERT_EQ_STR(buf, ORIGINAL_RESOLV, "stale restore brings the original back");
+    ASSERT_TRUE(stat(p.backup, &st) != 0 || st.st_size == 0,
+                "backup removed or emptied after the stale restore");
+
+    chmod(dir, 0755);
+    dns_paths_remove(&p);
+    rmdir(dir);
 }
 
 /* A restore cut off after it truncated resolv.conf leaves an empty file and
@@ -878,6 +923,7 @@ main(void)
     test_long_server_address();
     test_restore_failure_is_recorded();
     test_no_stale_backup();
+    test_restore_in_read_only_dir_empties_backup();
     test_restore_stale_noop();
     test_apply_creates_marker();
     test_init_defaults();

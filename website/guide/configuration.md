@@ -163,7 +163,7 @@ To give a user the same VPN address every time, add the address: `User = alice:K
 
 In the `NAME:KEY:IP` form, `:` separates the three parts, and spaces around each part are ignored. The text after the second `:` must be a valid IPv4 address. Anything else, such as `10.0.0.999` or `10.0.0.10/24`, is an error and the server does not start. A key therefore cannot contain `:` in this form. To use such a key, write the user as a JSON object (`{"name":"alice","key":"a:b"}`).
 
-Removing a user via the Control API also disconnects any active sessions authenticated with that username.
+Removing a user via the Control API also disconnects any active sessions authenticated with that username, and closes the user's TCP connections carried by TCP boost.
 
 ::: warning Monitoring requires per-user keys
 Sharing a single `auth_key` across multiple clients works for the VPN data plane, but the Control API and the Prometheus exporter identify clients by their `user` label. Sessions authenticated with the global `auth_key` are reported as `user="(global)"`, so multiple clients collide on the same label and the Prometheus scrape is dropped. For multi-client monitoring give each client its own entry under `users` (or register them at runtime via `add_user`).
@@ -431,8 +431,30 @@ In JSON, the section is a `"hybrid"` object with snake_case keys (`enabled`, `tc
 | `UdpGro` | Lets the kernel hand over received packets in batches, lowering CPU use at high throughput. Automatically falls back to one-at-a-time receives on kernels without support (< 5.0). Linux only; no effect elsewhere. Set to `false` to restore the previous receive path | `true` |
 | `TunOffload` | Lets the kernel hand large batches of traffic to the tunnel interface in one read; mqvpn splits them, lowering CPU use at high throughput. Automatically falls back to one packet per read when the kernel does not support it. Linux only; no effect elsewhere. Set to `false` to restore the previous tunnel interface | `true` |
 | `TunGro` | Combines consecutive TCP packets, and consecutive UDP datagrams of the same size, headed for the tunnel interface into one larger write, lowering CPU use at high throughput. UDP datagrams are combined only on kernels 6.2 and later; older kernels keep writing them one at a time. No effect when `TunOffload` is `false`. Linux only; no effect elsewhere. Set to `false` to write packets one at a time as before | `true` |
+| `TunTxQueueLen` | How many packets the tunnel interface holds for mqvpn to read before it starts dropping them (the Linux `txqueuelen`). `0` keeps the kernel's value, which is 500 for a tunnel interface. When mqvpn cannot read as fast as programs send, for example on a router with a slow CPU, packets wait in this queue, and the wait adds to the delay of everything sent through the tunnel, pings included. A smaller queue such as `64` cuts that delay several times, at a cost in throughput; see [Tunnel queue length](#tunnel-queue-length). When mqvpn keeps up, the value makes no difference. Linux only; no effect elsewhere | `0` (the kernel's) |
 
-In JSON, the section is an `"advanced"` object with snake_case keys (`recv_rate_limit`, `udp_gso`, `udp_gro`, `tun_offload`, `tun_gro`).
+In JSON, the section is an `"advanced"` object with snake_case keys (`recv_rate_limit`, `udp_gso`, `udp_gro`, `tun_offload`, `tun_gro`, `tun_tx_queue_len`).
+
+#### Tunnel queue length
+
+Packets that programs send into the tunnel wait in the tunnel interface's queue until mqvpn reads them. The queue fills only when mqvpn reads more slowly than programs send, which happens when the CPU is the limit. A full queue then adds about its length times the packet size divided by the throughput to the delay of every packet. With `TunOffload` on, one queued packet can carry up to 64 KB of TCP data, so the default 500 packets can hold many megabytes. A smaller `TunTxQueueLen` keeps the delay low. In exchange, the queue overflows more often: TCP then loses packets and sends less, and UDP that programs send faster than mqvpn reads loses more of it.
+
+Measured on a server with 4 dedicated cores, two paths without shaping, and a ping running alongside; TCP with 4 connections. Median of 5 runs; "30% CPU" limits that side to 30% of one core, like a router:
+
+| Case | `TunTxQueueLen` | Throughput | Ping delay |
+|---|---|---|---|
+| upload, client at full CPU | `0` (500) | 5800 Mbit/s | 13.7 ms |
+| | `64` | 5222 Mbit/s | 3.6 ms |
+| upload, client at 30% CPU | `0` (500) | 1678 Mbit/s | 45.3 ms |
+| | `64` | 1464 Mbit/s | 8.6 ms |
+| download, server at 30% CPU | `0` (500) | 1682 Mbit/s | 57.3 ms |
+| | `64` | 1502 Mbit/s | 6.8 ms |
+| UDP sent at 1.2 Gbit/s, more than the tunnel carried | `0` (500) | 963 Mbit/s | 10.7 ms |
+| | `64` | 803 Mbit/s | 1.5 ms |
+| UDP at 400 Mbit/s, CPU not the limit | `0` (500) | 400 Mbit/s | 0.30 ms |
+| | `64` | 397 Mbit/s | 0.33 ms |
+
+The client's queue holds what it uploads and the server's what it sends down, so set the key on the side whose CPU is the limit, or on both.
 
 ### `[ClientManagement]` (client only)
 
@@ -595,13 +617,15 @@ echo '{"cmd":"add_user","name":"carol","key":"carol-secret","ip":"10.0.0.10"}' |
 
 If you leave out `ip` for a user that already has a fixed address, the address is kept and only the key changes.
 
+Changing only the key of an existing user disconnects nothing: sessions and TCP connections carried by TCP boost that were opened with the old key stay up. To cut off the old key, remove the user first, then add it again with the new key.
+
 Remove a user:
 
 ```bash
 echo '{"cmd":"remove_user","name":"carol"}' | nc 127.0.0.1 9090
 ```
 
-Removing a user also disconnects any active sessions authenticated with that username.
+Removing a user also disconnects any active sessions authenticated with that username, and closes the user's TCP connections carried by TCP boost.
 
 List users:
 
@@ -635,6 +659,17 @@ If you installed the debs or used install.sh, the systemd units are already in p
 
 ```bash
 sudo cmake --install build --prefix /usr/local
+```
+
+The units run mqvpn as root, but keep only the privileges it uses: managing network interfaces and the firewall, plus binding a port below 1024 for the server, and for the clients setting the group of the management socket and writing `/etc/resolv.conf` when `resolvectl` is not available. To run a unit in a network namespace, set `NetworkNamespacePath=/run/netns/<name>` in a drop-in; wrapping `ExecStart=` in `ip netns exec` does not work, because it needs a privilege the units do not keep.
+
+The server unit cannot read files that root may read only by bypassing their permissions. `server.conf`, the certificate and the key must be readable by root, and the directories above them searchable (`x`), under the ordinary permission checks: through the owner bits when root owns them, or through the group or other bits. The files that the deb and install.sh create meet this, and so do the ones certbot creates. If you upgrade and your key belongs to another user with mode `0600`, the server does not start: make the key root's (`sudo chown root /etc/mqvpn/server.key`), or let the unit read such files with a drop-in:
+
+```bash
+sudo systemctl edit mqvpn-server
+# add:
+#   [Service]
+#   CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 ```
 
 ### Server

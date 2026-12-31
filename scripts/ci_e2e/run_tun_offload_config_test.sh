@@ -1,11 +1,12 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 mp0rta and mqvpn contributors
-# run_tun_offload_config_test.sh — E2E test for the [Advanced] TunOffload and
-# TunGro config keys (Linux TUN with IFF_VNET_HDR + TSO/USO reads, and the
-# write-side TCP GRO, src/platform/linux/tun.c / tun_offload.c).
+# run_tun_offload_config_test.sh — E2E test for the [Advanced] TunOffload,
+# TunGro and TunTxQueueLen config keys (Linux TUN with IFF_VNET_HDR + TSO/USO
+# reads, the write-side TCP GRO, and the TUN's txqueuelen,
+# src/platform/linux/tun.c / tun_offload.c).
 #
-# Both keys have no CLI flag; the INI passed with -C is their only input, as
+# The keys have no CLI flag; the INI passed with -C is their only input, as
 # for UdpGso / UdpGro (run_udp_gso_config_test.sh, whose shape this follows).
 #
 # Log wording is pinned: the arms assert on these lines in
@@ -13,6 +14,7 @@
 #     "TUN device %s created (fd=%d, offloads: csum tso4 tso6[ uso4 uso6][ gro])"
 #     "TUN device %s created (fd=%d)"                   /* plain TUN */
 #     "TUN %s: MTU=%d"
+#     "TUN %s: txqueuelen=%d"                           /* TunTxQueueLen set */
 # If you reword them, update the "offloads: csum tso4" and " gro)" patterns
 # and the sed expressions in iperf3_tcp below in the same change. Both lines
 # are logged before the tunnel can come up, so checking them after tunnel-up
@@ -22,12 +24,14 @@
 #   A. default: offloads on and gro on, on both ends.
 #   B. TunOffload = false: plain TUN on both ends (no offloads, so no gro).
 #   C. TunGro = false: offloads on, gro off, on both ends.
-#   D. as A on persistent TUNs, which keep their offloads when closed: they are
+#   D. TunTxQueueLen = 64: both TUNs queue 64 packets (A-C keep the kernel's
+#      500, and log no txqueuelen line).
+#   E. as A on persistent TUNs, which keep their offloads when closed: they are
 #      off once mqvpn has stopped.
-#   E. as B on persistent TUNs whose offloads a killed mqvpn left on.
-#   F. a server that may not configure its persistent TUN (no CAP_NET_ADMIN)
+#   F. as B on persistent TUNs whose offloads a killed mqvpn left on.
+#   G. a server that may not configure its persistent TUN (no CAP_NET_ADMIN)
 #      gives it back with the offloads off. No tunnel, so no TCP.
-# Arms A-E then push TCP both ways through the tunnel with iperf3, since
+# Arms A-F then push TCP both ways through the tunnel with iperf3, since
 # TSO reads, GRO writes and their checksum handling only show up on TCP.
 # tcpdump on the receiving TUN counts packets longer than the TUN MTU: only
 # GRO writes them, so the gro arms must see some and the others none. This
@@ -158,6 +162,25 @@ check_marker() {
     return 0
 }
 
+# check_qlen <expect_qlen> <server_log> <client_log>
+# The txqueuelen of the TUN each end logged, as the kernel reports it.
+check_qlen() {
+    local expect="$1" server_log="$2" client_log="$3" ns log tun qlen
+    for ns in "$NS_SERVER" "$NS_CLIENT"; do
+        log="$server_log"
+        [ "$ns" = "$NS_CLIENT" ] && log="$client_log"
+        tun=$(sed -n 's/.*TUN device \([^ ]*\) created.*/\1/p' "$log" | tail -1)
+        qlen=$(ip netns exec "$ns" ip -o link show dev "$tun" 2>/dev/null |
+            sed -n 's/.* qlen \([0-9]*\).*/\1/p')
+        if [ "$qlen" != "$expect" ]; then
+            echo "  FAIL: $tun in $ns has qlen '${qlen}', expected $expect"
+            return 1
+        fi
+    done
+    echo "  OK: qlen $expect on both ends"
+    return 0
+}
+
 # iperf3_tcp <label> <expect_gro:0|1> <rx_ns> <rx_log> [-R]
 # One TCP run through the tunnel; fails below MIN_MBPS, or when the count of
 # over-MTU packets on the receiving end's TUN does not match expect_gro.
@@ -225,7 +248,7 @@ iperf3_tcp() {
     return 0
 }
 
-# Owned by root, so that root can open them without CAP_NET_ADMIN too (arm F).
+# Owned by root, so that root can open them without CAP_NET_ADMIN too (arm G).
 add_persistent_tuns() {
     ip netns exec "$NS_SERVER" ip tuntap add mode tun name mqvpn0 user root || return 1
     ip netns exec "$NS_CLIENT" ip tuntap add mode tun name mqvpn0 user root || return 1
@@ -256,10 +279,12 @@ add_tuns_of_killed_mqvpn() {
     check_tun_offloads on
 }
 
-# run_arm <arm_id> <expect_offload> <expect_gro> <extra_flags> [prepare_fn]
+# run_arm <arm_id> <expect_offload> <expect_gro> <expect_qlen> <extra_flags>
+#         [prepare_fn]
 run_arm() {
-    local arm_id="$1" expect_offload="$2" expect_gro="$3" extra_flags="$4"
-    local prepare="${5:-true}"
+    local arm_id="$1" expect_offload="$2" expect_gro="$3" expect_qlen="$4"
+    local extra_flags="$5"
+    local prepare="${6:-true}"
     local server_log="${LOG_DIR}/${arm_id}_server.log"
     local client_log="${LOG_DIR}/${arm_id}_client.log"
     local rc=0
@@ -289,6 +314,10 @@ run_arm() {
 
     check_marker "offloads: csum tso4" "$expect_offload" "$server_log" "$client_log" || rc=1
     check_marker " gro)" "$expect_gro" "$server_log" "$client_log" || rc=1
+    local qlen_logged=1
+    [ "$expect_qlen" = 500 ] && qlen_logged=0
+    check_marker ": txqueuelen=" "$qlen_logged" "$server_log" "$client_log" || rc=1
+    check_qlen "$expect_qlen" "$server_log" "$client_log" || rc=1
     if [ "$rc" -eq 0 ]; then
         iperf3_tcp "${arm_id}_ul" "$expect_gro" "$NS_SERVER" "$server_log" || rc=1
         iperf3_tcp "${arm_id}_dl" "$expect_gro" "$NS_CLIENT" "$client_log" -R || rc=1
@@ -299,29 +328,35 @@ run_arm() {
 }
 
 test_arm_default() {
-    run_arm "default" 1 1 ""
+    run_arm "default" 1 1 500 ""
 }
 
 test_arm_offload_off() {
     local ini="${LOG_DIR}/tun_offload_false.ini"
     printf '[Advanced]\nTunOffload = false\n' >"$ini"
-    run_arm "offload_off" 0 0 "-C $ini"
+    run_arm "offload_off" 0 0 500 "-C $ini"
 }
 
 test_arm_gro_off() {
     local ini="${LOG_DIR}/tun_gro_false.ini"
     printf '[Advanced]\nTunGro = false\n' >"$ini"
-    run_arm "gro_off" 1 0 "-C $ini"
+    run_arm "gro_off" 1 0 500 "-C $ini"
+}
+
+test_arm_tx_queue_len() {
+    local ini="${LOG_DIR}/tun_tx_queue_len_64.ini"
+    printf '[Advanced]\nTunTxQueueLen = 64\n' >"$ini"
+    run_arm "txqlen_64" 1 1 64 "-C $ini"
 }
 
 test_arm_persistent() {
-    run_arm "persistent" 1 1 "" add_persistent_tuns && check_tun_offloads off
+    run_arm "persistent" 1 1 500 "" add_persistent_tuns && check_tun_offloads off
 }
 
 test_arm_persistent_offload_off() {
     local ini="${LOG_DIR}/tun_offload_false.ini"
     printf '[Advanced]\nTunOffload = false\n' >"$ini"
-    run_arm "persistent_offload_off" 0 0 "-C $ini" add_tuns_of_killed_mqvpn
+    run_arm "persistent_offload_off" 0 0 500 "-C $ini" add_tuns_of_killed_mqvpn
 }
 
 test_arm_persistent_setup_failure() {
@@ -349,16 +384,17 @@ test_arm_persistent_setup_failure() {
 
 echo ""
 echo "================================================================"
-echo " TunOffload / TunGro config-key E2E"
+echo " TunOffload / TunGro / TunTxQueueLen config-key E2E"
 echo " Binary: $MQVPN"
 echo "================================================================"
 
 run_test "Arm A — default: offloads + gro on both ends, TCP both ways" test_arm_default
 run_test "Arm B — TunOffload = false: plain TUN, TCP both ways"         test_arm_offload_off
 run_test "Arm C — TunGro = false: offloads without gro, TCP both ways"  test_arm_gro_off
-run_test "Arm D — persistent TUN: offloads off after mqvpn stops"       test_arm_persistent
-run_test "Arm E — persistent TUN of a killed mqvpn, TunOffload = false" test_arm_persistent_offload_off
-run_test "Arm F — persistent TUN the server cannot configure"           test_arm_persistent_setup_failure
+run_test "Arm D — TunTxQueueLen = 64: 64-packet TUN queues, TCP both ways" test_arm_tx_queue_len
+run_test "Arm E — persistent TUN: offloads off after mqvpn stops"       test_arm_persistent
+run_test "Arm F — persistent TUN of a killed mqvpn, TunOffload = false" test_arm_persistent_offload_off
+run_test "Arm G — persistent TUN the server cannot configure"           test_arm_persistent_setup_failure
 
 echo ""
 echo "================================================================"

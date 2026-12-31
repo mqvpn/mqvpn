@@ -43,17 +43,28 @@
 #define CTRL_MAX_REQ          4096 /* per-connection request buffer */
 #define CTRL_MAX_CONNS        8    /* max concurrent control connections */
 #define CTRL_READ_TIMEOUT_SEC 5    /* close idle connections after 5s */
+/* ...and a reply the client stops reading (test_control_socket sets 1 s) */
+#ifndef CTRL_WRITE_TIMEOUT_SEC
+#  define CTRL_WRITE_TIMEOUT_SEC 5
+#endif
 /* CTRL_MAX_RESP_BYTES is in control_socket.h; test_control_socket checks that
  * the worst-case get_status fits. */
 
 /* ── Per-connection state ────────────────────────────────────────────────── */
 
-typedef struct {
+typedef struct ctrl_conn_s {
     int fd;
-    struct event *ev;
+    struct event *ev; /* EV_READ for the request, then EV_WRITE for the reply */
     char req[CTRL_MAX_REQ + 1];
     size_t req_len;
     ctrl_socket_t *cs;
+    /* The reply, sent as the socket takes it: one send() takes only what the
+     * send buffer has room for, which a large get_status can exceed. */
+    char *resp;
+    size_t resp_len;
+    size_t resp_off;                 /* bytes already sent */
+    int writing;                     /* ev waits for EV_WRITE */
+    struct ctrl_conn_s *prev, *next; /* cs->conns, for ctrl_socket_destroy */
 } ctrl_conn_t;
 
 /* ── Server handle ───────────────────────────────────────────────────────── */
@@ -66,7 +77,8 @@ struct ctrl_socket_s {
     /* RX offload counters getter (see ctrl_rx_stats_fn); NULL fn = report 0. */
     ctrl_rx_stats_fn rx_stats;
     void *rx_ctx;
-    int n_conns; /* active control connections */
+    int n_conns;        /* active control connections */
+    ctrl_conn_t *conns; /* the n_conns connections */
 };
 
 /* ── Response building ───────────────────────────────────────────────────── */
@@ -553,15 +565,71 @@ dispatch(const char *req, char *resp, size_t resp_len, ctrl_socket_t *cs)
 
 /* ── Connection read handler ─────────────────────────────────────────────── */
 
-/* The only connection teardown: event, fd, connection slot, struct. */
+/* The only connection teardown: event, fd, connection slot, reply, struct. */
 static void
 ctrl_conn_close(ctrl_conn_t *conn)
 {
     event_del(conn->ev);
     event_free(conn->ev);
     close(conn->fd);
+    if (conn->prev)
+        conn->prev->next = conn->next;
+    else
+        conn->cs->conns = conn->next;
+    if (conn->next) conn->next->prev = conn->prev;
     conn->cs->n_conns--;
+    free(conn->resp);
     free(conn);
+}
+
+static void ctrl_on_write(evutil_socket_t fd, short what, void *arg);
+
+/* Sends what is left of the reply and closes the connection once it is all
+ * sent or the client is gone. On a full send buffer it waits for EV_WRITE;
+ * a reply that makes no progress for CTRL_WRITE_TIMEOUT_SEC is dropped. */
+static void
+ctrl_conn_send(ctrl_conn_t *conn)
+{
+    while (conn->resp_off < conn->resp_len) {
+        /* MSG_NOSIGNAL: a client that went away is EPIPE, not SIGPIPE. */
+        ssize_t n = send(conn->fd, conn->resp + conn->resp_off,
+                         conn->resp_len - conn->resp_off, MSG_NOSIGNAL);
+        if (n > 0) {
+            conn->resp_off += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (!conn->writing) {
+                /* Not pending after event_del, so it can be reassigned; the
+                 * timeout restarts on every write event (EV_PERSIST). */
+                event_del(conn->ev);
+                struct timeval tv = {.tv_sec = CTRL_WRITE_TIMEOUT_SEC};
+                if (event_assign(conn->ev, conn->cs->eb, conn->fd, EV_WRITE | EV_PERSIST,
+                                 ctrl_on_write, conn) != 0 ||
+                    event_add(conn->ev, &tv) != 0)
+                    break;
+                conn->writing = 1;
+            }
+            return;
+        }
+        break; /* the client reset or closed the connection */
+    }
+    ctrl_conn_close(conn);
+}
+
+static void
+ctrl_on_write(evutil_socket_t fd, short what, void *arg)
+{
+    (void)fd;
+    ctrl_conn_t *conn = (ctrl_conn_t *)arg;
+    if (what & EV_TIMEOUT) {
+        LOG_WRN("control: client stopped reading, reply dropped after %zu of %zu bytes",
+                conn->resp_off, conn->resp_len);
+        ctrl_conn_close(conn);
+        return;
+    }
+    ctrl_conn_send(conn);
 }
 
 static void
@@ -631,22 +699,23 @@ ctrl_on_read(evutil_socket_t fd, short what, void *arg)
     int rlen = resp ? dispatch(conn->req, resp, resp_cap - 2, conn->cs) : 0;
     if (rlen <= 0) {
         /* no memory, or dispatch failed to format anything — close silently. */
-    } else if ((size_t)rlen >= resp_cap - 2) {
+        free(resp);
+        ctrl_conn_close(conn);
+        return;
+    }
+    if ((size_t)rlen >= resp_cap - 2) {
         /* Did not fit: send the fixed error rather than a cut body. */
-        static const char too_large[] =
-            "{\"ok\":false,\"error\":\"response too large\"}\n";
-        (void)write(fd, too_large, sizeof(too_large) - 1);
+        static const char too_large[] = "{\"ok\":false,\"error\":\"response too large\"}";
         LOG_WRN(
             "control: dispatch response truncated (would have been %d bytes, max %zu)",
             rlen, resp_cap - 2);
-    } else {
-        resp[rlen] = '\n';
-        resp[rlen + 1] = '\0';
-        (void)write(fd, resp, (size_t)rlen + 1);
+        memcpy(resp, too_large, sizeof(too_large) - 1);
+        rlen = (int)sizeof(too_large) - 1;
     }
-    free(resp);
-
-    ctrl_conn_close(conn);
+    resp[rlen] = '\n';
+    conn->resp = resp;
+    conn->resp_len = (size_t)rlen + 1;
+    ctrl_conn_send(conn);
 }
 
 /* ── Accept handler ──────────────────────────────────────────────────────── */
@@ -698,7 +767,16 @@ ctrl_on_accept(evutil_socket_t fd, short what, void *arg)
         return;
     }
     struct timeval tv = {.tv_sec = CTRL_READ_TIMEOUT_SEC};
-    event_add(conn->ev, &tv);
+    if (event_add(conn->ev, &tv) != 0) {
+        /* Never read nor timed out: it would hold a slot until destroy. */
+        event_free(conn->ev);
+        free(conn);
+        close(cfd);
+        return;
+    }
+    conn->next = cs->conns;
+    if (cs->conns) cs->conns->prev = conn;
+    cs->conns = conn;
     cs->n_conns++;
 }
 
@@ -797,6 +875,8 @@ void
 ctrl_socket_destroy(ctrl_socket_t *cs)
 {
     if (!cs) return;
+    while (cs->conns) /* a request still being read, or a reply being sent */
+        ctrl_conn_close(cs->conns);
     if (cs->ev_accept) {
         event_del(cs->ev_accept);
         event_free(cs->ev_accept);
