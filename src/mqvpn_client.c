@@ -189,6 +189,11 @@ struct cli_stream_s {
     uint8_t *capsule_buf;
     size_t capsule_len;
     size_t capsule_cap;
+#ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
+    /* connect-tcp: the final response decided the flow; a later header
+     * section is trailers */
+    int final_seen;
+#endif
 };
 
 /* ─── Client handle (opaque mqvpn_client_t) ─── */
@@ -1955,7 +1960,7 @@ cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
             if (st >= 100 && st < 200) {
                 /* Interim response — not a final status; a client MUST be
                  * able to parse 1xx before the final response and MAY
-                 * ignore it (RFC 9110 §15.2.1). */
+                 * ignore it (RFC 9110 §15.2). */
                 LOG_I(c, "tunnel interim status=%d, awaiting final response", st);
             } else if (final_seen) {
                 LOG_W(c, "tunnel duplicate :status %d ignored", st);
@@ -2315,16 +2320,25 @@ cli_connect_tcp_note_status(mqvpn_client_t *c, cli_conn_t *conn, int status)
     conn->tcp_lane_refused = 1;
 }
 
-/* mqvpn-tcp response headers: a 2xx makes the flow ACTIVE (uplink may flow),
- * anything else rejects it. */
+/* mqvpn-tcp response headers. An interim (1xx) response is skipped: the final
+ * response follows it (RFC 9110 §15.2, RFC 9114 §4.1). The final response
+ * decides once: a 2xx makes the flow ACTIVE (uplink may flow), anything else
+ * rejects it. A later section is trailers and changes nothing; it is still
+ * read, as xquic withholds the empty-FIN notify while a section is unread. */
 static void
 cli_connect_tcp_on_headers(cli_stream_t *stream, xqc_h3_request_t *h3_request)
 {
     uint8_t fin = 0;
     xqc_http_headers_t *hdrs = xqc_h3_request_recv_headers(h3_request, &fin);
-    if (!hdrs) return;
+    if (!hdrs || stream->final_seen) return;
 
     int status = cli_connect_tcp_parse_status(hdrs);
+    if (status >= 100 && status < 200) {
+        LOG_D(stream->conn->client,
+              "connect-tcp: interim status=%d, awaiting final response", status);
+        return;
+    }
+    stream->final_seen = 1;
     cli_connect_tcp_note_status(stream->conn->client, stream->conn, status);
     if (status >= 200 && status < 300) {
         mqvpn_tcp_lane_on_stream_established(stream->conn->tcp_lane, stream);
@@ -2345,6 +2359,12 @@ cli_connect_tcp_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
 }
 #endif /* MQVPN_HYBRID_TCP_LANE_ENABLED */
 
+/* xquic notifies each header section on its own: a response, interim (1xx)
+ * or final (RFC 9114 §4.1), as READ_HEADER once the one before it has been
+ * read, and the trailer section as READ_TRAILER. */
+#define CLI_READ_HEADER_SECTIONS \
+    (XQC_REQ_NOTIFY_READ_HEADER | XQC_REQ_NOTIFY_READ_TRAILER)
+
 static int
 cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
                 void *user_data)
@@ -2353,14 +2373,14 @@ cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
 
     switch (stream->role) {
     case CLI_STREAM_ROLE_CONNECT_IP:
-        if (flag & XQC_REQ_NOTIFY_READ_HEADER)
+        if (flag & CLI_READ_HEADER_SECTIONS)
             cli_connect_ip_on_headers(stream, h3_request);
         if (flag & XQC_REQ_NOTIFY_READ_BODY)
             return cli_connect_ip_on_body(stream, h3_request);
         return 0;
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
     case CLI_STREAM_ROLE_CONNECT_TCP:
-        if (flag & XQC_REQ_NOTIFY_READ_HEADER)
+        if (flag & CLI_READ_HEADER_SECTIONS)
             cli_connect_tcp_on_headers(stream, h3_request);
         /* A FIN with no body after everything was read comes as READ_EMPTY_FIN
          * alone; without it the downlink half-close would never be seen.

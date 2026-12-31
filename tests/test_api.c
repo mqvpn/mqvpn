@@ -2951,7 +2951,7 @@ TEST(conn_close_fires_closed_when_not_latched)
  *
  * One final (>=200) :status per conn: a duplicate :status comes from the
  * server and must not reach cli_signal_connect_fail's !tunnel_ok
- * invariant, and 1xx is not final (RFC 9110 §15.2.1). A local shutdown
+ * invariant, and 1xx is not final (RFC 9110 §15.2). A local shutdown
  * reports MQVPN_ERR_CLOSED, not a PROTOCOL failure. */
 
 
@@ -3023,7 +3023,7 @@ TEST(headers_interim_1xx_not_a_failure)
     mqvpn_client_t *c = make_test_client_with_closed_cb();
     ASSERT_EQ(mqvpn_client_test_conn_alloc(c), 0);
 
-    /* RFC 9110 §15.2.1: interim responses may precede the final one and a
+    /* RFC 9110 §15.2: interim responses may precede the final one and a
      * client MUST be able to parse them; they are not a terminal status. */
     const char *interim[] = {"103"};
     ASSERT_EQ(scan_status_headers(c, interim, 1), 0);
