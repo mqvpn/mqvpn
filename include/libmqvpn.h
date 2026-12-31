@@ -670,9 +670,11 @@ MQVPN_API int mqvpn_config_set_reinjection_deadline_params(mqvpn_config_t *cfg,
                                                            int deadline_lower_bound_ms);
 
 /* Redundant mode (client only): send each uplink UDP packet on every usable
- * path. An empty port list (n_ports == 0) duplicates all UDP; otherwise only
- * the listed destination ports. Returns MQVPN_ERR_INVALID_ARG for a NULL cfg,
- * n_ports > MQVPN_REDUNDANT_MAX_PORTS, ports == NULL with n_ports > 0, or a 0
+ * path, and ask the server to do the same for download UDP (needs
+ * redundant_dedup and a server that echoes mqvpn-redundant-ports). An empty
+ * port list (n_ports == 0) duplicates all UDP; otherwise only the listed
+ * service ports (upload destination, download source). Returns MQVPN_ERR_INVALID_ARG for
+ * a NULL cfg, n_ports > MQVPN_REDUNDANT_MAX_PORTS, ports == NULL with n_ports > 0, or a 0
  * port; duplicates are removed after the count check. */
 #define MQVPN_REDUNDANT_MAX_PORTS 16
 MQVPN_API int mqvpn_config_set_redundant(mqvpn_config_t *cfg, int enabled,

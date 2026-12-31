@@ -42,6 +42,10 @@ typedef struct {
      * the request that establishes the tunnel. */
     int has_other_reorder_value;
     int has_dedup_hdr; /* request advertised mqvpn-dedup */
+    /* mqvpn-redundant-ports [DD §17]: raw value, not NUL-terminated; NULL =
+     * absent. Applied by the request that establishes the tunnel. */
+    const char *down_ports;
+    size_t down_ports_len;
 } svr_req_headers_t;
 
 /* Test hook (mqvpn_server.c). */

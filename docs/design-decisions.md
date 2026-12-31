@@ -455,18 +455,30 @@ queued frame loses its header; a static assert in `src/dgram_ctx.h`
 holds each ID to this. A context is registered by a request header: the
 server accepts Context ID 2 only from a client that sent `mqvpn-reorder: v2`
 and Context ID 4 only from one that sent `mqvpn-dedup: v1`. The client
-accepts Context ID 2 only when it sent `mqvpn-reorder: v2` (it drops Context
-ID 4: the server never sends it), and sends Context ID 2 or 4 only when the
-server's answer echoed the header. A peer that does not answer gets a tunnel
+accepts Context ID 2 only when it sent `mqvpn-reorder: v2`, and Context ID 4
+only when it sent `mqvpn-redundant-ports` and the server's answer echoed both
+that and `mqvpn-dedup`. It sends Context ID 2 or 4 only when the server's
+answer echoed the header. A peer that does not answer gets a tunnel
 without that extension.
 
 Redundant mode sends each selected uplink packet on every path, so the
 server sees several copies. With dedup the client numbers each packet with a
 32-bit sequence number and the server forwards the first copy of each number
 and drops later ones, so the application behind the server sees each packet
-once. It covers the client-to-server direction only; the server never sends
-Context ID 4. `RedundantDedup = false` on either end, or an older peer,
-leaves the copies to reach the application.
+once. `RedundantDedup = false` on either end, or an older peer, leaves the
+copies to reach the application.
+
+Downloads are copied the same way when the client asks. On a request that
+advertises `mqvpn-dedup`, the client adds `mqvpn-redundant-ports: all` or a
+comma-separated port list (its `RedundantPorts`). The server accepts only
+when it accepted `mqvpn-dedup` on that request, not under `backup_fec`, and
+echoes `mqvpn-redundant-ports: 1`. It then sends UDP from the listed source
+ports (the service the client talks to, so one list covers a flow in both
+directions) on every active path that is neither standby nor frozen, with
+the same 4-byte header and its own sequence, through the same `redundant_tx`
+gate and overload rule as the client. The client keeps a window of its own
+for these numbers and forwards the first copy. A peer that does not know
+the field ignores it, so an older client or server gets no download copies.
 
 The server keeps a sliding window of the last 262144 sequence numbers per
 tunnel. A packet whose number is behind the window cannot be told from a copy
@@ -491,7 +503,8 @@ only cost is that copies reach the application, whereas an IPv6 tunnel below
 stays off for the rest of the connection, because a frame already made plain
 at the queue exit never gets its header back. While the capacity is not known
 yet, dedup is not used and nothing is decided. The server's tunnel MTU is not
-reduced, because it never sends Context ID 4.
+reduced: a download packet that does not fit with the 4-byte header is sent
+once, without it, as Context ID 0.
 
 ## §18 Client session control: answer at once, read the result from status (2026-12)
 

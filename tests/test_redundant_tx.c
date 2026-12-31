@@ -222,6 +222,41 @@ test_match_ports(void)
     assert(mqvpn_redundant_match(ports, 1, p, n) == 0);
 }
 
+/* Download copies match the source port (the service answering). */
+static void
+test_match_src_ports(void)
+{
+    uint16_t ports[1] = {4200};
+    uint8_t p[64];
+    size_t n = mk_udp4(p, 9999, 0);
+    p[20] = 4200 >> 8;
+    p[21] = 4200 & 0xff;
+    assert(mqvpn_redundant_match_src(ports, 1, p, n) == 1);
+    assert(mqvpn_redundant_match(ports, 1, p, n) == 0);
+    n = mk_udp4(p, 4200, 0); /* destination 4200, source 0 */
+    assert(mqvpn_redundant_match_src(ports, 1, p, n) == 0);
+    assert(mqvpn_redundant_match_src(NULL, 0, p, n) == 1);
+    n = mk_tcp4(p, 4200);
+    assert(mqvpn_redundant_match_src(NULL, 0, p, n) == 0);
+}
+
+static void
+test_format_ports(void)
+{
+    char s[MQVPN_REDUNDANT_PORTS_BUFSIZE];
+    mqvpn_redundant_format_ports(NULL, 0, s);
+    assert(strcmp(s, "all") == 0);
+    uint16_t two[2] = {4200, 65535};
+    mqvpn_redundant_format_ports(two, 2, s);
+    assert(strcmp(s, "4200,65535") == 0);
+    uint16_t full[16], back[16];
+    for (int i = 0; i < 16; i++)
+        full[i] = (uint16_t)(65535 - i);
+    mqvpn_redundant_format_ports(full, 16, s);
+    assert(strlen(s) == 16 * 6 - 1);
+    assert(mqvpn_redundant_parse_ports(s, back, 16) == 16 && back[15] == 65520);
+}
+
 /* ---- select / queue gate ---- */
 
 static const int U01[2] = {0, 1}, P0[1] = {0}, P1[1] = {1};
@@ -803,6 +838,8 @@ main(void)
     RUN(test_parse_port_list_rejects);
     RUN(test_match_all_udp);
     RUN(test_match_ports);
+    RUN(test_match_src_ports);
+    RUN(test_format_ports);
     RUN(test_select_all_fresh);
     RUN(test_select_skips_queued_path);
     RUN(test_select_relative_to_least_queued);
