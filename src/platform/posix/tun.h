@@ -50,6 +50,11 @@ int mqvpn_tun_write(mqvpn_tun_t *tun, const uint8_t *buf, size_t len);
 /* Assign an IPv6 address to the TUN device. */
 int mqvpn_tun_set_addr6(mqvpn_tun_t *tun, const char *addr6, int prefix_len);
 
+/* Linux only: mqvpn_tun_set_addr6() that also removes the TUN's other IPv6
+ * addresses, except link-local ones. A persistent TUN still has those of
+ * earlier runs. */
+int mqvpn_tun_set_only_addr6(mqvpn_tun_t *tun, const char *addr6, int prefix_len);
+
 /* Close the TUN device. */
 void mqvpn_tun_destroy(mqvpn_tun_t *tun);
 

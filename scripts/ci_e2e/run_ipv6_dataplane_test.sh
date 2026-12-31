@@ -150,48 +150,55 @@ echo "OK: client -> server underlay (IPv4)"
 ip netns exec "$NS_S" ping -c 1 -W 1 172.16.0.2 >/dev/null
 echo "OK: server -> external WAN"
 
-echo "=== Starting VPN server (with --subnet6) ==="
-ip netns exec "$NS_S" "$MQVPN" \
-    --mode server \
-    --listen "192.168.50.2:4433" \
-    --subnet "$SUBNET" \
-    --subnet6 "$SUBNET6" \
-    --cert "${WORK_DIR}/server.crt" \
-    --key "${WORK_DIR}/server.key" \
-    --auth-key "$PSK" \
-    --log-level debug > "${WORK_DIR}/server.log" 2>&1 &
-SERVER_PID=$!
-sleep 2
+start_server() {
+    echo "=== Starting VPN server (with --subnet6) ==="
+    ip netns exec "$NS_S" "$MQVPN" \
+        --mode server \
+        --listen "192.168.50.2:4433" \
+        --subnet "$SUBNET" \
+        --subnet6 "$SUBNET6" \
+        --cert "${WORK_DIR}/server.crt" \
+        --key "${WORK_DIR}/server.key" \
+        --auth-key "$PSK" \
+        --log-level debug > "${WORK_DIR}/server.log" 2>&1 &
+    SERVER_PID=$!
+    sleep 2
 
-if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-    echo "=== FAIL: Server process died ==="
-    cat "${WORK_DIR}/server.log"
-    exit 1
-fi
-echo "Server running (PID $SERVER_PID)"
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+        echo "=== FAIL: Server process died ==="
+        cat "${WORK_DIR}/server.log"
+        exit 1
+    fi
+    echo "Server running (PID $SERVER_PID)"
+}
 
-echo "=== Starting VPN client ==="
-ip netns exec "$NS_C" "$MQVPN" \
-    --mode client \
-    --server "192.168.50.2:4433" \
-    --auth-key "$PSK" \
-    --insecure \
-    --no-reconnect \
-    --log-level debug > "${WORK_DIR}/client.log" 2>&1 &
-CLIENT_PID=$!
-sleep 3
+start_client() {
+    echo "=== Starting VPN client ==="
+    ip netns exec "$NS_C" "$MQVPN" \
+        --mode client \
+        --server "192.168.50.2:4433" \
+        --auth-key "$PSK" \
+        --insecure \
+        --no-reconnect \
+        --log-level debug > "${WORK_DIR}/client.log" 2>&1 &
+    CLIENT_PID=$!
+    sleep 3
 
-if ! kill -0 "$CLIENT_PID" 2>/dev/null; then
-    echo "=== FAIL: Client process died ==="
-    echo ""
-    echo "--- Server log ---"
-    cat "${WORK_DIR}/server.log"
-    echo ""
-    echo "--- Client log ---"
-    cat "${WORK_DIR}/client.log"
-    exit 1
-fi
-echo "Client running (PID $CLIENT_PID)"
+    if ! kill -0 "$CLIENT_PID" 2>/dev/null; then
+        echo "=== FAIL: Client process died ==="
+        echo ""
+        echo "--- Server log ---"
+        cat "${WORK_DIR}/server.log"
+        echo ""
+        echo "--- Client log ---"
+        cat "${WORK_DIR}/client.log"
+        exit 1
+    fi
+    echo "Client running (PID $CLIENT_PID)"
+}
+
+start_server
+start_client
 
 # Show TUN devices
 echo ""
@@ -366,6 +373,72 @@ if [ "$FAIL" -ne 0 ]; then
 fi
 echo ""
 echo "=== Test 4 (ADDRESS_ASSIGN): PASS ==="
+
+# ---- Test 5: persistent TUNs that still have IPv6 addresses ----
+# The client's has the address it gets, and two of other runs that the kernel
+# would send from: a newer one of the same subnet, and one of another server
+# for destinations outside the tunnel subnet. The server's has its address with
+# another prefix length, and one that someone else gave it.
+echo ""
+echo "=== Test 5: persistent TUNs that still have IPv6 addresses ==="
+stop_and_check_sanitizer "$CLIENT_PID" "client" || SANITIZER_FAIL=1
+stop_and_check_sanitizer "$SERVER_PID" "server" || SANITIZER_FAIL=1
+
+add_persistent_tun() {
+    local ns="$1" addr
+    shift
+    ip netns exec "$ns" ip tuntap add mode tun name mqvpn0
+    ip netns exec "$ns" sysctl -w net.ipv6.conf.mqvpn0.disable_ipv6=0 >/dev/null
+    for addr in "$@"; do
+        ip netns exec "$ns" ip -6 addr add "$addr" dev mqvpn0
+    done
+}
+add_persistent_tun "$NS_S" fd00:abcd::1/120 fd00:abcd::53/112
+add_persistent_tun "$NS_C" fd00:abcd::2/112 fd00:abcd::9/112 2001:db8:9::2/112
+start_server
+start_client
+
+FAIL=0
+if ip netns exec "$NS_C" ping -6 -c 3 -W 2 fd00:abcd::1; then
+    echo "OK: IPv6 through the tunnel"
+else
+    echo "FAIL: no IPv6 through the tunnel"
+    FAIL=1
+fi
+
+# check_addr6 <netns> <addresses>: the global ones of mqvpn0, sorted
+check_addr6() {
+    local ns="$1" want="$2" got
+    got=$(ip netns exec "$ns" ip -o -6 addr show dev mqvpn0 scope global |
+        awk '{print $4}' | sort | xargs)
+    if [ "$got" = "$want" ]; then
+        echo "OK: $ns has $got"
+    else
+        echo "FAIL: $ns has '$got', want '$want'"
+        FAIL=1
+    fi
+}
+check_addr6 "$NS_C" "fd00:abcd::2/112"
+check_addr6 "$NS_S" "fd00:abcd::1/112 fd00:abcd::53/112"
+
+if grep -H "continuing IPv4-only" "${WORK_DIR}/server.log" "${WORK_DIR}/client.log"; then
+    echo "FAIL: an address that was already there counts as an error"
+    FAIL=1
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+    echo ""
+    echo "=== Test 5 (persistent TUNs): FAIL ==="
+    echo ""
+    echo "--- Server log ---"
+    cat "${WORK_DIR}/server.log"
+    echo ""
+    echo "--- Client log ---"
+    cat "${WORK_DIR}/client.log"
+    exit 1
+fi
+echo ""
+echo "=== Test 5 (persistent TUNs): PASS ==="
 
 echo ""
 echo "=== All IPv6 data plane tests PASSED ==="
