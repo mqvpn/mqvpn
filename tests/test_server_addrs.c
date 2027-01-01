@@ -87,6 +87,12 @@ test_duplicates_dropped_and_list_capped(void)
     assert(mqvpn_server_addrs_set(&a, ports, 2) == 0);
     assert(a.n == 2);
 
+    /* so is an IPv6 scope */
+    struct sockaddr_storage scopes[] = {v6(1), v6(1)};
+    ((struct sockaddr_in6 *)&scopes[1])->sin6_scope_id = 3;
+    assert(mqvpn_server_addrs_set(&a, scopes, 2) == 0);
+    assert(a.n == 2);
+
     struct sockaddr_storage many[MQVPN_MAX_SERVER_ADDRS + 4];
     for (int i = 0; i < MQVPN_MAX_SERVER_ADDRS + 4; i++)
         many[i] = v4((uint8_t)(i + 1));
@@ -111,6 +117,8 @@ test_refused_list_changes_nothing(void)
     assert_list(&a, (int[]){401}, 1);
     assert(mqvpn_server_addr_len(&bad[1]) == 0);
     assert(mqvpn_server_addr_len(&one) == sizeof(struct sockaddr_in));
+    struct sockaddr_storage six = v6(1);
+    assert(mqvpn_server_addr_len(&six) == sizeof(struct sockaddr_in6));
 }
 
 /* n_paths * n attempts, the caller moving one path per attempt, try every
@@ -141,6 +149,21 @@ test_every_path_meets_every_address(void)
             if (n > 1) assert(first != second);
         }
     }
+}
+
+/* A list set between two attempts does not restart the round. */
+static void
+test_new_list_keeps_the_place_in_the_lap(void)
+{
+    mqvpn_server_addrs_t a = {0};
+    struct sockaddr_storage in[] = {v4(1), v4(2), v4(3)};
+    assert(mqvpn_server_addrs_set(&a, in, 3) == 0);
+    mqvpn_server_addrs_next(&a, 1);
+    assert(tag(mqvpn_server_addrs_current(&a)) == 402);
+    assert(mqvpn_server_addrs_set(&a, in, 3) == 0); /* resolved again, unchanged */
+    assert(tag(mqvpn_server_addrs_current(&a)) == 402);
+    mqvpn_server_addrs_next(&a, 1);
+    assert(tag(mqvpn_server_addrs_current(&a)) == 403);
 }
 
 static void
@@ -182,6 +205,7 @@ main(void)
     test_duplicates_dropped_and_list_capped();
     test_refused_list_changes_nothing();
     test_every_path_meets_every_address();
+    test_new_list_keeps_the_place_in_the_lap();
     test_last_good_address_comes_first();
     printf("test_server_addrs: all passed\n");
     return 0;

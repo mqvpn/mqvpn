@@ -4303,11 +4303,37 @@ TEST(server_addrs_rotate_and_back_off_per_pass)
 
     static const int want_octet[] = {2, 1, 2, 1};
     static const int want_delay[] = {5, 5, 10, 10};
+    const mqvpn_hybrid_config_t *pol = mqvpn_client_test_hybrid_policy(c);
     for (int i = 0; i < 4; i++) {
         ASSERT_EQ(fail_attempt(c), want_delay[i]);
         ASSERT_EQ(dialed_octet(c), want_octet[i]);
+        /* the hybrid classifier's raw-lane address follows */
+        ASSERT_EQ(pol->client_server_addr[0].net[3], want_octet[i]);
         start_retry(c);
         ASSERT_EQ(dialed_octet(c), want_octet[i]); /* the attempt keeps it */
+    }
+    mqvpn_client_destroy(c);
+}
+
+/* With two paths a lap is two attempts, and the second lap starts one
+ * address later: path and address pair up in all four ways. */
+TEST(server_addrs_lap_is_one_attempt_per_path)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_clocked_connecting_client(&t, FAKE_ACCEPT_ALL);
+    fake_transport_t *t2 = next_fake();
+    t2->mode = FAKE_ACCEPT_ALL;
+    ASSERT_NE(mqvpn_client_add_path(c, NULL, fake_path_ops(), t2, NULL),
+              (mqvpn_path_handle_t)-1);
+    struct sockaddr_storage two[2] = {loopback_ss(1), loopback_ss(2)};
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, two, 2), MQVPN_OK);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+
+    static const int want_octet[] = {2, 2, 1, 1}; /* after (path 0, .1) */
+    for (int i = 0; i < 4; i++) {
+        fail_attempt(c);
+        ASSERT_EQ(dialed_octet(c), want_octet[i]);
+        start_retry(c);
     }
     mqvpn_client_destroy(c);
 }
@@ -4351,6 +4377,7 @@ TEST(server_addrs_set_keeps_live_connection_address)
 
 static int g_prepare_calls;
 static mqvpn_client_t *g_prepare_answer_now; /* answer from inside the callback */
+static mqvpn_client_t *g_prepare_disconnect; /* give up from prepare_connect */
 static int g_resched_calls;
 static int g_resched_calls_at_prepare;
 static mqvpn_client_t *g_resched_disconnect; /* give up from reconnect_scheduled */
@@ -4370,6 +4397,7 @@ mock_prepare_connect(void *u)
     (void)u;
     g_prepare_calls++;
     g_resched_calls_at_prepare = g_resched_calls;
+    if (g_prepare_disconnect) mqvpn_client_disconnect(g_prepare_disconnect);
     if (g_prepare_answer_now) mqvpn_client_connect_ready(g_prepare_answer_now);
 }
 
@@ -4401,6 +4429,7 @@ make_preparing_client(fake_transport_t **out)
     g_prepare_answer_now = NULL;
     g_resched_calls = 0;
     g_resched_disconnect = NULL;
+    g_prepare_disconnect = NULL;
     return c;
 }
 
@@ -4453,6 +4482,57 @@ TEST(prepare_connect_skipped_after_disconnect)
     ASSERT_EQ(g_resched_calls, 1);
     ASSERT_EQ(g_prepare_calls, 0);
     g_resched_disconnect = NULL;
+    mqvpn_client_destroy(c);
+}
+
+/* prepare_connect itself may disconnect. */
+TEST(prepare_connect_may_disconnect)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_preparing_client(&t);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+    g_prepare_disconnect = c;
+    g_recovery_fake_now_us += STALL_THRESHOLD_US;
+    mqvpn_client_tick(c);
+    for (int i = 0; i < 100 && g_prepare_calls == 0; i++) {
+        g_recovery_fake_now_us += 1000000;
+        mqvpn_client_tick(c);
+    }
+    ASSERT_EQ(g_prepare_calls, 1);
+    g_prepare_disconnect = NULL;
+    g_recovery_fake_now_us += 120 * 1000000ull;
+    mqvpn_client_tick(c);
+    ASSERT_NE(mqvpn_client_get_state(c), MQVPN_STATE_CONNECTING);
+    ASSERT_NE(mqvpn_client_get_state(c), MQVPN_STATE_RECONNECTING);
+    ASSERT_EQ(g_prepare_calls, 1);
+    mqvpn_client_destroy(c);
+}
+
+/* Every way a retry gets armed asks the platform again: a retry that could
+ * not start, a manual connect() that could not, and the watchdog finding no
+ * connection. */
+TEST(prepare_connect_asked_on_every_armed_retry)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_preparing_client(&t);
+    g_prepare_answer_now = c;
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+    fail_attempt(c);
+    ASSERT_EQ(g_prepare_calls, 1);
+
+    ASSERT_EQ(mqvpn_client_test_conn_alloc(c), 0); /* a start is refused now */
+    start_retry(c);
+    ASSERT_EQ(mqvpn_client_get_state(c), MQVPN_STATE_RECONNECTING);
+    ASSERT_EQ(g_prepare_calls, 2);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_ERR_ENGINE);
+    ASSERT_EQ(g_prepare_calls, 3);
+    ASSERT_EQ(mqvpn_client_test_conn_free(c), 0);
+
+    ASSERT_EQ(mqvpn_client_test_force_state(c, MQVPN_STATE_CONNECTING), 0);
+    g_recovery_fake_now_us += STALL_THRESHOLD_US;
+    mqvpn_client_tick(c); /* the watchdog, with no connection to close */
+    ASSERT_EQ(mqvpn_client_get_state(c), MQVPN_STATE_RECONNECTING);
+    ASSERT_EQ(g_prepare_calls, 4);
     mqvpn_client_destroy(c);
 }
 
@@ -6842,10 +6922,13 @@ main(void)
 #endif
     run_handshake_timeout_flag();
     run_server_addrs_rotate_and_back_off_per_pass();
+    run_server_addrs_lap_is_one_attempt_per_path();
     run_server_addr_single_backs_off_every_attempt();
     run_server_addrs_set_keeps_live_connection_address();
     run_prepare_connect_holds_the_retry();
     run_prepare_connect_skipped_after_disconnect();
+    run_prepare_connect_may_disconnect();
+    run_prepare_connect_asked_on_every_armed_retry();
     run_prepare_connect_answered_at_once_and_manual_connect();
     run_path_fail_no_answer_on_stalled_primary();
     run_path_fail_send_before_active();
