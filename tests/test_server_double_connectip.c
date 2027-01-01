@@ -190,6 +190,20 @@ cli_h3_conn_create(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, void *user_data
     return 0;
 }
 
+static int g_cli_dgrams; /* HTTP Datagrams the client received */
+
+static void
+cli_dgram_read(xqc_h3_conn_t *h3_conn, const void *data, size_t len, void *user_data,
+               uint64_t recv_time)
+{
+    (void)h3_conn;
+    (void)data;
+    (void)len;
+    (void)user_data;
+    (void)recv_time;
+    g_cli_dgrams++;
+}
+
 static int
 cli_h3_conn_close(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, void *user_data)
 {
@@ -637,13 +651,19 @@ dedup_same_connection_phases(const env_t *e, xqc_h3_request_t **req)
 
 /* ─── setup shared by the two servers ─── */
 
-static int g_overflow_logs; /* "server capsule buffer overflow" lines seen */
+static int g_overflow_logs;   /* "server capsule buffer overflow" lines seen */
+static int g_end_stream_logs; /* "ending the tunnel stream" lines seen */
+static int g_answer_err_logs; /* "send ADDRESS_ASSIGN (answer)" lines seen */
+static int g_flush_err_logs;  /* "send queued capsules" lines seen */
 
 static void
 svr_log_capture(mqvpn_log_level_t level, const char *msg, void *user_ctx)
 {
     (void)level;
     (void)user_ctx;
+    g_end_stream_logs += strstr(msg, "ending the tunnel stream: ") != NULL;
+    g_answer_err_logs += strstr(msg, "send ADDRESS_ASSIGN (answer): ") != NULL;
+    g_flush_err_logs += strstr(msg, "send queued capsules: ") != NULL;
     if (strstr(msg, "server capsule buffer overflow, closing connection"))
         g_overflow_logs++;
     /* xquic's per-stream and per-connection reports, and its line for every
@@ -762,6 +782,7 @@ cli_engine_new(void)
                 .h3_request_close_notify = cli_h3_request_close,
                 .h3_request_read_notify = cli_h3_request_read,
             },
+        .h3_ext_dgram_cbs = {.dgram_read_notify = cli_dgram_read},
     };
     if (xqc_h3_ctx_init(g_cli_engine, &h3_cbs) != XQC_OK) {
         printf("FAIL: xqc_h3_ctx_init\n");
@@ -1241,6 +1262,49 @@ addr_list_bad_request_ends_stream_only(const env_t *e)
     return rc;
 }
 
+/* The session ends with the server's reset, not with the client's half of the
+ * stream: the client reads no packet between its capsule and the check. */
+static int
+bad_request_releases_session_at_once(const env_t *e)
+{
+    static const uint8_t cap[] = {0x02, 0}; /* ADDRESS_REQUEST with no entry */
+    uint8_t pkt[40] = {0x45, 0, 0, 40, [8] = 64, [9] = 17, [12] = 8, 8, 8, 8};
+    xqc_h3_request_t *r = agreed_open(e, 1);
+    if (check(r != NULL, "agreed tunnel up")) return 1;
+    memcpy(pkt + 16, g_last_assigned_ip, 4);
+    const int dgrams = g_cli_dgrams;
+    int rc = check(xqc_h3_request_send_body(r, (unsigned char *)cap, sizeof(cap), 0) ==
+                       (ssize_t)sizeof(cap),
+                   "capsule written");
+    xqc_engine_main_logic(g_cli_engine);
+    for (int i = 0; i < 400 && mqvpn_server_get_n_clients(e->svr) > 0; i++) {
+        struct pollfd p = {.fd = e->svr_fd, .events = POLLIN};
+        poll(&p, 1, 5);
+        mqvpn_bind_posix_server_drain(e->tctx, e->svr, 64);
+        mqvpn_server_tick(e->svr);
+    }
+    rc |= check(mqvpn_server_get_n_clients(e->svr) == 0 && !g_al.closed,
+                "0 sessions while the client's half of the stream is open");
+    rc |= check(mqvpn_server_on_tun_packet(e->svr, pkt, sizeof(pkt)) == MQVPN_OK,
+                "a packet for the address it had is taken");
+
+    /* A tunnel set up before the old stream is gone must survive its close. */
+    static cli_req_ctx_t next;
+    const cli_opts_t o = {.addr_list = 1};
+    xqc_h3_request_t *r2 = send_req(e, &next, &o);
+    WAIT(e, g_al.closed);
+    settle(e);
+    rc |= check(g_al.closed && g_cli_dgrams == dgrams, "and not forwarded");
+    rc |= check(r2 && next.status == 200 && !next.closed &&
+                    mqvpn_server_get_n_clients(e->svr) == 1,
+                "the next tunnel outlives the old stream's close");
+    if (r2 && !next.closed) xqc_h3_request_close(r2);
+    WAIT(e, next.closed && mqvpn_server_get_n_clients(e->svr) == 0);
+    free(next.body);
+    next.body = NULL;
+    return rc;
+}
+
 static const uint8_t BAD_ASSIGN[] = {0, 4, 10, 0, 0, 9, 33}; /* prefix 33 */
 /* 10.0.0.0-10.0.0.255 and 10.0.0.128-10.0.1.0 overlap */
 static const uint8_t BAD_ROUTE[] = {4, 10, 0, 0, 0,   10, 0, 0, 255, 0,
@@ -1335,6 +1399,64 @@ agreed_oversized_capsule_closes_connection(const env_t *e)
     return check(g_conn2_closed && g_overflow_logs == 1 &&
                      mqvpn_server_get_n_clients(e->svr) == 0,
                  "agreed: connection closed, the overflow line logged once");
+}
+
+/* The server cannot send the answer: a failure of its own, so the connection
+ * goes, not just the stream. Runs on its own connection. */
+static int
+answer_failure_closes_connection(const env_t *e, int addr_list)
+{
+    cap_t c[8];
+    xqc_h3_request_t *r = al_open(e, addr_list);
+    const int first = addr_list ? 2 : 4;
+    if (check(r != NULL && wait_caps(e, &g_al, first, c, 8) == first,
+              "tunnel up on a connection of its own"))
+        return 1;
+    const int ends = g_end_stream_logs, errs = g_answer_err_logs;
+    mqvpn_server_test_cap_send_fail(e->svr, 1);
+    /* The send may be cut off when the connection goes. */
+    cli_send_cap(e, &g_al, r, XQC_H3_CAPSULE_ADDRESS_REQUEST, REQ_V4_ANY,
+                 sizeof(REQ_V4_ANY));
+    WAIT(e, g_conn2_closed);
+    mqvpn_server_test_cap_send_fail(e->svr, 0);
+    return check(g_conn2_closed && mqvpn_server_get_n_clients(e->svr) == 0 &&
+                     g_answer_err_logs == errs + 1 && g_end_stream_logs == ends,
+                 "connection closed, the send error logged once, no stream-end line");
+}
+
+static int
+agreed_answer_failure_closes_connection(const env_t *e)
+{
+    return answer_failure_closes_connection(e, 1);
+}
+
+static int
+legacy_answer_failure_closes_connection(const env_t *e)
+{
+    return answer_failure_closes_connection(e, 0);
+}
+
+/* Queued capsules fail on the write notification: the connection goes too. */
+static int
+flush_failure_closes_connection(const env_t *e)
+{
+    mqvpn_server_test_cap_send_again(e->svr, 2);
+    xqc_h3_request_t *r = al_open(e, 1);
+    if (check(r != NULL, "agreed request gets 200 while the stream takes nothing"))
+        return 1;
+    const uint32_t off = g_last_assigned_ip[3];
+    settle(e);
+    int rc = check(mqvpn_server_test_cap_tx_pending(e->svr, off) == 1, "capsules queued");
+    const int ends = g_end_stream_logs, errs = g_flush_err_logs;
+    mqvpn_server_test_cap_send_fail(e->svr, 1);
+    rc |= check(mqvpn_server_test_tunnel_writable(e->svr, off) < 0,
+                "the write notification reports the failure");
+    mqvpn_server_test_cap_send_fail(e->svr, 0);
+    WAIT(e, g_conn2_closed);
+    rc |= check(g_conn2_closed && mqvpn_server_get_n_clients(e->svr) == 0 &&
+                    g_flush_err_logs == errs + 1 && g_end_stream_logs == ends,
+                "connection closed, the send error logged once, no stream-end line");
+    return rc;
 }
 
 static int
@@ -1452,20 +1574,31 @@ addr_list_phases(void)
     RUN_PHASE(e, addr_list_request_split_delivery);
     RUN_PHASE(e, addr_list_many_requests_answered);
     RUN_PHASE(e, addr_list_bad_request_ends_stream_only);
+    RUN_PHASE(e, bad_request_releases_session_at_once);
     RUN_PHASE(e, addr_list_client_capsules_validated);
     RUN_PHASE(e, blocked_capsules_flush_in_order);
     RUN_PHASE(e, close_while_pending);
     RUN_PHASE(e, headers_full);
     RUN_PHASE(e, legacy_oversized_capsule_still_skipped);
 
-    /* Last, on a connection of its own: the server closes it. */
+    /* Last, each on a connection of its own: the server closes it. */
     static xqc_cid_t cid2;
-    g_handshake_finished = 0;
-    if (rc == 0 && cli_connect(&svr_addr, &g_conn2_closed, &cid2) == 0) {
-        pump_wait(svr, tctx, svr_fd, &cli_addr, cli_fd, 2000, &g_handshake_finished);
-        env.cid = &cid2;
-        RUN_PHASE(e, agreed_oversized_capsule_closes_connection);
-    }
+    env.cid = &cid2;
+#define RUN_ON_NEW_CONN(fn)                                                   \
+    do {                                                                      \
+        g_handshake_finished = 0;                                             \
+        g_conn2_closed = 0;                                                   \
+        if (rc == 0 && cli_connect(&svr_addr, &g_conn2_closed, &cid2) == 0) { \
+            pump_wait(svr, tctx, svr_fd, &cli_addr, cli_fd, 2000,             \
+                      &g_handshake_finished);                                 \
+            RUN_PHASE(e, fn);                                                 \
+        }                                                                     \
+    } while (0)
+    RUN_ON_NEW_CONN(agreed_answer_failure_closes_connection);
+    RUN_ON_NEW_CONN(legacy_answer_failure_closes_connection);
+    RUN_ON_NEW_CONN(flush_failure_closes_connection);
+    RUN_ON_NEW_CONN(agreed_oversized_capsule_closes_connection);
+#undef RUN_ON_NEW_CONN
 
     xqc_engine_destroy(g_cli_engine);
     mqvpn_server_destroy(svr);

@@ -199,6 +199,7 @@ struct mqvpn_server_s {
     int n_sessions;
     int max_clients;
     int test_cap_send_again; /* mqvpn_server_test_cap_send_again */
+    int test_cap_send_fail;  /* mqvpn_server_test_cap_send_fail */
 
     /* Backpressure: TUN packets dropped because xquic returned -XQC_EAGAIN
      * for their client (all clients) */
@@ -939,7 +940,10 @@ svr_cap_send(void *ctx, const uint8_t *data, size_t len)
         x->s->test_cap_send_again--;
         return MQVPN_CAPSULE_SEND_AGAIN;
     }
-    ssize_t n = xqc_h3_request_send_body(x->h3_request, (unsigned char *)data, len, 0);
+    ssize_t n =
+        x->s->test_cap_send_fail
+            ? -XQC_ESTREAM_RESET
+            : xqc_h3_request_send_body(x->h3_request, (unsigned char *)data, len, 0);
     if (n == -XQC_EAGAIN) return MQVPN_CAPSULE_SEND_AGAIN;
     if (n <= 0) {
         x->failed = 1;
@@ -971,13 +975,20 @@ svr_send_capsule(mqvpn_server_t *s, svr_stream_t *stream, xqc_h3_request_t *h3_r
     return -1;
 }
 
-/* End the tunnel stream only. The writer goes first: after a failed send
- * only free is valid, and the close can free the stream before it returns. */
+/* End the tunnel stream only, for a peer that sent a malformed capsule.
+ * Everything else goes first: the close can free the stream before it
+ * returns. */
 static void
 svr_end_tunnel_stream(mqvpn_server_t *s, svr_stream_t *stream,
                       xqc_h3_request_t *h3_request)
 {
     mqvpn_capsule_writer_free(&stream->cap_tx);
+    /* xquic keeps the stream until the peer closes its half too: the session
+     * does not wait for that. */
+    svr_session_release(s, stream->conn);
+    /* No longer the tunnel stream: its close must not release a tunnel the
+     * connection set up in the meantime. */
+    stream->role = SVR_STREAM_ROLE_UNKNOWN;
     xqc_int_t rc = xqc_h3_request_close(h3_request);
     if (rc != XQC_OK) LOG_W(s, "closing the tunnel stream: %d", (int)rc);
 }
@@ -1259,6 +1270,9 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
     if (svr_assign_client_ip(s, conn) < 0) return -1;
 
     if (svr_send_tunnel_capsules(s, stream, h3_request) < 0) {
+        /* A write notification before the connection closes must not send
+         * the rest of a capsule for the address returned here. */
+        mqvpn_capsule_writer_free(&stream->cap_tx);
         svr_unassign_tunnel(s, conn);
         return -1;
     }
@@ -1786,10 +1800,12 @@ typedef struct {
     mqvpn_server_t *s;
     svr_stream_t *stream;
     xqc_h3_request_t *h3_request;
+    int fatal; /* the server's own failure: the connection closes */
 } svr_capsule_ctx_t;
 
 /* Answer an ADDRESS_REQUEST on an agreed stream with one full-list
- * ADDRESS_ASSIGN (RFC 9484 §4.7.2). NULL, or why the stream must end. */
+ * ADDRESS_ASSIGN (RFC 9484 §4.7.2). NULL, or why the stream must end; sets
+ * x->fatal when the failure is the server's own. */
 static const char *
 svr_answer_address_request(svr_capsule_ctx_t *x, const uint8_t *payload, size_t len)
 {
@@ -1804,7 +1820,8 @@ svr_answer_address_request(svr_capsule_ctx_t *x, const uint8_t *payload, size_t 
     const char *why = NULL;
     int rc = mqvpn_addr_request_answer(&list, payload, len, &answer, &alen, &first);
     if (rc == MQVPN_ADDR_REQ_NOMEM) {
-        why = "no memory to answer ADDRESS_REQUEST";
+        LOG_E(x->s, "no memory to answer ADDRESS_REQUEST, closing connection");
+        x->fatal = 1;
     } else if (rc != 0) {
         why = "malformed ADDRESS_REQUEST";
     } else {
@@ -1812,7 +1829,7 @@ svr_answer_address_request(svr_capsule_ctx_t *x, const uint8_t *payload, size_t 
         if (svr_send_capsule(x->s, x->stream, x->h3_request,
                              XQC_H3_CAPSULE_ADDRESS_ASSIGN, answer, alen,
                              "ADDRESS_ASSIGN (answer)") < 0)
-            why = "ADDRESS_REQUEST answer not sent";
+            x->fatal = 1;
     }
     free(answer);
     return why;
@@ -1833,14 +1850,16 @@ svr_on_agreed_capsule(svr_capsule_ctx_t *x, uint64_t type, const uint8_t *payloa
         why = "malformed ROUTE_ADVERTISEMENT";
     } else {
         why = svr_answer_address_request(x, payload, len);
+        if (x->fatal) return -1;
         if (!why) return 0;
     }
     LOG_W(x->s, "ending the tunnel stream: %s", why);
     return -1;
 }
 
-/* One capsule of a handled type. Nonzero ends the stream (RFC 9297 §3.3): the
- * capsule is malformed, or its answer could not be sent. */
+/* One capsule of a handled type. Nonzero ends the stream (RFC 9297 §3.3) when
+ * the capsule is malformed, and the connection (x->fatal) when its answer
+ * could not be sent. */
 static int
 svr_on_capsule(void *ctx, uint64_t type, const uint8_t *cap_payload, size_t cap_len)
 {
@@ -1869,8 +1888,10 @@ svr_on_capsule(void *ctx, uint64_t type, const uint8_t *cap_payload, size_t cap_
                                                        32);
             if (svr_send_capsule(s, stream, x->h3_request, XQC_H3_CAPSULE_ADDRESS_ASSIGN,
                                  resp_payload, resp_written,
-                                 "ADDRESS_ASSIGN (answer)") < 0)
+                                 "ADDRESS_ASSIGN (answer)") < 0) {
+                x->fatal = 1;
                 return -1;
+            }
         }
     }
     return 0;
@@ -1914,7 +1935,15 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
             LOG_E(s, "server capsule buffer allocation failed, closing connection");
             return -1;
         case MQVPN_CAPSULE_REJECTED:
-            /* A negative return would close the whole connection. */
+            if (ctx.fatal) {
+                /* An mqvpn client does not recover from a tunnel stream that
+                 * ends under a live connection; after a failed send only free
+                 * is valid. */
+                mqvpn_capsule_writer_free(&stream->cap_tx);
+                return -1;
+            }
+            /* The peer's malformed capsule: a negative return would close the
+             * whole connection. */
             svr_end_tunnel_stream(s, stream, h3_request);
             return 0;
         default:
@@ -2003,8 +2032,8 @@ cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
             return 0;
 #endif
         case SVR_STREAM_ROLE_UNKNOWN: {
-            /* 501 already sent; discard the body so it does not hold flow
-             * control. */
+            /* 501 already sent, or an ended tunnel stream; discard the body so
+             * it does not hold flow control. */
             unsigned char drain[4096];
             while (xqc_h3_request_recv_body(h3_request, drain, sizeof(drain), &fin) > 0) {
             }
@@ -2027,7 +2056,10 @@ cb_request_write(xqc_h3_request_t *h3_request, void *strm_user_data)
         svr_cap_send_ctx_t ctx = {.s = s, .h3_request = h3_request};
         if (mqvpn_capsule_writer_flush(&stream->cap_tx, svr_cap_send, &ctx) < 0) {
             LOG_E(s, "send %s: %zd", "queued capsules", ctx.ret);
-            svr_end_tunnel_stream(s, stream, h3_request);
+            /* The server's own failure: xquic closes the connection on a
+             * negative return. After a failed flush only free is valid. */
+            mqvpn_capsule_writer_free(&stream->cap_tx);
+            return -1;
         }
         return 0;
     }
@@ -2058,11 +2090,22 @@ mqvpn_server_test_cap_send_again(mqvpn_server_t *s, int n)
     s->test_cap_send_again = n;
 }
 
+MQVPN_INTERNAL void
+mqvpn_server_test_cap_send_fail(mqvpn_server_t *s, int on)
+{
+    s->test_cap_send_fail = on;
+}
+
 MQVPN_INTERNAL int
 mqvpn_server_test_tunnel_writable(mqvpn_server_t *s, uint32_t off)
 {
     svr_stream_t *stream = svr_test_tunnel_stream(s, off);
-    return stream ? cb_request_write(stream->h3_request, stream) : -1;
+    if (!stream) return -1;
+    svr_conn_t *conn = stream->conn;
+    int rc = cb_request_write(stream->h3_request, stream);
+    /* xquic closes the connection when the write notification fails. */
+    if (rc < 0) svr_evict_session(s, conn);
+    return rc;
 }
 
 /* The peer sent RESET_STREAM (only that; not STOP_SENDING or a clean FIN).

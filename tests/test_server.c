@@ -4546,6 +4546,13 @@ tweak_svr_log_info(mqvpn_config_t *cfg)
     mqvpn_config_set_log_level(cfg, MQVPN_LOG_INFO);
 }
 
+static int
+done_addr_request_logged(loopback_t *lb)
+{
+    (void)lb;
+    return g_svr_addr_request_logs > 0;
+}
+
 /* A real client and a real server agree on the address list: the client asks
  * once, and the server's answer (the list again) changes nothing. */
 static void
@@ -4560,7 +4567,9 @@ addr_list_real_pair(int v6)
     g_lb_server_v6 = 0;
     loopback_pump_until(&lb, done_established, 10000);
     ASSERT_EQ(mqvpn_client_set_tun_active(lb.cli, 1, -1), MQVPN_OK);
-    loopback_pump_until(&lb, done_never, 300); /* the request and its answer */
+    loopback_pump_until(&lb, done_addr_request_logged, 10000);
+    ASSERT_EQ(g_svr_addr_request_logs, 1);
+    loopback_pump_until(&lb, done_never, 100); /* a second request would show */
 
     ASSERT_EQ(mqvpn_client_get_state(lb.cli), MQVPN_STATE_ESTABLISHED);
     ASSERT_EQ(mqvpn_client_test_conn_addr_list_agreed(lb.cli), 1);
