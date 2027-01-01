@@ -338,8 +338,11 @@ for fam in 4 6; do
         check "IPv$fam: S -> C TTL $ttl as it arrives on C's TUN" \
             "$(seen "$NS_C" "$(echo_req "$fam" "$size")")" "$ttl"
     done
-    check "IPv$fam: TTL of every TCP packet on S's TUN" "$(seen "$NS_S" "tcp port 179")" 1
-    check "IPv$fam: TTL of every TCP packet on C's TUN" "$(seen "$NS_C" "tcp port 179")" 1
+    # SYNs and SYN-ACKs only: once a connection is closed the kernel sends
+    # its last ACK itself, with the default TTL, not the socket's
+    eval "hs=\"tcp port 179 and (\$SYN$fam or \$SYNACK$fam)\""
+    check "IPv$fam: TTL of the TCP SYNs and SYN-ACKs on S's TUN" "$(seen "$NS_S" "$hs")" 1
+    check "IPv$fam: TTL of the TCP SYNs and SYN-ACKs on C's TUN" "$(seen "$NS_C" "$hs")" 1
 
     # ── 2. forwarded: one hop per kernel, none in the tunnel ──
     cap_start "fwd$fam"
@@ -419,9 +422,11 @@ router bgp $2
   neighbor $5 route-map OUT6 out
  exit-address-family
 EOF
-    # no zebra, nothing installed in the kernel, stays root inside the netns
+    # No zebra, nothing installed in the kernel, stays root inside the netns.
+    # -z: a netns shares the filesystem, so without it bgpd finds the zebra
+    # of an installed frr service, which knows nothing of these routes.
     ip netns exec "$1" "$BGPD" -Z -n -S -f "$d/bgpd.conf" -i "$d/bgpd.pid" \
-        --vty_socket "$d" >"$d/bgpd.out" 2>&1 &
+        -z "$d/zserv.api" --vty_socket "$d" >"$d/bgpd.out" 2>&1 &
     AUX_PIDS="$AUX_PIDS $!"
 }
 
