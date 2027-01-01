@@ -41,9 +41,9 @@ handles(const mqvpn_capsule_handler_t *h, uint64_t type)
     return 0;
 }
 
-mqvpn_capsule_status_t
-mqvpn_capsule_reader_feed(mqvpn_capsule_reader_t *r, const mqvpn_capsule_handler_t *h,
-                          void *ctx, const uint8_t *data, size_t len)
+static mqvpn_capsule_status_t
+feed(mqvpn_capsule_reader_t *r, const mqvpn_capsule_handler_t *h, void *ctx,
+     const uint8_t *data, size_t len)
 {
     while (len > 0) {
         if (r->skip > 0) {
@@ -100,6 +100,14 @@ mqvpn_capsule_reader_feed(mqvpn_capsule_reader_t *r, const mqvpn_capsule_handler
         }
     }
     return MQVPN_CAPSULE_OK;
+}
+
+mqvpn_capsule_status_t
+mqvpn_capsule_reader_feed(mqvpn_capsule_reader_t *r, const mqvpn_capsule_handler_t *h,
+                          void *ctx, const uint8_t *data, size_t len)
+{
+    if (r->failed == MQVPN_CAPSULE_OK) r->failed = feed(r, h, ctx, data, len);
+    return r->failed;
 }
 
 void

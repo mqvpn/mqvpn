@@ -247,8 +247,46 @@ callback_rejects(void)
     assert(mqvpn_capsule_reader_feed(&r, &handler, &rec, c, len) ==
            MQVPN_CAPSULE_REJECTED);
     assert(rec.n == 1);
+    /* The framing is lost: a later, valid capsule is not parsed. */
+    assert(mqvpn_capsule_reader_feed(&r, &handler, &rec, c, len) ==
+           MQVPN_CAPSULE_REJECTED);
+    assert(rec.n == 1);
     free(c);
     mqvpn_capsule_reader_free(&r);
+}
+
+/* 8-byte length at the varint maximum, 2^62 - 1. */
+static void
+max_varint_length(void)
+{
+    const uint64_t max = ((uint64_t)1 << 62) - 1;
+    uint8_t hdr[9];
+    hdr[0] = UNKNOWN;
+    put_varint(hdr + 1, max, 8);
+
+    /* Unknown type: skipped, nothing buffered, the counter counts down. */
+    mqvpn_capsule_reader_t r = {0};
+    rec_t rec = {0};
+    assert(mqvpn_capsule_reader_feed(&r, &handler, &rec, hdr, sizeof(hdr)) ==
+           MQVPN_CAPSULE_OK);
+    assert(r.skip == max && r.len == 0);
+    static uint8_t body[70000];
+    assert(mqvpn_capsule_reader_feed(&r, &handler, &rec, body, sizeof(body)) ==
+           MQVPN_CAPSULE_OK);
+    assert(r.skip == max - sizeof(body) && r.len == 0 && rec.n == 0);
+    mqvpn_capsule_reader_free(&r);
+
+    /* Handled type: fails at the cap, and stays failed. */
+    hdr[0] = HANDLED;
+    mqvpn_capsule_reader_t h = {0};
+    assert(mqvpn_capsule_reader_feed(&h, &handler, &rec, hdr, sizeof(hdr)) ==
+           MQVPN_CAPSULE_OK);
+    assert(mqvpn_capsule_reader_feed(&h, &handler, &rec, body, sizeof(body)) ==
+           MQVPN_CAPSULE_TOO_LARGE);
+    assert(h.len == MQVPN_CAPSULE_MAX && rec.n == 0);
+    assert(mqvpn_capsule_reader_feed(&h, &handler, &rec, body, 1) ==
+           MQVPN_CAPSULE_TOO_LARGE);
+    mqvpn_capsule_reader_free(&h);
 }
 
 int
@@ -263,6 +301,7 @@ main(void)
     RUN(handled_capsule_cap);
     RUN(varint_length_sizes);
     RUN(callback_rejects);
+    RUN(max_varint_length);
     printf("%d tests passed\n", g_run);
     return 0;
 }

@@ -37,11 +37,13 @@ typedef struct {
     uint64_t want; /* encoded size of the buffered capsule, 0 until its header is in */
     uint64_t type;
     size_t hdr_len;
-    uint64_t skip; /* bytes left of a capsule of an unhandled type */
+    uint64_t skip;                 /* bytes left of a capsule of an unhandled type */
+    mqvpn_capsule_status_t failed; /* first status other than OK, kept */
 } mqvpn_capsule_reader_t;
 
 /* Consume `len` body bytes. After a status other than OK the stream's capsule
- * framing is lost: the caller fails the stream. */
+ * framing is lost: the caller fails the stream, and every later feed returns
+ * the same status. */
 mqvpn_capsule_status_t mqvpn_capsule_reader_feed(mqvpn_capsule_reader_t *r,
                                                  const mqvpn_capsule_handler_t *h,
                                                  void *ctx, const uint8_t *data,
