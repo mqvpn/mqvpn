@@ -597,6 +597,7 @@ add_executable(mqvpn
     src/platform/common/mgmt_obs.c
     src/platform/common/mgmt_provider_common.c
     src/platform/common/session_ctl.c
+    src/platform/common/server_resolve.c
     src/platform/common/log_file.c
     src/config.c
     src/compat/getopt.c
@@ -853,6 +854,7 @@ add_executable(mqvpn
     src/platform/darwin/killswitch.c
     src/platform/posix/status.c
     src/platform/posix/dns_common.c
+    src/platform/common/server_resolve.c
     ${MQVPN_MGMT_POSIX_SRCS}
     src/platform/common/log_file.c
     src/config.c
@@ -896,6 +898,7 @@ add_library(mqvpn_darwin_platform OBJECT
     src/platform/darwin/killswitch.c
     src/platform/posix/status.c
     src/platform/posix/dns_common.c
+    src/platform/common/server_resolve.c
     ${MQVPN_MGMT_POSIX_SRCS}
 )
 
@@ -975,7 +978,8 @@ if(BUILD_TESTING)
         src/platform/posix/dns_common.c src/log.c)
     add_executable(test_routing_seq_darwin
         tests/test_routing_seq_darwin.c src/platform/darwin/routing.c
-        src/platform/posix/dns_common.c src/log.c)
+        src/platform/posix/dns_common.c src/platform/common/server_resolve.c
+        src/log.c)
     # killswitch.c's build_pf_rules() is static, so this TU #includes
     # killswitch.c directly (test_status.c's idiom) rather than linking it —
     # only log.c is needed alongside.
@@ -1128,6 +1132,7 @@ add_executable(mqvpn
     src/platform/linux/tun_offload.c
     src/platform/linux/dns.c
     src/platform/posix/dns_common.c
+    src/platform/common/server_resolve.c
     ${MQVPN_MGMT_POSIX_SRCS}
     src/platform/common/log_file.c
     src/config.c
@@ -1219,7 +1224,7 @@ if(BUILD_TESTING)
     add_executable(test_config  tests/test_config.c  src/config.c  src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     add_executable(test_auth    tests/test_auth.c    src/auth.c    src/log.c)
     add_executable(test_session tests/test_session.c src/addr_pool.c src/log.c)
-    add_executable(test_dns     tests/test_dns.c     src/platform/linux/dns.c     src/platform/posix/dns_common.c     src/log.c)
+    add_executable(test_dns     tests/test_dns.c     src/platform/linux/dns.c     src/platform/posix/dns_common.c     src/platform/common/server_resolve.c src/log.c)
     add_executable(test_route_check tests/test_route_check.c src/platform/linux/route_check.c src/log.c)
     add_executable(test_helper_proc tests/test_helper_proc.c)
     target_include_directories(test_helper_proc PRIVATE src/platform/linux)
@@ -1417,7 +1422,8 @@ if(BUILD_TESTING)
 
     add_executable(test_routing_seq_darwin
         tests/test_routing_seq_darwin.c src/platform/darwin/routing.c
-        src/platform/posix/dns_common.c src/log.c)
+        src/platform/posix/dns_common.c src/platform/common/server_resolve.c
+        src/log.c)
 
     add_executable(test_killswitch_rules_darwin
         tests/test_killswitch_rules_darwin.c src/log.c)
@@ -1441,10 +1447,12 @@ if(BUILD_TESTING)
     # sudo+netns e2e suite.
     add_executable(test_routing_linux
         tests/test_routing_linux.c src/platform/linux/routing.c
-        src/platform/posix/dns_common.c src/log.c)
+        src/platform/posix/dns_common.c src/platform/common/server_resolve.c
+        src/log.c)
     add_executable(test_killswitch_rules_linux
         tests/test_killswitch_rules_linux.c src/platform/linux/killswitch.c
-        src/platform/posix/dns_common.c src/log.c)
+        src/platform/posix/dns_common.c src/platform/common/server_resolve.c
+        src/log.c)
     foreach(t test_routing_linux test_killswitch_rules_linux)
         target_include_directories(${t} PRIVATE
             ${EVENT_INCLUDE_DIR}   # platform_internal.h includes <event2/event.h>

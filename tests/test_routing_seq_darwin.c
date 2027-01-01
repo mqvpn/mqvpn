@@ -14,6 +14,7 @@
  * a "link#4" on-link gateway for the on-link scenario).
  */
 #include "platform_internal.h"
+#include "platform/common/server_resolve.h"
 #include "fake_cmd.h"
 #include "log.h"
 
@@ -106,9 +107,8 @@ init_ctx(platform_ctx_t *p)
     p->has_v6 = 0;
 
     socklen_t out_len = 0;
-    mqvpn_resolve_host("203.0.113.9", &p->server_addr, &out_len);
+    mqvpn_server_resolve("203.0.113.9", 51820, &p->server_addr, &out_len, 1, NULL);
     p->server_addrlen = out_len;
-    mqvpn_sa_set_port(&p->server_addr, 51820);
 }
 
 /* ================================================================

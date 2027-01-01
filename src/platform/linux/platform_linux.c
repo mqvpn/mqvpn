@@ -18,6 +18,7 @@
 #include "control_socket.h"
 #include "mgmt_runtime.h"
 #include "session_ctl.h"
+#include "server_resolve.h"
 #include "mgmt_provider_common.h"
 #include "log.h"
 #include "compat/socket_compat.h"
@@ -533,12 +534,13 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     killswitch_remove_stale();
 
     /* Resolve server address */
-    if (mqvpn_resolve_host(cfg->server_addr, &ctx->server_addr, &ctx->server_addrlen) <
-        0) {
-        LOG_ERR("could not resolve server address: %s", cfg->server_addr);
+    int gai = 0;
+    if (mqvpn_server_resolve(cfg->server_addr, (uint16_t)cfg->server_port,
+                             &ctx->server_addr, &ctx->server_addrlen, 1, &gai) < 0) {
+        LOG_ERR("could not resolve server address: %s%s%s", cfg->server_addr,
+                gai ? ": " : "", gai ? gai_strerror(gai) : "");
         return SESSION_START_E_RESOLVE;
     }
-    mqvpn_sa_set_port(&ctx->server_addr, (uint16_t)cfg->server_port);
 
     /* Create libmqvpn config */
     mqvpn_config_t *lib_cfg = mqvpn_config_new();

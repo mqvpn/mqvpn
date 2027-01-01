@@ -37,6 +37,7 @@
 #include "libmqvpn.h"
 #include "log.h"
 #include "mqvpn_internal.h"
+#include "platform/common/server_resolve.h"
 #include "platform/mobile/reactor.h"
 #include "reorder.h"
 
@@ -1047,26 +1048,17 @@ JNI_FN(clientSetServerAddr)(JNIEnv *env, jobject thiz, jlong client, jstring hos
     const char *h = (*env)->GetStringUTFChars(env, host, NULL);
     if (!h) return MQVPN_ERR_NO_MEMORY;
 
-    char port_str[8];
-    snprintf(port_str, sizeof(port_str), "%d", (int)port);
-
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-
-    int gai_rc = getaddrinfo(h, port_str, &hints, &res);
+    struct sockaddr_storage addr;
+    socklen_t addrlen;
+    int gai_rc = 0;
+    int n = mqvpn_server_resolve(h, (uint16_t)port, &addr, &addrlen, 1, &gai_rc);
     (*env)->ReleaseStringUTFChars(env, host, h);
 
-    if (gai_rc != 0 || !res) {
-        LOGE("getaddrinfo failed: %s", gai_strerror(gai_rc));
-        if (res) freeaddrinfo(res);
+    if (n < 0) {
+        LOGE("getaddrinfo failed: %s", gai_rc ? gai_strerror(gai_rc) : "empty host");
         return MQVPN_ERR_INVALID_ARG;
     }
-
-    int rc = mqvpn_client_set_server_addr(c, res->ai_addr, (socklen_t)res->ai_addrlen);
-    freeaddrinfo(res);
-    return rc;
+    return mqvpn_client_set_server_addr(c, (const struct sockaddr *)&addr, addrlen);
 }
 
 /* clientTick(client) → int */

@@ -27,6 +27,7 @@
 #  include "log.h"
 #  include "mgmt_runtime.h"
 #  include "session_ctl.h"
+#  include "server_resolve.h"
 #  include "mgmt_provider_common.h"
 #  include "platform/path_line.h"
 #  include "mqvpn_internal.h" /* mqvpn_config_apply_reorder (INI reorder bridge) */
@@ -560,12 +561,13 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     restore_stale_host_state();
 
     /* Resolve server address */
-    if (mqvpn_resolve_host(cfg->server_addr, &ctx->server_addr, &ctx->server_addrlen) <
-        0) {
-        LOG_ERR("could not resolve server address: %s", cfg->server_addr);
+    int gai = 0;
+    if (mqvpn_server_resolve(cfg->server_addr, (uint16_t)cfg->server_port,
+                             &ctx->server_addr, &ctx->server_addrlen, 1, &gai) < 0) {
+        LOG_ERR("could not resolve server address: %s%s%s", cfg->server_addr,
+                gai ? ": " : "", gai ? gai_strerror(gai) : "");
         return SESSION_START_E_RESOLVE;
     }
-    mqvpn_sa_set_port(&ctx->server_addr, (uint16_t)cfg->server_port);
 
     /* Here, not only in setup_routes() (skipped with --no-manage-routes):
      * the kill switch's server pass rule needs it. */

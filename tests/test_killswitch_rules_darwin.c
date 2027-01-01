@@ -56,7 +56,7 @@ static int g_pass = 0, g_fail = 0;
 
 /* build_pf_rules() takes the server from server_addr.ss_family,
  * server_ip_str and server_port, so the family is set directly: this target
- * does not link mqvpn_resolve_host(). */
+ * does not link mqvpn_server_resolve(). */
 static void
 init_ctx_v4(platform_ctx_t *p, int has_v6)
 {

@@ -53,17 +53,6 @@ int mqvpn_dns_backup_format_line(char *buf, size_t buflen, const char *service,
 int mqvpn_dns_backup_parse_line(const char *line, char *service, size_t svc_len,
                                 char *servers, size_t srv_len);
 
-/* Resolve a hostname or IP literal to a sockaddr_storage.
- * Tries IPv4 literal, then IPv6 literal, then getaddrinfo(AF_UNSPEC).
- * On success: *out is filled as sockaddr_in or sockaddr_in6,
- *             *out_len is set to the correct sockaddr size.
- * Returns 0 on success, -1 on failure. */
-int mqvpn_resolve_host(const char *host, struct sockaddr_storage *out,
-                       socklen_t *out_len);
-
-/* Set port on a sockaddr_storage (works for AF_INET and AF_INET6). */
-void mqvpn_sa_set_port(struct sockaddr_storage *ss, uint16_t port);
-
 /* Format address from sockaddr_storage into buf. Returns buf, or NULL on error. */
 const char *mqvpn_sa_ntop(const struct sockaddr_storage *ss, char *buf, size_t buflen);
 

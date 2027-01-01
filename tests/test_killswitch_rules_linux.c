@@ -13,6 +13,7 @@
  * production uses.
  */
 #include "platform_internal.h"
+#include "platform/common/server_resolve.h"
 #include "fake_cmd.h"
 
 #include <stdio.h>
@@ -89,9 +90,8 @@ init_ctx_v4(platform_ctx_t *p)
     p->server_port = 51820;
 
     socklen_t out_len = 0;
-    mqvpn_resolve_host("203.0.113.9", &p->server_addr, &out_len);
+    mqvpn_server_resolve("203.0.113.9", 51820, &p->server_addr, &out_len, 1, NULL);
     p->server_addrlen = out_len;
-    mqvpn_sa_set_port(&p->server_addr, 51820);
     /* server_ip_str stays empty on purpose: setup_routes() fills it, and the
      * kill switch is up before any route is. */
 }
@@ -105,9 +105,8 @@ init_ctx_v6(platform_ctx_t *p)
     p->server_port = 51820;
 
     socklen_t out_len = 0;
-    mqvpn_resolve_host("2001:db8::9", &p->server_addr, &out_len);
+    mqvpn_server_resolve("2001:db8::9", 51820, &p->server_addr, &out_len, 1, NULL);
     p->server_addrlen = out_len;
-    mqvpn_sa_set_port(&p->server_addr, 51820);
 }
 
 /* Builds "<ipt>|<op>|MQVPN-KS-<pid><rest>" — a command on the chain. */
