@@ -404,24 +404,6 @@ svr_send_icmp(mqvpn_server_t *s, mqvpn_tun_output_fn cb, void *ctx, uint8_t ip_v
                               srv6.s6_addr, type, code, 0, pkt, len) == MQVPN_ICMP_SENT;
 }
 
-/* ─── Thin wrapper: send ICMP packet via MASQUE datagram to client ─── */
-
-static void
-send_icmp_via_datagram(const uint8_t *pkt, size_t len, void *ctx)
-{
-    svr_conn_t *conn = (svr_conn_t *)ctx;
-    uint8_t frame[1400];
-    size_t fw = 0;
-    xqc_int_t xret = xqc_h3_ext_masque_frame_udp(
-        frame, sizeof(frame), &fw, conn->tx.masque_stream_id, MQVPN_CTX_IP, pkt, len);
-    if (xret == XQC_OK) {
-        uint64_t dgram_id;
-        xqc_int_t sret = xqc_h3_ext_datagram_send(conn->tx.h3_conn, frame, fw, &dgram_id,
-                                                  XQC_DATA_QOS_LOW);
-        if (sret == XQC_OK) conn->server->dgram_sent++;
-    }
-}
-
 static void
 svr_tx_log(void *owner, mqvpn_log_level_t level, const char *msg)
 {
