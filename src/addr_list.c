@@ -3,6 +3,7 @@
 
 #include "addr_list.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include <xquic/xquic.h>
@@ -213,6 +214,34 @@ mqvpn_addr_request_parse(const uint8_t *payload, size_t len, mqvpn_addr_req_t *o
     if (n == 0) return MQVPN_ADDR_REQ_MALFORMED;
     *n_out = n;
     return 0;
+}
+
+int
+mqvpn_addr_request_answer(const mqvpn_addr_list_t *l, const uint8_t *payload, size_t len,
+                          uint8_t **out, size_t *out_len, mqvpn_addr_req_t *first)
+{
+    const int max = MQVPN_ADDR_REQ_MAX_ENTRIES(len);
+    const size_t cap = len + MQVPN_ADDR_LIST_PAYLOAD_MAX;
+    /* + 1: a payload shorter than one entry must not ask malloc for 0 bytes */
+    mqvpn_addr_req_t *reqs = malloc(((size_t)max + 1) * sizeof(*reqs));
+    uint8_t *answer = malloc(cap);
+    int n = 0, rc = MQVPN_ADDR_REQ_NOMEM;
+
+    *out = NULL;
+    *out_len = 0;
+    if (reqs && answer) {
+        rc = MQVPN_ADDR_REQ_MALFORMED;
+        if (mqvpn_addr_request_parse(payload, len, reqs, max, &n) == 0 &&
+            (*out_len = mqvpn_addr_list_encode(l, reqs, n, answer, cap)) > 0) {
+            if (first) *first = reqs[0];
+            *out = answer;
+            answer = NULL;
+            rc = 0;
+        }
+    }
+    free(reqs);
+    free(answer);
+    return rc;
 }
 
 size_t

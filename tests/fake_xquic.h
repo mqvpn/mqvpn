@@ -4,10 +4,12 @@
 /* tests/fake_xquic.h — driver-facing controls of the scripted fake xquic
  * (tests/fake_xquic.c). One engine and one connection at a time.
  *
- * Scripts are one-shot and apply to the next call only; an unscripted call
- * succeeds (create_path then hands out the next unused id). Observation
- * calls (get_stats, recv_headers, recv_body, get_mss) answer from the fake's
- * current state and never consume a script. */
+ * A script applies to the next call only, and an unscripted call succeeds
+ * (create_path then hands out the next unused id), except where its comment
+ * says otherwise: the response headers last until the next tunnel response
+ * was fired, the response body is read once and then stays empty, and the
+ * send_body returns are used one per call. get_stats and get_mss answer from
+ * the fake's current state and consume nothing. */
 #ifndef MQVPN_FAKE_XQUIC_H
 #define MQVPN_FAKE_XQUIC_H
 

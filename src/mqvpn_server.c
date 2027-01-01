@@ -1782,30 +1782,24 @@ svr_answer_address_request(svr_capsule_ctx_t *x, const uint8_t *payload, size_t 
     svr_conn_t *conn = x->stream->conn;
     if (!conn->tunnel_established) return "ADDRESS_REQUEST without a tunnel";
 
-    const int max = MQVPN_ADDR_REQ_MAX_ENTRIES(len);
-    const size_t cap = len + MQVPN_ADDR_LIST_PAYLOAD_MAX;
-    /* + 1: a payload shorter than one entry must not ask malloc for 0 bytes */
-    mqvpn_addr_req_t *reqs = malloc(((size_t)max + 1) * sizeof(*reqs));
-    uint8_t *answer = malloc(cap);
+    mqvpn_addr_list_t list;
+    svr_conn_addr_list(conn, &list);
+    uint8_t *answer;
+    size_t alen;
+    mqvpn_addr_req_t first;
     const char *why = NULL;
-    int n = 0;
-
-    if (!reqs || !answer) {
+    int rc = mqvpn_addr_request_answer(&list, payload, len, &answer, &alen, &first);
+    if (rc == MQVPN_ADDR_REQ_NOMEM) {
         why = "no memory to answer ADDRESS_REQUEST";
-    } else if (mqvpn_addr_request_parse(payload, len, reqs, max, &n) != 0) {
+    } else if (rc != 0) {
         why = "malformed ADDRESS_REQUEST";
     } else {
-        LOG_I(x->s, "ADDRESS_REQUEST: req_id=%" PRIu64 " ipv%d", reqs[0].id,
-              reqs[0].ip_ver);
-        mqvpn_addr_list_t list;
-        svr_conn_addr_list(conn, &list);
-        size_t alen = mqvpn_addr_list_encode(&list, reqs, n, answer, cap);
-        if (alen == 0 || svr_send_capsule(x->s, x->stream, x->h3_request,
-                                          XQC_H3_CAPSULE_ADDRESS_ASSIGN, answer, alen,
-                                          "ADDRESS_ASSIGN (answer)") < 0)
+        LOG_I(x->s, "ADDRESS_REQUEST: req_id=%" PRIu64 " ipv%d", first.id, first.ip_ver);
+        if (svr_send_capsule(x->s, x->stream, x->h3_request,
+                             XQC_H3_CAPSULE_ADDRESS_ASSIGN, answer, alen,
+                             "ADDRESS_ASSIGN (answer)") < 0)
             why = "ADDRESS_REQUEST answer not sent";
     }
-    free(reqs);
     free(answer);
     return why;
 }

@@ -26,8 +26,9 @@ static const uint8_t HOST6[16] = {0xfd, [15] = 2};
 
 static uint64_t g_now;
 static fake_transport_t g_tr;
-static int g_nready;  /* tunnel_config_ready calls */
-static int g_nclosed; /* tunnel_closed calls */
+static int g_nready;       /* tunnel_config_ready calls */
+static int g_nclosed;      /* tunnel_closed calls */
+static int g_nassign_logs; /* "ADDRESS_ASSIGN: ..." lines the client logged */
 static mqvpn_tunnel_info_t g_info;
 
 static uint64_t
@@ -65,8 +66,8 @@ static void
 on_log(mqvpn_log_level_t level, const char *msg, void *ctx)
 {
     (void)level;
-    (void)msg;
     (void)ctx;
+    if (strncmp(msg, "ADDRESS_ASSIGN:", 15) == 0) g_nassign_logs++;
 }
 
 /* ─── Harness ─── */
@@ -81,6 +82,7 @@ start_client(void (*tweak)(mqvpn_config_t *mc), size_t dgram_mss)
     g_now = T0;
     g_nready = 0;
     g_nclosed = 0;
+    g_nassign_logs = 0;
     fake_xqc_reset(1);
     if (dgram_mss) fake_xqc_set_dgram_mss(dgram_mss);
 
@@ -260,6 +262,29 @@ agreed_on_echo(void)
     mqvpn_client_destroy(c);
 }
 
+/* The echo counts only in the section that carries the deciding 200. */
+static void
+echo_outside_deciding_section(void)
+{
+    mqvpn_client_t *c = start_client(NULL, 0);
+    const char *interim_n[] = {":status", MQVPN_ADDR_LIST_HDR_NAME},
+               *interim_v[] = {"100", "1"};
+    assert(mqvpn_client_test_scan_headers(c, interim_n, interim_v, 2) == 0);
+    assert(mqvpn_client_test_conn_addr_list_agreed(c) == 0);
+
+    const char *final_n[] = {":status"}, *final_v[] = {"200"};
+    assert(mqvpn_client_test_scan_headers(c, final_n, final_v, 1) == 0);
+    assert(mqvpn_client_test_conn_tunnel_ok(c) == 1);
+    assert(mqvpn_client_test_conn_addr_list_agreed(c) == 0);
+
+    /* trailers, then a second 200 */
+    assert(mqvpn_client_test_scan_headers(c, interim_n + 1, interim_v + 1, 1) == 0);
+    const char *dup_n[] = {":status", MQVPN_ADDR_LIST_HDR_NAME}, *dup_v[] = {"200", "1"};
+    assert(mqvpn_client_test_scan_headers(c, dup_n, dup_v, 2) == 0);
+    assert(mqvpn_client_test_conn_addr_list_agreed(c) == 0);
+    mqvpn_client_destroy(c);
+}
+
 /* Without the agreement the default legacy body establishes as before. */
 static void
 not_agreed_case(const char *v1, const char *v2)
@@ -274,6 +299,8 @@ not_agreed_case(const char *v1, const char *v2)
     assert(memcmp(g_info.assigned_ip, HOST4, 4) == 0);
     assert(mqvpn_client_set_tun_active(c, 1, -1) == MQVPN_OK);
     assert(mqvpn_client_get_state(c) == MQVPN_STATE_ESTABLISHED);
+    mqvpn_addr_list_t l;
+    assert(mqvpn_client_test_conn_addr_list(c, &l) == -1); /* no list without it */
     mqvpn_client_destroy(c);
 }
 
@@ -510,6 +537,21 @@ request_write_blocked_then_sent(void)
     assert_conn_failed(c);
     mqvpn_client_destroy(c);
 
+    /* refused with the first list in the same read: the list is not applied */
+    c = start_client(NULL, 0);
+    const mqvpn_addr_list_t l = list_v4();
+    uint8_t body[64];
+    size_t len = 0;
+    put_list(body, sizeof(body), &len, &l, 0);
+    fake_xqc_script_send_body((const ssize_t[]){-1}, 1);
+    respond_agreed(body, len);
+    assert_conn_failed(c);
+    assert(g_nready == 0);
+    mqvpn_addr_list_t got;
+    assert(mqvpn_client_test_conn_addr_list(c, &got) == -1);
+    assert(g_nassign_logs == 0);
+    mqvpn_client_destroy(c);
+
     /* the stream refuses the rest of it on the write notification */
     c = start_client(NULL, 0);
     fake_xqc_script_send_body((const ssize_t[]){3, -1}, 2);
@@ -535,6 +577,7 @@ main(void)
     RUN(declares_capability);
     RUN(request_headers_full);
     RUN(agreed_on_echo);
+    RUN(echo_outside_deciding_section);
     RUN(not_agreed);
     RUN(first_list_establishes);
     RUN(same_list_again_is_noop);

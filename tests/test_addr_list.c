@@ -564,6 +564,42 @@ request_parse(void)
 }
 
 static void
+request_answer(void)
+{
+    mqvpn_addr_list_t l = {.has_v4 = 1, .v4 = {10, 0, 0, 2}};
+    uint8_t req[2 * 7], want[2 * 7], *out = NULL;
+    size_t out_len = 99;
+    mqvpn_addr_req_t first = {0};
+
+    /* the host goes to the first request without a preference */
+    size_t n = put4(req, 7, 0, 0, 0, 0, 32);
+    n += put4(req + n, 9, 0, 0, 0, 0, 32);
+    assert(mqvpn_addr_request_answer(&l, req, n, &out, &out_len, &first) == 0);
+    size_t w = put4(want, 7, 10, 0, 0, 2, 32);
+    w += put4(want + w, 9, 0, 0, 0, 0, 32);
+    assert(out && out_len == w && memcmp(out, want, w) == 0);
+    assert(first.id == 7 && first.ip_ver == 4);
+    free(out);
+
+    /* nothing to assign: every request is denied */
+    const mqvpn_addr_list_t none = {0};
+    assert(mqvpn_addr_request_answer(&none, req, 7, &out, &out_len, NULL) == 0);
+    assert(out && out_len == 7 && memcmp(out, req, 7) == 0);
+    free(out);
+
+    /* malformed: nothing to free, and first is left alone */
+    out = (uint8_t *)req;
+    first.id = 42;
+    assert(mqvpn_addr_request_answer(&l, NULL, 0, &out, &out_len, &first) ==
+           MQVPN_ADDR_REQ_MALFORMED);
+    assert(out == NULL && out_len == 0 && first.id == 42);
+    out = (uint8_t *)req;
+    assert(mqvpn_addr_request_answer(&l, req, n - 1, &out, &out_len, NULL) ==
+           MQVPN_ADDR_REQ_MALFORMED);
+    assert(out == NULL && out_len == 0);
+}
+
+static void
 request_encode_v4_any(void)
 {
     uint8_t buf[16];
@@ -648,6 +684,7 @@ main(void)
     RUN(equal_ignores_order_not_content);
     RUN(src_allowed);
     RUN(request_parse);
+    RUN(request_answer);
     RUN(request_encode_v4_any);
     RUN(route_adv);
     RUN(header);

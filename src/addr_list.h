@@ -91,6 +91,16 @@ int mqvpn_addr_list_src_allowed_v4(const mqvpn_addr_list_t *l, const uint8_t src
 int mqvpn_addr_request_parse(const uint8_t *payload, size_t len, mqvpn_addr_req_t *out,
                              int max, int *n_out);
 
+/* Answer an ADDRESS_REQUEST payload from list l: *out is a malloc'd
+ * ADDRESS_ASSIGN payload of *out_len bytes (mqvpn_addr_list_encode with every
+ * request), which the caller frees; *first, when not NULL, is the first
+ * request. Returns 0, MQVPN_ADDR_REQ_MALFORMED or MQVPN_ADDR_REQ_NOMEM; *out
+ * is then NULL. */
+#define MQVPN_ADDR_REQ_NOMEM (-2)
+int mqvpn_addr_request_answer(const mqvpn_addr_list_t *l, const uint8_t *payload,
+                              size_t len, uint8_t **out, size_t *out_len,
+                              mqvpn_addr_req_t *first);
+
 /* ADDRESS_REQUEST payload with one entry: id, IPv4, 0.0.0.0, prefix 32.
  * Returns the length, 0 if it does not fit or id is 0 or not a varint. */
 size_t mqvpn_addr_request_encode_v4_any(uint64_t id, uint8_t *buf, size_t cap);

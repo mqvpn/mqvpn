@@ -131,7 +131,7 @@ struct cli_conn_s {
     /* The deciding 200 echoed mqvpn-addr-list: the server sends the full
      * address list (addr_list.h). */
     int addr_list_agreed;
-    mqvpn_addr_list_t addr_list; /* valid once addr_assigned */
+    mqvpn_addr_list_t addr_list; /* valid once addr_list_agreed and addr_assigned */
     uint64_t dgram_lost_cnt;
     uint64_t dgram_acked_cnt;
 
@@ -801,7 +801,8 @@ MQVPN_INTERNAL
 int
 mqvpn_client_test_conn_addr_list(const mqvpn_client_t *c, mqvpn_addr_list_t *out)
 {
-    if (!c || !c->conn || !c->conn->addr_assigned) return -1;
+    if (!c || !c->conn || !c->conn->addr_list_agreed || !c->conn->addr_assigned)
+        return -1;
     *out = c->conn->addr_list;
     return 0;
 }
@@ -1578,13 +1579,11 @@ cli_masque_start_tunnel(cli_conn_t *conn)
     };
     const int hdr_cap = sizeof(hdrs) / sizeof(hdrs[0]);
     int hdr_count = 6;
-    if (hdr_count < hdr_cap)
-        hdr_count =
-            cli_append_auth_header(c, hdrs, hdr_count, auth_value, sizeof(auth_value));
+    hdr_count =
+        cli_append_auth_header(c, hdrs, hdr_count, auth_value, sizeof(auth_value));
     /* Advertise reorder only with a live RX engine: otherwise the server would
      * stamp packets we then drop. */
-    if (hdr_count < hdr_cap &&
-        mqvpn_reorder_should_advertise(c->config.reorder.mode, conn->reorder_rx)) {
+    if (mqvpn_reorder_should_advertise(c->config.reorder.mode, conn->reorder_rx)) {
         hdrs[hdr_count].name =
             (struct iovec){.iov_base = MQVPN_REORDER_HDR_NAME,
                            .iov_len = sizeof(MQVPN_REORDER_HDR_NAME) - 1};
@@ -1595,8 +1594,8 @@ cli_masque_start_tunnel(cli_conn_t *conn)
         hdr_count++;
     }
     /* Advertise dedup only when this client sends redundant copies. */
-    conn->dedup_advertised = hdr_count < hdr_cap && c->config.redundant &&
-                             c->config.redundant_dedup && conn->tx.redundant_tx != NULL;
+    conn->dedup_advertised =
+        c->config.redundant && c->config.redundant_dedup && conn->tx.redundant_tx != NULL;
     if (conn->dedup_advertised) {
         hdrs[hdr_count].name =
             (struct iovec){.iov_base = MQVPN_DEDUP_HDR_NAME,
@@ -1607,7 +1606,7 @@ cli_masque_start_tunnel(cli_conn_t *conn)
         hdrs[hdr_count].flags = 0;
         hdr_count++;
     }
-    if (hdr_count < hdr_cap && c->config.request_server_scheduler) {
+    if (c->config.request_server_scheduler) {
         const char *sn = mqvpn_sched_to_name(c->config.scheduler);
         hdrs[hdr_count].name =
             (struct iovec){.iov_base = MQVPN_SCHED_HDR_NAME,
@@ -1618,17 +1617,21 @@ cli_masque_start_tunnel(cli_conn_t *conn)
         hdr_count++;
         c->hold_extra_paths = 1;
     }
-    /* Ask for the full address list (addr_list.h); the 200 echoes it. */
-    if (hdr_count < hdr_cap) {
-        hdrs[hdr_count].name =
-            (struct iovec){.iov_base = MQVPN_ADDR_LIST_HDR_NAME,
-                           .iov_len = sizeof(MQVPN_ADDR_LIST_HDR_NAME) - 1};
-        hdrs[hdr_count].value =
-            (struct iovec){.iov_base = MQVPN_ADDR_LIST_HDR_VALUE,
-                           .iov_len = sizeof(MQVPN_ADDR_LIST_HDR_VALUE) - 1};
-        hdrs[hdr_count].flags = 0;
-        hdr_count++;
+    if (hdr_count >= hdr_cap) {
+        LOG_E(c, "Extended CONNECT: more than %d headers", hdr_cap);
+        conn->masque_request = NULL;
+        xqc_h3_request_close(req);
+        return -1;
     }
+    /* Ask for the full address list (addr_list.h); the 200 echoes it. */
+    hdrs[hdr_count].name =
+        (struct iovec){.iov_base = MQVPN_ADDR_LIST_HDR_NAME,
+                       .iov_len = sizeof(MQVPN_ADDR_LIST_HDR_NAME) - 1};
+    hdrs[hdr_count].value =
+        (struct iovec){.iov_base = MQVPN_ADDR_LIST_HDR_VALUE,
+                       .iov_len = sizeof(MQVPN_ADDR_LIST_HDR_VALUE) - 1};
+    hdrs[hdr_count].flags = 0;
+    hdr_count++;
     xqc_http_headers_t headers = {
         .headers = hdrs, .count = hdr_count, .capacity = hdr_cap};
 
@@ -1929,24 +1932,18 @@ cli_answer_address_request(cli_stream_t *stream, const uint8_t *payload, size_t 
 {
     mqvpn_client_t *c = stream->conn->client;
     static const mqvpn_addr_list_t none;
-    const int max = MQVPN_ADDR_REQ_MAX_ENTRIES(len);
-    const size_t cap = len + MQVPN_ADDR_LIST_PAYLOAD_MAX;
-    /* + 1: a payload shorter than one entry must not ask malloc for 0 bytes */
-    mqvpn_addr_req_t *reqs = malloc(((size_t)max + 1) * sizeof(*reqs));
-    uint8_t *answer = malloc(cap);
-    int n = 0, rc = -1;
-
-    if (!reqs || !answer)
+    uint8_t *answer;
+    size_t alen;
+    int rc = mqvpn_addr_request_answer(&none, payload, len, &answer, &alen, NULL);
+    if (rc == MQVPN_ADDR_REQ_NOMEM)
         LOG_E(c, "no memory to answer ADDRESS_REQUEST");
-    else if (mqvpn_addr_request_parse(payload, len, reqs, max, &n) != 0)
+    else if (rc != 0)
         LOG_E(c, "ADDRESS_REQUEST validation failed");
     else
-        rc = cli_send_capsule(stream, XQC_H3_CAPSULE_ADDRESS_ASSIGN, answer,
-                              mqvpn_addr_list_encode(&none, reqs, n, answer, cap),
+        rc = cli_send_capsule(stream, XQC_H3_CAPSULE_ADDRESS_ASSIGN, answer, alen,
                               "ADDRESS_ASSIGN (answer)");
-    free(reqs);
     free(answer);
-    return rc;
+    return rc ? -1 : 0;
 }
 
 /* One capsule on a stream that agreed the address list. Returns -1 when the
@@ -2288,6 +2285,10 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
     cli_conn_t *conn = stream->conn;
     mqvpn_client_t *c = conn->client;
     unsigned char fin = 0;
+
+    /* A connection we failed takes no more of the response: its list must
+     * not be applied. */
+    if (conn->close_requested) return 0;
 
     const mqvpn_capsule_handler_t *handler =
         conn->addr_list_agreed ? &cli_agreed_capsule_handler : &cli_capsule_handler;
