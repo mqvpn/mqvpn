@@ -284,6 +284,8 @@ struct mqvpn_client_s {
 
     /* Reconnect */
     int reconnect_attempts;
+    int reconnect_pass_attempts; /* failed since the delay last doubled */
+    int reconnect_delay_steps;   /* times the delay has doubled */
     uint64_t reconnect_scheduled_us;
     /* prepare_connect was called and mqvpn_client_connect_ready() has not
      * answered: the retry waits, even past reconnect_scheduled_us. */
@@ -1060,11 +1062,9 @@ client_reconnect_delay_sec(const mqvpn_client_t *c)
     int base = c->config.reconnect_interval_sec;
     if (!mqvpn_reconnect_interval_ok(base)) base = MQVPN_RECONNECT_INTERVAL_SEC_DEFAULT;
 
-    /* One step per pass over the server's addresses: with one address that
-     * is every attempt. */
-    int steps = c->reconnect_attempts / (c->server_addrs.n > 1 ? c->server_addrs.n : 1);
     int delay = base;
-    for (int i = 0; i < steps && delay < RECONNECT_BACKOFF_MAX_SEC; i++)
+    for (int i = 0; i < c->reconnect_delay_steps && delay < RECONNECT_BACKOFF_MAX_SEC;
+         i++)
         delay *= 2;
     if (delay > RECONNECT_BACKOFF_MAX_SEC) delay = RECONNECT_BACKOFF_MAX_SEC;
     return delay;
@@ -1110,6 +1110,13 @@ client_arm_reconnect_timer(mqvpn_client_t *c)
 {
     int delay = client_reconnect_delay_sec(c);
     c->reconnect_attempts++;
+    /* One step per pass over the server's addresses: with one address that
+     * is every attempt. A list of another size changes the pass under way
+     * only. */
+    if (++c->reconnect_pass_attempts >= c->server_addrs.n) {
+        c->reconnect_pass_attempts = 0;
+        c->reconnect_delay_steps++;
+    }
     c->reconnect_scheduled_us = client_now_us(c) + (uint64_t)delay * 1000000;
     mqvpn_server_addrs_next(&c->server_addrs, client_next_dial_path(c));
     client_apply_server_addr(c);
@@ -2303,6 +2310,8 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
         LOG_D(c, "firing tunnel_config_ready callback");
         c->cbs.tunnel_config_ready(&info, c->user_ctx);
         c->reconnect_attempts = 0;
+        c->reconnect_pass_attempts = 0;
+        c->reconnect_delay_steps = 0;
         mqvpn_server_addrs_connected(&c->server_addrs, &c->server_addr);
         if (c->config.request_server_scheduler) {
             const char *req = mqvpn_sched_to_name(c->config.scheduler);

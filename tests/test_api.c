@@ -4327,6 +4327,36 @@ TEST(server_addrs_rotate_and_back_off_per_pass)
     mqvpn_client_destroy(c);
 }
 
+/* A list of another size, set between two retries, neither skips a step of
+ * the delay nor takes one back. */
+TEST(server_addrs_resized_list_keeps_the_delay_steps)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_clocked_connecting_client(&t, FAKE_ACCEPT_ALL);
+    struct sockaddr_storage three[3] = {loopback_ss(1), loopback_ss(2), loopback_ss(3)};
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, three, 2), MQVPN_OK);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+
+    /* a pass over two addresses, then the list shrinks to one */
+    ASSERT_EQ(fail_attempt(c), 5);
+    start_retry(c);
+    ASSERT_EQ(fail_attempt(c), 5);
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, three, 1), MQVPN_OK);
+    start_retry(c);
+    ASSERT_EQ(fail_attempt(c), 10);
+    start_retry(c);
+    ASSERT_EQ(fail_attempt(c), 20);
+
+    /* it grows to three: the pass under way takes three attempts */
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, three, 3), MQVPN_OK);
+    static const int want_delay[] = {40, 40, 40, 60};
+    for (int i = 0; i < 4; i++) {
+        start_retry(c);
+        ASSERT_EQ(fail_attempt(c), want_delay[i]);
+    }
+    mqvpn_client_destroy(c);
+}
+
 /* With two paths a lap is two attempts, and the second lap starts one
  * address later: path and address pair up in all four ways. */
 TEST(server_addrs_lap_is_one_attempt_per_path)
@@ -6992,6 +7022,7 @@ main(void)
 #endif
     run_handshake_timeout_flag();
     run_server_addrs_rotate_and_back_off_per_pass();
+    run_server_addrs_resized_list_keeps_the_delay_steps();
     run_server_addrs_lap_is_one_attempt_per_path();
     run_server_addrs_count_a_closed_path();
     run_server_addrs_reordered_between_attempts();
