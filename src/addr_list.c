@@ -221,23 +221,23 @@ mqvpn_addr_request_encode_v4_any(uint64_t id, uint8_t *buf, size_t cap)
     return id ? put_entry(buf, cap, id, 4, ZERO_ADDR, 32) : 0;
 }
 
-/* Write the range that covers every address of one IP version, any protocol. */
-static size_t
-put_route_all(uint8_t *p, uint8_t ip_ver)
+size_t
+mqvpn_route_adv_encode_family(uint8_t ip_ver, uint8_t *buf, size_t cap)
 {
     const size_t alen = addr_len(ip_ver);
-    p[0] = ip_ver;
-    memset(p + 1, 0x00, alen);
-    memset(p + 1 + alen, 0xFF, alen);
-    p[1 + 2 * alen] = 0;
+    if (cap < 2 * alen + 2) return 0;
+    buf[0] = ip_ver;
+    memset(buf + 1, 0x00, alen);
+    memset(buf + 1 + alen, 0xFF, alen);
+    buf[1 + 2 * alen] = 0;
     return 2 * alen + 2;
 }
 
 size_t
 mqvpn_route_adv_encode_all(int has_v6, uint8_t *buf, size_t cap)
 {
-    if (cap < (has_v6 ? 10u + 34u : 10u)) return 0;
-    size_t n = put_route_all(buf, 4);
-    if (has_v6) n += put_route_all(buf + n, 6);
-    return n;
+    size_t n = mqvpn_route_adv_encode_family(4, buf, cap);
+    if (n == 0 || !has_v6) return n;
+    size_t n6 = mqvpn_route_adv_encode_family(6, buf + n, cap - n);
+    return n6 ? n + n6 : 0;
 }

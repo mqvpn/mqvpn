@@ -600,6 +600,15 @@ route_adv(void)
 
     assert(mqvpn_route_adv_encode_all(0, buf, 9) == 0);
     assert(mqvpn_route_adv_encode_all(1, buf, 43) == 0);
+
+    /* One family at a time: the capsules a stream without the list gets. */
+    assert(mqvpn_route_adv_encode_family(4, buf, sizeof(buf)) == 10);
+    assert(memcmp(buf, v4, 10) == 0);
+    assert(mqvpn_route_adv_encode_family(6, buf, sizeof(buf)) == 34);
+    assert(memcmp(buf, v6, 34) == 0);
+    assert(xqc_h3_ext_connectip_validate_route_advertisement(buf, 34) == XQC_OK);
+    assert(mqvpn_route_adv_encode_family(4, buf, 9) == 0);
+    assert(mqvpn_route_adv_encode_family(6, buf, 33) == 0);
 }
 
 static void

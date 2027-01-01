@@ -95,6 +95,10 @@ int mqvpn_addr_request_parse(const uint8_t *payload, size_t len, mqvpn_addr_req_
  * Returns the length, 0 if it does not fit or id is 0 or not a varint. */
 size_t mqvpn_addr_request_encode_v4_any(uint64_t id, uint8_t *buf, size_t cap);
 
+/* One IP Address Range: every address of ip_ver (4 or 6), protocol 0.
+ * Returns the length, 0 if it does not fit. */
+size_t mqvpn_route_adv_encode_family(uint8_t ip_ver, uint8_t *buf, size_t cap);
+
 /* ROUTE_ADVERTISEMENT payload: all of IPv4, then all of IPv6 when has_v6,
  * protocol 0. Returns the length, 0 if it does not fit. */
 size_t mqvpn_route_adv_encode_all(int has_v6, uint8_t *buf, size_t cap);
