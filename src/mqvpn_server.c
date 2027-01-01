@@ -771,11 +771,24 @@ svr_check_session_invariants(const mqvpn_server_t *s)
 #  define svr_check_session_invariants(s) ((void)(s))
 #endif
 
+/* Return the tunnel's IPv4 address to the pool and forget its addresses and
+ * stream: undoes svr_send_tunnel_200, svr_assign_client_ip and
+ * svr_send_tunnel_capsules. */
+static void
+svr_unassign_tunnel(mqvpn_server_t *s, svr_conn_t *conn)
+{
+    mqvpn_addr_pool_release(&s->pool, &conn->assigned_ip);
+    memset(&conn->assigned_ip, 0, sizeof(conn->assigned_ip));
+    conn->has_v6 = 0;
+    memset(&conn->assigned_ip6, 0, sizeof(conn->assigned_ip6));
+    conn->tx.masque_stream_id = 0;
+}
+
 /* Deregister `conn`'s session and release its pool address(es), then zero the
  * conn-scoped tunnel fields so the conn can host a fresh CONNECT-IP
  * establishment. The dedup window is always freed; the address and session
  * part is a no-op when the conn never completed an ADDRESS_ASSIGN
- * (assigned_ip zero — including after fail_release_ip). */
+ * (assigned_ip zero, including after svr_masque_send_response unassigned it). */
 static void
 svr_session_release(mqvpn_server_t *s, svr_conn_t *conn)
 {
@@ -798,11 +811,7 @@ svr_session_release(mqvpn_server_t *s, svr_conn_t *conn)
         if (s->cbs.on_client_disconnected)
             s->cbs.on_client_disconnected(offset, MQVPN_ERR_CLOSED, s->user_ctx);
     }
-    mqvpn_addr_pool_release(&s->pool, &conn->assigned_ip);
-    memset(&conn->assigned_ip, 0, sizeof(conn->assigned_ip));
-    conn->has_v6 = 0;
-    memset(&conn->assigned_ip6, 0, sizeof(conn->assigned_ip6));
-    conn->tx.masque_stream_id = 0;
+    svr_unassign_tunnel(s, conn);
     conn->tunnel_established = 0;
     conn->tx.peer_reorder_supported = 0;
     conn->tx.gen++;
@@ -917,46 +926,19 @@ cb_h3_handshake_finished(xqc_h3_conn_t *h3_conn, void *conn_user_data)
  *  MASQUE session handling
  * ================================================================ */
 
-/* Canned error responses. Callers on the read-notify path ignore the result:
- * returning an error from the callback would close the whole H3 connection. */
-static int
-svr_masque_send_403(xqc_h3_request_t *h3_request)
+/* A refusal: one :status header, with FIN. Callers on the read-notify path
+ * ignore a send failure: returning an error from the callback would close the
+ * whole H3 connection. */
+static void
+svr_masque_send_status(xqc_h3_request_t *h3_request, const char *status)
 {
     xqc_http_header_t resp[] = {
         {.name = {.iov_base = ":status", .iov_len = 7},
-         .value = {.iov_base = "403", .iov_len = 3},
+         .value = {.iov_base = (void *)status, .iov_len = strlen(status)},
          .flags = 0},
     };
     xqc_http_headers_t hdrs = {.headers = resp, .count = 1, .capacity = 1};
-    return xqc_h3_request_send_headers(h3_request, &hdrs, 1) < 0 ? -1 : 0;
-}
-
-/* Unrecognized :protocol, or no Extended CONNECT: 501. */
-static int
-svr_masque_send_501(xqc_h3_request_t *h3_request)
-{
-    xqc_http_header_t resp[] = {
-        {.name = {.iov_base = ":status", .iov_len = 7},
-         .value = {.iov_base = "501", .iov_len = 3},
-         .flags = 0},
-    };
-    xqc_http_headers_t hdrs = {.headers = resp, .count = 1, .capacity = 1};
-    return xqc_h3_request_send_headers(h3_request, &hdrs, 1) < 0 ? -1 : 0;
-}
-
-/* Second CONNECT-IP request on a connection that holds a tunnel: 409. One
- * tunnel per H3 connection; refusing the request keeps the existing tunnel
- * working. RFC 9484 §4.1 leaves this to proxy policy. */
-static int
-svr_masque_send_409(xqc_h3_request_t *h3_request)
-{
-    xqc_http_header_t resp[] = {
-        {.name = {.iov_base = ":status", .iov_len = 7},
-         .value = {.iov_base = "409", .iov_len = 3},
-         .flags = 0},
-    };
-    xqc_http_headers_t hdrs = {.headers = resp, .count = 1, .capacity = 1};
-    return xqc_h3_request_send_headers(h3_request, &hdrs, 1) < 0 ? -1 : 0;
+    xqc_h3_request_send_headers(h3_request, &hdrs, 1);
 }
 
 /* Encode one capsule and send it on the tunnel stream; `what` names it in the
@@ -1032,7 +1014,7 @@ svr_assign_client_ip(mqvpn_server_t *s, svr_conn_t *conn)
 
 /* Send the session's ADDRESS_ASSIGN and ROUTE_ADVERTISEMENT capsules. A
  * failure is fatal for the tunnel (the stream that carried the 200 is broken),
- * and the caller releases the IPv4 address. has_v6 is set only once the IPv6
+ * and the caller unassigns the addresses. has_v6 is set only once the IPv6
  * address was sent. */
 static int
 svr_send_tunnel_capsules(mqvpn_server_t *s, svr_conn_t *conn,
@@ -1127,25 +1109,22 @@ svr_notify_client_connected(mqvpn_server_t *s, svr_conn_t *conn, uint32_t ip_off
 static void svr_negotiate_scheduler(mqvpn_server_t *s, svr_conn_t *conn,
                                     const svr_req_headers_t *hdrs);
 
+/* A full server refuses a new tunnel with 403. */
 static int
-svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
-                         const svr_req_headers_t *req_hdrs)
+svr_admit_tunnel(mqvpn_server_t *s, xqc_h3_request_t *h3_request)
+{
+    if (s->n_sessions < s->max_clients) return 0;
+    LOG_W(s, "max clients reached (%d), rejecting", s->max_clients);
+    svr_masque_send_status(h3_request, "403");
+    return -1;
+}
+
+/* Send the 200 that opens the tunnel, with the extension headers this
+ * connection negotiated, and record the tunnel stream. */
+static int
+svr_send_tunnel_200(mqvpn_server_t *s, svr_stream_t *stream, xqc_h3_request_t *h3_request)
 {
     svr_conn_t *conn = stream->conn;
-    mqvpn_server_t *s = conn->server;
-    ssize_t ret;
-
-    if (s->n_sessions >= s->max_clients) {
-        LOG_W(s, "max clients reached (%d), rejecting", s->max_clients);
-        svr_masque_send_403(h3_request);
-        return -1;
-    }
-
-    /* Only a connection that gets the 200 may swap its scheduler; the echo
-     * below carries the post-swap value. */
-    svr_negotiate_scheduler(s, conn, req_hdrs);
-
-    /* 1. Send 200 response headers */
     xqc_http_header_t resp_hdrs[5] = {
         {.name = {.iov_base = ":status", .iov_len = 7},
          .value = {.iov_base = "200", .iov_len = 3},
@@ -1196,20 +1175,21 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
         .count = resp_count,
         .capacity = 5,
     };
-    ret = xqc_h3_request_send_headers(h3_request, &hdrs, 0);
+    ssize_t ret = xqc_h3_request_send_headers(h3_request, &hdrs, 0);
     if (ret < 0) {
         LOG_E(s, "send 200 headers: %zd", ret);
         return -1;
     }
     stream->header_sent = 1;
     conn->tx.masque_stream_id = xqc_h3_stream_id(h3_request);
+    return 0;
+}
 
-    /* 2. Allocate client IP (a reserved user gets its own address) */
-    if (svr_assign_client_ip(s, conn) < 0) return -1;
-
-    /* 3-4. ADDRESS_ASSIGN and ROUTE_ADVERTISEMENT capsules */
-    if (svr_send_tunnel_capsules(s, conn, h3_request) < 0) goto fail_release_ip;
-
+/* Bring the tunnel up: its datagram queue, then its slot in the session table.
+ * Returns the slot's pool offset. */
+static uint32_t
+svr_register_session(mqvpn_server_t *s, svr_conn_t *conn)
+{
     assert(!conn->tx.dgram_fq);
     conn->tx.dgram_fq = mqvpn_dgram_fq_new(
         MQVPN_DGRAM_FQ_MAX_BYTES, MQVPN_DGRAM_FQ_MAX_WAIT_US, MQVPN_DGRAM_FQ_QUANTUM);
@@ -1217,7 +1197,6 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
         LOG_W(s, "datagram queue alloc failed; dropping datagrams xquic cannot take");
     conn->tunnel_established = 1;
 
-    /* Register in session table */
     uint32_t ip_off = ntohl(conn->assigned_ip.s_addr) - ntohl(s->pool.base.s_addr);
     if (ip_off > 0 && ip_off <= MQVPN_ADDR_POOL_MAX) {
         s->sessions[ip_off] = conn;
@@ -1226,18 +1205,37 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
     svr_check_session_invariants(s);
     LOG_I(s, "MASQUE tunnel established (stream_id=%" PRIu64 ", clients=%d)",
           conn->tx.masque_stream_id, s->n_sessions);
+    return ip_off;
+}
 
+/* Answer an accepted CONNECT-IP request and set up its tunnel. Returns -1 to
+ * reset the stream; nothing is registered then, and no address stays taken. */
+static int
+svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
+                         const svr_req_headers_t *req_hdrs)
+{
+    svr_conn_t *conn = stream->conn;
+    mqvpn_server_t *s = conn->server;
+
+    if (svr_admit_tunnel(s, h3_request) < 0) return -1;
+
+    /* Only a connection that gets the 200 may swap its scheduler; the 200
+     * echoes the post-swap value. */
+    svr_negotiate_scheduler(s, conn, req_hdrs);
+
+    if (svr_send_tunnel_200(s, stream, h3_request) < 0) return -1;
+
+    /* A reserved user gets its own address. */
+    if (svr_assign_client_ip(s, conn) < 0) return -1;
+
+    if (svr_send_tunnel_capsules(s, conn, h3_request) < 0) {
+        svr_unassign_tunnel(s, conn);
+        return -1;
+    }
+
+    uint32_t ip_off = svr_register_session(s, conn);
     svr_notify_client_connected(s, conn, ip_off);
     return 0;
-
-fail_release_ip:
-    mqvpn_addr_pool_release(&s->pool, &conn->assigned_ip);
-    memset(&conn->assigned_ip, 0, sizeof(conn->assigned_ip));
-    /* Defensive: these are still zero on every path here. */
-    conn->has_v6 = 0;
-    memset(&conn->assigned_ip6, 0, sizeof(conn->assigned_ip6));
-    conn->tx.masque_stream_id = 0;
-    return -1;
 }
 
 /* ================================================================
@@ -1514,7 +1512,7 @@ svr_connect_ip_on_request(mqvpn_server_t *s, svr_stream_t *stream,
         if (svr_auth_check(s, hdrs->auth_token, hdrs->auth_token_len, username,
                            sizeof(username), &named) != 0) {
             LOG_W(s, "authentication failed: invalid or missing PSK");
-            svr_masque_send_403(h3_request);
+            svr_masque_send_status(h3_request, "403");
             return -1;
         }
         stream->conn->named_user = named;
@@ -1903,11 +1901,12 @@ cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
              * assigned_ip and leave a dangling sessions[] entry. Refuse with
              * 409 and keep the role UNKNOWN, so this stream's close does not
              * end the live tunnel. A request after the tunnel stream closed
-             * is a re-establishment (svr_connect_ip_on_request). */
+             * is a re-establishment (svr_connect_ip_on_request). RFC 9484
+             * §4.1 leaves this to proxy policy. */
             if (stream->conn && stream->conn->tunnel_established) {
                 LOG_W(s, "rejecting duplicate CONNECT-IP: connection already has "
                          "a tunnel");
-                svr_masque_send_409(h3_request);
+                svr_masque_send_status(h3_request, "409");
                 return 0;
             }
             /* Harmless if the handler fails: a reset stream's role is not
@@ -1924,8 +1923,9 @@ cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
             return svr_tcp_egress_on_request(s, stream, h3_request, &hdrs);
         }
 #endif
-        /* Unrecognized request: 501. Role stays UNKNOWN. */
-        svr_masque_send_501(h3_request);
+        /* Unrecognized :protocol, or no Extended CONNECT: 501. Role stays
+         * UNKNOWN. */
+        svr_masque_send_status(h3_request, "501");
         return 0;
     }
 

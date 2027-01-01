@@ -4259,6 +4259,49 @@ TEST(fixed_ip_full_server_still_takes_over)
     run_takeover(srv_alice50_bob_max1);
 }
 
+static void
+srv_users_subnet_30(mqvpn_config_t *cfg)
+{
+    mqvpn_config_set_log_level(cfg, MQVPN_LOG_INFO);
+    ASSERT_EQ(mqvpn_config_add_user(cfg, "alice", "ka"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user(cfg, "bob", "kb"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_set_subnet(cfg, "10.0.0.0/30"), MQVPN_OK); /* one address */
+}
+
+/* bob is refused while alice holds the only slot or address: no tunnel, no
+ * session, and no address of his stays taken. */
+static void
+run_second_client_refused(void (*svr_tweak)(mqvpn_config_t *), int alice_off)
+{
+    loopback_t lb;
+    lb_connect(&lb, svr_tweak, cli_key_ka);
+    ASSERT_EQ(g_cli_tunnel_info.assigned_ip[3], alice_off);
+
+    fx_cli_t v = fx_lb_view(&lb);
+    fx_cli_t bob;
+    fx_cli_start(&lb, &bob, "kb");
+    fx_cli_t *cl[] = {&bob, &v};
+    fx_pump(&lb, cl, 2, done_ready, &bob, 1500);
+    ASSERT_EQ(bob.ready, 0);
+    ASSERT_EQ(ev_count('C'), 1);
+    ASSERT_EQ(mqvpn_server_get_n_clients(lb.svr), 1);
+    for (uint32_t off = 2; off <= 60; off++)
+        ASSERT_EQ(mqvpn_server_test_pool_used(lb.svr, off), off == (uint32_t)alice_off);
+
+    fx_cli_stop(&bob);
+    loopback_teardown(&lb);
+}
+
+TEST(full_server_refuses_second_client)
+{
+    run_second_client_refused(srv_alice50_bob_max1, 50);
+}
+
+TEST(exhausted_pool_refuses_second_client)
+{
+    run_second_client_refused(srv_users_subnet_30, 2);
+}
+
 TEST(fixed_ip_key_update_keeps_reservation)
 {
     loopback_t lb;
@@ -4599,6 +4642,8 @@ main(void)
     run_fixed_ip_assigned();
     run_fixed_ip_takeover();
     run_fixed_ip_full_server_still_takes_over();
+    run_full_server_refuses_second_client();
+    run_exhausted_pool_refuses_second_client();
     run_fixed_ip_key_update_keeps_reservation();
     run_remove_last_user_keeps_auth_required();
     run_runtime_reserve_evicts_occupant();
