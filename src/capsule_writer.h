@@ -17,7 +17,7 @@
 
 /* Most bytes one stream may have queued: the largest ADDRESS_REQUEST answer
  * (MQVPN_CAPSULE_MAX + MQVPN_ADDR_LIST_PAYLOAD_MAX) with room to spare. Past
- * it the peer is not reading and the stream is ended. */
+ * it the peer is not reading and the send fails. */
 #define MQVPN_CAPSULE_TX_MAX (2 * 65536)
 
 /* Hand data[0..len) to the stream. Returns the bytes accepted (1..len),
@@ -49,8 +49,8 @@ void mqvpn_capsule_writer_free(mqvpn_capsule_writer_t *w);
 
 /* Encode one capsule behind whatever is still queued and try to send.
  * 0: sent or queued. -1: encode failure, allocation failure, more than
- * MQVPN_CAPSULE_TX_MAX queued, or stream error; the caller
- * ends the stream. Queued bytes are never dropped or reordered. */
+ * MQVPN_CAPSULE_TX_MAX queued, or stream error; the caller gives the stream
+ * up. Queued bytes are never dropped or reordered. */
 int mqvpn_capsule_writer_send(mqvpn_capsule_writer_t *w, mqvpn_capsule_send_fn send,
                               void *ctx, uint64_t type, const uint8_t *payload,
                               size_t len);

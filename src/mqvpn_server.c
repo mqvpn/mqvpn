@@ -953,7 +953,7 @@ svr_cap_send(void *ctx, const uint8_t *data, size_t len)
 }
 
 /* Send one capsule behind what the tunnel stream has not taken yet; `what`
- * names it in the error logs. After -1 the caller ends the stream. */
+ * names it in the error logs. After -1 the caller closes the connection. */
 static int
 svr_send_capsule(mqvpn_server_t *s, svr_stream_t *stream, xqc_h3_request_t *h3_request,
                  uint64_t type, const uint8_t *payload, size_t len, const char *what)
