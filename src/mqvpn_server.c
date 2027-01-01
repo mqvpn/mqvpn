@@ -1927,7 +1927,10 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
     unsigned char fin = 0;
     unsigned char buf[4096];
     ssize_t n;
-    while ((n = xqc_h3_request_recv_body(h3_request, buf, sizeof(buf), &fin)) > 0) {
+    /* Read no request while an answer waits for the stream: flow control then
+     * holds the peer back, and cb_request_write comes back here. */
+    while (!mqvpn_capsule_writer_pending(&stream->cap_tx) &&
+           (n = xqc_h3_request_recv_body(h3_request, buf, sizeof(buf), &fin)) > 0) {
         switch (
             mqvpn_capsule_reader_feed(&stream->capsules, handler, &ctx, buf, (size_t)n)) {
         case MQVPN_CAPSULE_OK: break;
@@ -2061,7 +2064,8 @@ cb_request_write(xqc_h3_request_t *h3_request, void *strm_user_data)
             mqvpn_capsule_writer_free(&stream->cap_tx);
             return -1;
         }
-        return 0;
+        /* the requests left unread while the answers waited */
+        return svr_connect_ip_on_body(s, stream, h3_request);
     }
 #ifdef MQVPN_HYBRID_TCP_EGRESS_ENABLED
     if (stream->role == SVR_STREAM_ROLE_CONNECT_TCP)

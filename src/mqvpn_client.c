@@ -2287,6 +2287,9 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
     unsigned char buf[4096];
     ssize_t n;
     do {
+        /* Read no request while an answer waits for the stream: flow control
+         * then holds the peer back, and cb_request_write comes back here. */
+        if (mqvpn_capsule_writer_pending(&stream->cap_tx)) break;
         n = xqc_h3_request_recv_body(h3_request, buf, sizeof(buf), &fin);
         if (n <= 0) break;
         mqvpn_capsule_status_t st =
@@ -2549,8 +2552,10 @@ cb_request_write(xqc_h3_request_t *h3_request, void *user_data)
             LOG_E(stream->conn->client, "send queued capsules failed");
             mqvpn_capsule_writer_free(&stream->cap_tx);
             cli_fail_conn(stream->conn, MQVPN_ERR_PROTOCOL);
+            return 0;
         }
-        return 0;
+        /* the capsules left unread while the answers waited */
+        return cli_connect_ip_on_body(stream, h3_request);
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
     case CLI_STREAM_ROLE_CONNECT_TCP:
         /* flush the flow's retry queue and reopen its lwIP receive window */

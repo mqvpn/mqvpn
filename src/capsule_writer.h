@@ -17,7 +17,8 @@
 
 /* Most bytes one stream may have queued: the largest ADDRESS_REQUEST answer
  * (MQVPN_CAPSULE_MAX + MQVPN_ADDR_LIST_PAYLOAD_MAX) with room to spare. Past
- * it the peer is not reading and the send fails. */
+ * it the send fails. A reader that takes no request while bytes are queued
+ * keeps one read's answers under it. */
 #define MQVPN_CAPSULE_TX_MAX (2 * 65536)
 
 /* Hand data[0..len) to the stream. Returns the bytes accepted (1..len),

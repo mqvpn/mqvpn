@@ -804,6 +804,8 @@ cli_engine_new(void)
     return 0;
 }
 
+static int g_cli_small_window; /* the next connection reads through a small window */
+
 /* Open an H3 connection to the server; *closed (may be NULL) is set when it
  * closes. */
 static int
@@ -813,6 +815,13 @@ cli_connect(const struct sockaddr_in *svr_addr, int *closed, xqc_cid_t *out)
     memset(&cs, 0, sizeof(cs));
     cs.proto_version = XQC_VERSION_V1;
     cs.max_datagram_frame_size = 65535;
+    if (g_cli_small_window) {
+        /* what an mqvpn client with a receive rate set asks for */
+        cs.enable_stream_rate_limit = 1;
+        cs.init_recv_window = 15360;
+        cs.recv_rate_bytes_per_sec = 100000;
+        cs.max_body_buf_per_stream = 65536;
+    }
 
     xqc_conn_ssl_config_t ssl_cfg;
     memset(&ssl_cfg, 0, sizeof(ssl_cfg));
@@ -1439,9 +1448,48 @@ legacy_answer_failure_closes_connection(const env_t *e)
     return answer_failure_closes_connection(e, 0);
 }
 
+/* A client that reads its answers through a small window writes requests
+ * faster than the answers drain: the server stops reading requests while
+ * answers wait, so every request is answered and the session stays. */
+static int
+pipelined_requests_all_answered(const env_t *e)
+{
+    enum { N6 = 2000, L6 = N6 * 26, K = 8 };
+    static cap_t c[64];
+    cli_req_ctx_t *ctx = &g_al;
+    xqc_h3_request_t *r = al_open(e, 1);
+    if (check(r != NULL, "tunnel up")) return 1;
+    uint8_t *pay = malloc(L6), *all = malloc((size_t)K * (L6 + 16));
+    size_t alen = 0;
+    if (!pay || !all) abort();
+    for (int i = 0; i < N6; i++) {
+        const uint8_t ent[26] = {0xc0,       0, 0,         0, 0x40, 0, (uint8_t)(i >> 8),
+                                 (uint8_t)i, 6, [25] = 128};
+        memcpy(pay + i * 26, ent, 26);
+    }
+    for (int k = 0; k < K; k++) {
+        size_t w = 0;
+        if (xqc_h3_ext_capsule_encode(all + alen, (size_t)K * (L6 + 16) - alen, &w,
+                                      XQC_H3_CAPSULE_ADDRESS_REQUEST, pay, L6) != XQC_OK)
+            abort();
+        alen += w;
+    }
+    settle(e);
+    const int first = split_caps(ctx, c, 64); /* what the tunnel starts with */
+    int rc = check(cli_send_all(e, ctx, r, all, alen) == 0, "8 requests of 52,000 bytes");
+    WAIT(e, split_caps(ctx, c, 64) >= first + K || g_conn2_closed || ctx->closed);
+    rc |= check(split_caps(ctx, c, 64) == first + K && !ctx->closed && !g_conn2_closed &&
+                    mqvpn_server_get_n_clients(e->svr) == 1,
+                "every request answered, the session stays up");
+    free(pay);
+    free(all);
+    if (!ctx->closed && !g_conn2_closed) al_close(e, r);
+    return rc;
+}
+
 /* Queued capsules fail on the write notification: it returns negative, which
- * is what makes xquic close the connection. Real xquic cannot be brought to
- * fire that notification here, so the close itself is not observed. */
+ * is what makes xquic close the connection. The hook stands in for xquic's
+ * notification, so the close itself is not observed. */
 static int
 flush_failure_fails_write_notification(const env_t *e)
 {
@@ -1603,6 +1651,9 @@ addr_list_phases(void)
     RUN_ON_NEW_CONN(agreed_answer_failure_closes_connection);
     RUN_ON_NEW_CONN(legacy_answer_failure_closes_connection);
     RUN_ON_NEW_CONN(agreed_oversized_capsule_closes_connection);
+    g_cli_small_window = 1;
+    RUN_ON_NEW_CONN(pipelined_requests_all_answered);
+    g_cli_small_window = 0;
     /* Last: its connection stays open. */
     RUN_ON_NEW_CONN(flush_failure_fails_write_notification);
 #undef RUN_ON_NEW_CONN
