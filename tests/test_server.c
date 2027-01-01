@@ -4592,6 +4592,72 @@ TEST(addr_list_real_pair_dual)
     addr_list_real_pair(1);
 }
 
+static void
+tweak_max_clients_1(mqvpn_config_t *cfg)
+{
+    ASSERT_EQ(mqvpn_config_set_max_clients(cfg, 1), MQVPN_OK);
+}
+
+static void
+tweak_max_clients_8(mqvpn_config_t *cfg)
+{
+    ASSERT_EQ(mqvpn_config_set_max_clients(cfg, 8), MQVPN_OK);
+}
+
+static int g_cli_tun_output_want;
+
+static int
+done_client_tun_output(loopback_t *lb)
+{
+    (void)lb;
+    return g_cli_tun_output_called >= g_cli_tun_output_want;
+}
+
+/* One client: a packet for an address outside the pool goes nowhere, and one
+ * for the client's address arrives, whatever the client limit is. */
+static void
+outside_pool_dropped(void (*svr_tweak)(mqvpn_config_t *cfg))
+{
+    loopback_t lb;
+    g_lb_server_tweak = svr_tweak;
+    loopback_setup(&lb, NULL);
+    g_lb_server_tweak = NULL;
+    loopback_pump_until(&lb, done_established, 10000);
+    ASSERT_EQ(g_cli_tunnel_ready_called, 1);
+    ASSERT_EQ(mqvpn_client_set_tun_active(lb.cli, 1, -1), MQVPN_OK);
+
+    uint8_t pkt[1000];
+    downlink_udp_pkt(pkt);
+    const int base = g_cli_tun_output_called;
+    mqvpn_stats_t before = {.struct_size = sizeof(before)}, after = before;
+    ASSERT_EQ(mqvpn_server_get_stats(lb.svr, &before), MQVPN_OK);
+
+    memcpy(pkt + 16, (const uint8_t[]){192, 168, 50, 7}, 4);
+    ASSERT_EQ(mqvpn_server_on_tun_packet(lb.svr, pkt, sizeof(pkt)), MQVPN_OK);
+    loopback_pump_until(&lb, done_never, 200);
+    ASSERT_EQ(mqvpn_server_get_stats(lb.svr, &after), MQVPN_OK);
+    ASSERT_EQ(g_cli_tun_output_called, base);
+    ASSERT_EQ(after.dgram_sent, before.dgram_sent);
+
+    /* positive control: the same packet to the client's own address */
+    memcpy(pkt + 16, g_cli_tunnel_info.assigned_ip, 4);
+    ASSERT_EQ(mqvpn_server_on_tun_packet(lb.svr, pkt, sizeof(pkt)), MQVPN_OK);
+    g_cli_tun_output_want = base + 1;
+    loopback_pump_until(&lb, done_client_tun_output, 5000);
+    ASSERT_EQ(mqvpn_server_get_stats(lb.svr, &after), MQVPN_OK);
+    ASSERT_EQ(g_cli_tun_output_called, base + 1);
+    ASSERT_EQ(g_cli_tun_output_len, sizeof(pkt));
+    ASSERT_EQ(after.dgram_sent, before.dgram_sent + 1);
+
+    loopback_teardown(&lb);
+}
+
+TEST(outside_pool_dropped_whatever_max_clients)
+{
+    outside_pool_dropped(tweak_max_clients_1);
+    outside_pool_dropped(tweak_max_clients_8);
+}
+
 int
 main(void)
 {
@@ -4647,6 +4713,7 @@ main(void)
     run_server_session_quic_loopback();
     run_addr_list_real_pair_v4();
     run_addr_list_real_pair_dual();
+    run_outside_pool_dropped_whatever_max_clients();
     run_server_client_icmp_pool_broadcast_and_rate_limit();
     run_server_icmp_bucket_per_kind();
     run_inner_ttl_kept_across_tunnel();
