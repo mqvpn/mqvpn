@@ -913,11 +913,15 @@ static int g_svr_icmp_sent_logs = 0;
 /* Clients the server logged as refused (server full, or no address left). */
 static int g_svr_refused_logs = 0;
 
+/* "ADDRESS_REQUEST: ..." lines the server logged (with tweak_svr_log_info). */
+static int g_svr_addr_request_logs = 0;
+
 static void
 lb_server_log(mqvpn_log_level_t level, const char *msg, void *user_ctx)
 {
     (void)level;
     (void)user_ctx;
+    if (msg && strncmp(msg, "ADDRESS_REQUEST:", 16) == 0) g_svr_addr_request_logs++;
     if (msg && strcmp(msg, "H3 connection closed") == 0) ev_add('X', 0);
     if (msg && strncmp(msg, "sent ICMP", 9) == 0) g_svr_icmp_sent_logs++;
     if (msg && (strncmp(msg, "max clients reached", 19) == 0 ||
@@ -4536,6 +4540,58 @@ TEST(sched_refusal_reason)
 
 /* Main */
 
+static void
+tweak_svr_log_info(mqvpn_config_t *cfg)
+{
+    mqvpn_config_set_log_level(cfg, MQVPN_LOG_INFO);
+}
+
+/* A real client and a real server agree on the address list: the client asks
+ * once, and the server's answer (the list again) changes nothing. */
+static void
+addr_list_real_pair(int v6)
+{
+    g_svr_addr_request_logs = 0;
+    g_lb_server_tweak = tweak_svr_log_info;
+    g_lb_server_v6 = v6;
+    loopback_t lb;
+    loopback_setup(&lb, NULL);
+    g_lb_server_tweak = NULL;
+    g_lb_server_v6 = 0;
+    loopback_pump_until(&lb, done_established, 10000);
+    ASSERT_EQ(mqvpn_client_set_tun_active(lb.cli, 1, -1), MQVPN_OK);
+    loopback_pump_until(&lb, done_never, 300); /* the request and its answer */
+
+    ASSERT_EQ(mqvpn_client_get_state(lb.cli), MQVPN_STATE_ESTABLISHED);
+    ASSERT_EQ(mqvpn_client_test_conn_addr_list_agreed(lb.cli), 1);
+    ASSERT_EQ(g_cli_tunnel_ready_called, 1);
+    ASSERT_EQ(g_cli_tunnel_closed_count, 0);
+    ASSERT_EQ(g_svr_addr_request_logs, 1);
+    ASSERT_EQ(memcmp(g_cli_tunnel_info.assigned_ip, (const uint8_t[]){10, 0, 0, 2}, 4),
+              0);
+    ASSERT_EQ(g_cli_tunnel_info.assigned_prefix, 32);
+    ASSERT_EQ(g_cli_tunnel_info.has_v6, v6);
+    mqvpn_addr_list_t l;
+    ASSERT_EQ(mqvpn_client_test_conn_addr_list(lb.cli, &l), 0);
+    ASSERT_EQ(l.has_v4, 1);
+    ASSERT_EQ(memcmp(l.v4, g_cli_tunnel_info.assigned_ip, 4), 0);
+    ASSERT_EQ(l.has_v6, v6);
+    if (v6) ASSERT_EQ(memcmp(l.v6, g_cli_tunnel_info.assigned_ip6, 16), 0);
+    ASSERT_EQ(l.n_lan, 0);
+
+    loopback_teardown(&lb);
+}
+
+TEST(addr_list_real_pair_v4)
+{
+    addr_list_real_pair(0);
+}
+
+TEST(addr_list_real_pair_dual)
+{
+    addr_list_real_pair(1);
+}
+
 int
 main(void)
 {
@@ -4589,6 +4645,8 @@ main(void)
 
     /* QUIC loopback integration */
     run_server_session_quic_loopback();
+    run_addr_list_real_pair_v4();
+    run_addr_list_real_pair_dual();
     run_server_client_icmp_pool_broadcast_and_rate_limit();
     run_server_icmp_bucket_per_kind();
     run_inner_ttl_kept_across_tunnel();

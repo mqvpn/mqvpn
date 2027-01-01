@@ -15,6 +15,7 @@
 #include "hybrid/classifier.h" /* mqvpn_hybrid_config_t embedded in the builder config */
 #include "mqvpn_negotiated.h" /* mqvpn_negotiated_t, shared with the iOS bridging header */
 #include "mqvpn_path_fail.h"  /* mqvpn_path_fail_t, shared with path_entry_internal.h */
+#include "addr_list.h"        /* mqvpn_addr_list_t in a client test hook */
 #include <stdbool.h>
 
 /* ─── Constants ─── */
@@ -361,6 +362,16 @@ MQVPN_INTERNAL int mqvpn_client_test_conn_peer_dedup(const mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_set_dedup_advertised(mqvpn_client_t *c, int v);
 MQVPN_INTERNAL int mqvpn_client_test_request_close_connect_ip(mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_conn_peer_sched(mqvpn_client_t *c, int *out_sched);
+/* The CONNECT-IP address list procedure on the live connection: whether the
+ * server agreed to it; the list (0 and a copy once assigned, else -1). */
+MQVPN_INTERNAL int mqvpn_client_test_conn_addr_list_agreed(const mqvpn_client_t *c);
+MQVPN_INTERNAL int mqvpn_client_test_conn_addr_list(const mqvpn_client_t *c,
+                                                    mqvpn_addr_list_t *out);
+/* The TUN source check on one packet: 1 proceed, 0 drop or no connection. */
+MQVPN_INTERNAL int mqvpn_client_test_validate_src(mqvpn_client_t *c, const uint8_t *pkt,
+                                                  size_t len);
+/* 1 when the connection has a TCP lane; 0 otherwise and in lane-less builds. */
+MQVPN_INTERNAL int mqvpn_client_test_conn_has_lane(const mqvpn_client_t *c);
 MQVPN_INTERNAL void mqvpn_client_test_set_hold_extra_paths(mqvpn_client_t *c, int v);
 MQVPN_INTERNAL int mqvpn_client_test_hold_extra_paths(mqvpn_client_t *c);
 MQVPN_INTERNAL void mqvpn_client_test_reset_paths_for_reconnect(mqvpn_client_t *c);

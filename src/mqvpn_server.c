@@ -1795,6 +1795,8 @@ svr_answer_address_request(svr_capsule_ctx_t *x, const uint8_t *payload, size_t 
     } else if (mqvpn_addr_request_parse(payload, len, reqs, max, &n) != 0) {
         why = "malformed ADDRESS_REQUEST";
     } else {
+        LOG_I(x->s, "ADDRESS_REQUEST: req_id=%" PRIu64 " ipv%d", reqs[0].id,
+              reqs[0].ip_ver);
         mqvpn_addr_list_t list;
         svr_conn_addr_list(conn, &list);
         size_t alen = mqvpn_addr_list_encode(&list, reqs, n, answer, cap);
