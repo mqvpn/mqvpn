@@ -908,6 +908,9 @@ static int g_lb_server_v6 = 0;
 /* "sent ICMP..." debug lines the server logged (with tweak_svr_log_debug). */
 static int g_svr_icmp_sent_logs = 0;
 
+/* Clients the server logged as refused (server full, or no address left). */
+static int g_svr_refused_logs = 0;
+
 static void
 lb_server_log(mqvpn_log_level_t level, const char *msg, void *user_ctx)
 {
@@ -915,6 +918,9 @@ lb_server_log(mqvpn_log_level_t level, const char *msg, void *user_ctx)
     (void)user_ctx;
     if (msg && strcmp(msg, "H3 connection closed") == 0) ev_add('X', 0);
     if (msg && strncmp(msg, "sent ICMP", 9) == 0) g_svr_icmp_sent_logs++;
+    if (msg && (strncmp(msg, "max clients reached", 19) == 0 ||
+                strcmp(msg, "IP pool exhausted") == 0))
+        g_svr_refused_logs++;
 }
 
 static void
@@ -4268,6 +4274,13 @@ srv_users_subnet_30(mqvpn_config_t *cfg)
     ASSERT_EQ(mqvpn_config_set_subnet(cfg, "10.0.0.0/30"), MQVPN_OK); /* one address */
 }
 
+static int
+done_refused(void *arg)
+{
+    (void)arg;
+    return g_svr_refused_logs > 0;
+}
+
 /* bob is refused while alice holds the only slot or address: no tunnel, no
  * session, and no address of his stays taken. */
 static void
@@ -4281,7 +4294,10 @@ run_second_client_refused(void (*svr_tweak)(mqvpn_config_t *), int alice_off)
     fx_cli_t bob;
     fx_cli_start(&lb, &bob, "kb");
     fx_cli_t *cl[] = {&bob, &v};
-    fx_pump(&lb, cl, 2, done_ready, &bob, 1500);
+    g_svr_refused_logs = 0;
+    fx_pump(&lb, cl, 2, done_refused, NULL, 5000);
+    ASSERT_EQ(g_svr_refused_logs, 1);
+    fx_pump(&lb, cl, 2, done_ready, &bob, 300);
     ASSERT_EQ(bob.ready, 0);
     ASSERT_EQ(ev_count('C'), 1);
     ASSERT_EQ(mqvpn_server_get_n_clients(lb.svr), 1);
