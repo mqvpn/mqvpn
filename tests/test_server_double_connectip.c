@@ -948,11 +948,10 @@ main(void)
     if (rc == 0) {
         uint8_t inner_pkt[40];
         memset(inner_pkt, 0, sizeof(inner_pkt));
-        inner_pkt[0] = 0x45; /* IPv4, IHL=5 */
-        inner_pkt[3] = 40;   /* total length */
-        inner_pkt[8] = 64;   /* TTL > 1, so forward_inner_ip forwards rather
-                              * than ICMP Time-Exceeded-ing it. */
-        inner_pkt[9] = 17;   /* UDP */
+        inner_pkt[0] = 0x45;                       /* IPv4, IHL=5 */
+        inner_pkt[3] = 40;                         /* total length */
+        inner_pkt[8] = 64;                         /* TTL */
+        inner_pkt[9] = 17;                         /* UDP */
         memcpy(inner_pkt + 12, g_assigned_ip2, 4); /* source: second tunnel's IP
                                                     * (anti-spoof) */
         /* Stale copy to 8.8.8.8, live copy to 8.8.8.9, so the check can tell

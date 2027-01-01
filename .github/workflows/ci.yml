@@ -297,7 +297,7 @@ jobs:
             ./fuzz_control_dispatch -max_total_time=60 ../fuzz/corpus/control_dispatch/
 
   # Tunnel e2e under the sanitizers: clients, NAT, kill switch, PMTUD, ICMP,
-  # reconnect, dropped sends and connect links.
+  # inner TTL, reconnect, dropped sends and connect links.
   sanitizer-e2e-tunnel:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -310,7 +310,7 @@ jobs:
         # A stuck mirror otherwise eats the whole job timeout.
         timeout-minutes: 5
         run: |
-          sudo scripts/ci_apt.sh install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
+          sudo scripts/ci_apt.sh install -y cmake libevent-dev iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool frr
 
       - name: BoringSSL and xquic (clang Debug)
         uses: ./.github/actions/boringssl-xquic-clang-debug
@@ -383,6 +383,13 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: sudo -E scripts/ci_e2e/run_icmp_errors_test.sh
+
+      - name: E2E inner TTL test, kept across the tunnel, eBGP with TTL 1 (netns)
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          MQVPN_E2E_REQUIRE_FRR: 1
+        run: sudo -E scripts/ci_e2e/run_inner_ttl_test.sh
 
       - name: E2E reconnect test (netns)
         env:

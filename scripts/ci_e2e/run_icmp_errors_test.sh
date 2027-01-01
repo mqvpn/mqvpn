@@ -9,13 +9,13 @@
 # Big. For each family:
 #   1. alone, an oversize DF packet draws that error from the client (C -> E)
 #      and from the server (E -> C);
-#   2. while E sends 100 packets/s that expire at the client, a TCP upload
-#      from C, which needs the client's Packet Too Big, completes, and DF
-#      probes from C each draw one;
-#   3. while C sends 100 TTL-1 packets/s, a TCP upload from E, which needs
-#      the server's Packet Too Big, completes, and DF probes from E each
-#      draw one;
-#   4. the Time Exceeded those floods draw stays within the rate limit.
+#   2. while E sends 100 packets/s to a tunnel address no client has, which
+#      the server answers with Destination Unreachable, a TCP upload from E,
+#      which needs the server's Packet Too Big, completes, and DF probes
+#      from E each draw one;
+#   3. the Destination Unreachable that flood draws stays within the rate
+#      limit.
+# (Time Exceeded is the kernels': run_inner_ttl_test.sh.)
 # mqvpn's own errors are counted where it writes them: tcpdump on mqvpn0.
 #
 # Usage: sudo ./run_icmp_errors_test.sh [path-to-mqvpn] [--log-level LEVEL]
@@ -68,7 +68,7 @@ TCP_BYTES=300000
 TCP_LIMIT=2
 PROBES=20    # oversize DF pings at 5/s during a flood
 PROBES_MIN=18
-RATE=10 # Time Exceeded per second per end (MQVPN_PTB_RATE_LIMIT)
+RATE=10 # Destination Unreachable per second (MQVPN_PTB_RATE_LIMIT)
 
 SERVER_PID=""
 CLIENT_PID=""
@@ -286,11 +286,11 @@ ptb_filter() {
         echo "icmp6 and ip6[40] == 2"
     fi
 }
-te_filter() { # <family> <source>
+du_filter() { # <family> <source>
     if [ "$1" = 4 ]; then
-        echo "src $2 and icmp[0] == 11"
+        echo "src $2 and icmp[0] == 3 and icmp[1] == 1"
     else
-        echo "src $2 and icmp6 and ip6[40] == 3"
+        echo "src $2 and icmp6 and ip6[40] == 1"
     fi
 }
 
@@ -303,9 +303,9 @@ probes() {
     grep -cE "Frag needed|Packet too big" <<<"$out" || true
 }
 
-# flood_start <ns> <ttl> <dst> <family>: 100 pings/s with that TTL
+# flood_start <ns> <dst> <family>: 100 pings/s
 flood_start() {
-    ip netns exec "$1" ping -"$4" -q -n -i 0.01 -t "$2" "$3" >/dev/null 2>&1 &
+    ip netns exec "$1" ping -"$3" -q -n -i 0.01 "$2" >/dev/null 2>&1 &
     FLOOD_PID=$!
     FLOOD_T0=$(date +%s.%N)
 }
@@ -342,9 +342,9 @@ check() { # <description> <ok: 0/1> <values>
 
 for fam in 4 6; do
     if [ "$fam" = 4 ]; then
-        host=$HOST4 client=$CLIENT4 srv_tun=10.0.0.1
+        host=$HOST4 client=$CLIENT4 srv_tun=10.0.0.1 unused=10.0.0.77
     else
-        host=$HOST6 client=$CLIENT6 srv_tun=fd00:abcd::1
+        host=$HOST6 client=$CLIENT6 srv_tun=fd00:abcd::1 unused=fd00:abcd::77
     fi
     ptb=$(ptb_filter "$fam")
 
@@ -363,38 +363,16 @@ for fam in 4 6; do
     check "IPv$fam: the server answers an oversize packet from E with its own error" \
         "$([ "$n_svr" -ge 1 ] && echo 1 || echo 0)" "$n_svr sent for 3 probes"
 
-    # ── 2. packets expiring at the client do not starve its Packet Too Big ──
+    # ── 2. packets to nobody do not starve the server's Packet Too Big ──
     cap_start
-    flood_start "$NS_E" 3 "$client" "$fam" # E 3 -> S kernel 2 -> server 1
-    te=$(te_filter "$fam" "$client")
-    if ! wait_count "$NS_C" "$te" 1; then
-        echo "FAIL: IPv$fam: the client sent no Time Exceeded for the flood"
+    flood_start "$NS_E" "$unused" "$fam"
+    du=$(du_filter "$fam" "$srv_tun")
+    if ! wait_count "$NS_S" "$du" 1; then
+        echo "FAIL: IPv$fam: the server sent no Destination Unreachable for the flood"
         FAIL=1
     fi
     # probes first: the upload's own errors (one per segment in flight) may
     # use the Packet Too Big tokens of the current second
-    n=$(probes "$fam" "$NS_C" "$host" "$PROBES")
-    check "IPv$fam: client probes answered during the flood" \
-        "$([ "$n" -ge "$PROBES_MIN" ] && echo 1 || echo 0)" "$n of $PROBES, need $PROBES_MIN"
-    flush_pmtu
-    out=$($C python3 -c "$UPLOAD_PY" "$host" "$PORT" "$TCP_BYTES" "$TCP_LIMIT" 2>&1) && ok=1 || ok=0
-    check "IPv$fam: TCP upload from C during the flood (limit ${TCP_LIMIT} s)" "$ok" "$out"
-    flood_stop
-    cap_stop
-    n=$(cap_count "$NS_C" "$te")
-    max=$((RATE * (FLOOD_SECS + 2)))
-    check "IPv$fam: the client's Time Exceeded stays rate-limited" \
-        "$([ "$n" -ge "$RATE" ] && [ "$n" -le "$max" ] && echo 1 || echo 0)" \
-        "$n in ${FLOOD_SECS} s of 100/s, allowed ${RATE}..${max}"
-
-    # ── 3. TTL-1 packets from the client do not starve the server's ──
-    cap_start
-    flood_start "$NS_C" 1 "$host" "$fam"
-    te=$(te_filter "$fam" "$srv_tun")
-    if ! wait_count "$NS_C" "$te" 1; then
-        echo "FAIL: IPv$fam: the server sent no Time Exceeded for the flood"
-        FAIL=1
-    fi
     n=$(probes "$fam" "$NS_E" "$client" "$PROBES")
     check "IPv$fam: server probes answered during the flood" \
         "$([ "$n" -ge "$PROBES_MIN" ] && echo 1 || echo 0)" "$n of $PROBES, need $PROBES_MIN"
@@ -403,9 +381,10 @@ for fam in 4 6; do
     check "IPv$fam: TCP upload from E during the flood (limit ${TCP_LIMIT} s)" "$ok" "$out"
     flood_stop
     cap_stop
-    n=$(cap_count "$NS_C" "$te")
+    # ── 3. and stay rate-limited themselves ──
+    n=$(cap_count "$NS_S" "$du")
     max=$((RATE * (FLOOD_SECS + 2)))
-    check "IPv$fam: the server's Time Exceeded stays rate-limited" \
+    check "IPv$fam: the server's Destination Unreachable stays rate-limited" \
         "$([ "$n" -ge "$RATE" ] && [ "$n" -le "$max" ] && echo 1 || echo 0)" \
         "$n in ${FLOOD_SECS} s of 100/s, allowed ${RATE}..${max}"
 done

@@ -99,6 +99,9 @@ rules belong here, reasons there.
   payload bytes: 0 is IP only, 2 is Reorder (7-byte header), 4 is
   redundant-mode dedup (4-byte header), all even and at most 63
   (`src/dgram_ctx.h`). [DD §17]
+- The library never checks or decrements the inner TTL / hop limit and sends
+  no Time Exceeded: the tunnel is one link and the TUN's IP stack is the
+  router on it. [DD §9]
 - The reorder buffer serves a single inner QUIC connection only; DATAGRAM
   bypasses ordering at every layer; inner TCP and FEC are out of scope.
   [DD §8]

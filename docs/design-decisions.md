@@ -275,6 +275,19 @@ draft-21 path management is dynamic (a `PATHS_BLOCKED` ↔ `MAX_PATH_ID`
 loop), so there is no fixed path cap to raise. The only limit,
 `XQC_PATH_HARD_CAP`, is a safety bound, not a negotiated one.
 
+The library carries the inner TTL / hop limit unchanged and sends no Time
+Exceeded. RFC 9484 §7.2 has an endpoint that forwards between links decrement
+on encapsulation, never on decapsulation, and exempts the packets the endpoint
+generates itself. Every platform feeds the library from an OS TUN device, so
+the OS IP stack is that forwarder: it has decremented a packet it routed from
+another link onto the TUN, it answers an expiring one with Time Exceeded, and
+it leaves its own packets alone. A second decrement in the library would
+count the tunnel as more than one hop and expire the TTL 1 packets a directly
+connected eBGP session sends between the two tunnel addresses. The
+library cannot tell a forwarded packet from a local one, so it does not try;
+an embedder that feeds it unrouted packets decrements them first
+(`libmqvpn.h`, "Inner TTL").
+
 ## §10 Build, test and small decisions (2026-04 – 2026-07)
 
 - `build.sh` forces `CMAKE_BUILD_TYPE=Release`, which defines `NDEBUG` and

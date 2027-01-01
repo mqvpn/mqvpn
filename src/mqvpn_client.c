@@ -305,10 +305,8 @@ struct mqvpn_client_s {
     int handshake_timed_out;
     mqvpn_path_handle_t handshake_stalled_path;
 
-    /* ICMP rate limits: Packet Too Big has its own bucket, so packets that
-     * expire here (err_bucket) cannot starve path MTU discovery */
+    /* ICMP rate limit of Packet Too Big */
     mqvpn_ptb_bucket_t ptb_bucket;
-    mqvpn_ptb_bucket_t err_bucket;
 
     /* Debug: tick thread assertion */
 #ifndef NDEBUG
@@ -365,7 +363,7 @@ cli_lwip_clock_wrapper(void *clock_ctx)
 }
 
 /* lwIP's own packets (SYN-ACK, ACKs, downlink data) originate here, not in the
- * tunnel, so they skip forward_inner_ip's TTL decrement and dgram stats. */
+ * tunnel, so they skip forward_inner_ip's dgram stats. */
 static void
 cli_lwip_output_wrapper(const uint8_t *pkt, size_t len, void *output_ctx)
 {
@@ -947,7 +945,6 @@ client_init_handle(mqvpn_client_t *c, const mqvpn_config_t *cfg,
     c->state = MQVPN_STATE_IDLE;
     c->next_path_handle = 1;
     mqvpn_ptb_bucket_init(&c->ptb_bucket);
-    mqvpn_ptb_bucket_init(&c->err_bucket);
 }
 
 static void
@@ -2361,9 +2358,10 @@ cb_request_write(xqc_h3_request_t *h3_request, void *user_data)
 
 /* ─── Datagram callbacks ─── */
 
-/* Hand one inner IP packet (no reorder header) to the TUN with the TTL /
- * hop-limit and ICMP handling. Both cb_dgram_read and the reorder RX deliver
- * through here, so the two treat packets the same. */
+/* Hand one inner IP packet (no reorder header) to the TUN. Both cb_dgram_read
+ * and the reorder RX deliver through here, so the two treat packets the same.
+ * The TTL / hop limit is the TUN's IP stack's to check and decrement
+ * (libmqvpn.h, "Inner TTL"). */
 static void
 forward_inner_ip(cli_conn_t *conn, const uint8_t *pkt, size_t len)
 {
@@ -2378,23 +2376,9 @@ forward_inner_ip(cli_conn_t *conn, const uint8_t *pkt, size_t len)
             LOG_D(c, "dgram: IPv4 too short (%zu bytes)", len);
             return;
         }
-        if (pkt[8] <= 1) {
-            if (c->conn && c->conn->addr_assigned)
-                mqvpn_icmp_send_v4(c->cbs.tun_output, c->user_ctx, &c->err_bucket,
-                                   mqvpn_clock_mono_ms(), c->conn->assigned_ip, 11, 0, 0,
-                                   pkt, len);
-            return;
-        }
     } else if (ip_ver == 6) {
         if (len < IPV6_MIN_HDR || !conn->addr6_assigned) {
             LOG_D(c, "dgram: IPv6 too short or no addr6 (%zu bytes)", len);
-            return;
-        }
-        if (pkt[7] <= 1) {
-            if (c->conn && c->conn->addr6_assigned)
-                mqvpn_icmp_send_v6(c->cbs.tun_output, c->user_ctx, &c->err_bucket,
-                                   mqvpn_clock_mono_ms(), c->conn->assigned_ip6, 3, 0, 0,
-                                   pkt, len);
             return;
         }
     } else {
@@ -2402,16 +2386,8 @@ forward_inner_ip(cli_conn_t *conn, const uint8_t *pkt, size_t len)
         return;
     }
 
-    /* The TTL / hop limit is decremented in a copy: pkt is xquic's buffer. */
-    uint8_t stack_buf[MQVPN_DGRAM_STACK_BUF];
-    uint8_t *fwd_pkt = len <= sizeof(stack_buf) ? stack_buf : malloc(len);
-    if (!fwd_pkt) return;
-    memcpy(fwd_pkt, pkt, len);
-    mqvpn_ip_dec_ttl(fwd_pkt, ip_ver);
-
     c->dgram_recv++;
-    c->cbs.tun_output(fwd_pkt, len, c->user_ctx);
-    if (fwd_pkt != stack_buf) free(fwd_pkt);
+    c->cbs.tun_output(pkt, len, c->user_ctx);
 }
 
 /* Reorder RX deliver(): in-order packets go through forward_inner_ip. */
@@ -3853,7 +3829,7 @@ cli_conn_init_tx(cli_conn_t *conn)
 {
     mqvpn_client_t *c = conn->client;
     mqvpn_dgram_tx_init(&conn->tx, &cli_tx_ops, conn, &c->dgram_sent, c->config.scheduler,
-                        c->config.reorder.mode, /*dec_ttl=*/0);
+                        c->config.reorder.mode);
 }
 
 /* Lane decision: hybrid classification, then the reorder STAMP/RAW/DROP_MTU

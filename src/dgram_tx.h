@@ -51,9 +51,6 @@ typedef struct mqvpn_dgram_tx_s {
      * engine it took a number from, so the number is committed only while gen
      * stays the same. */
     uint32_t gen;
-    /* The owner forwards: decrement the inner TTL / hop limit in the frame
-     * (the owner has checked that it is above 1). */
-    int dec_ttl;
     mqvpn_scheduler_t sched; /* QoS level and UDP pinning; the owner may swap it */
     mqvpn_reorder_mode_t reorder_mode;
 
@@ -90,7 +87,7 @@ typedef struct mqvpn_dgram_tx_s {
  * of a calloc'd connection). */
 void mqvpn_dgram_tx_init(mqvpn_dgram_tx_t *tx, const mqvpn_dgram_tx_ops_t *ops,
                          void *owner, uint64_t *sent_total, mqvpn_scheduler_t sched,
-                         mqvpn_reorder_mode_t reorder_mode, int dec_ttl);
+                         mqvpn_reorder_mode_t reorder_mode);
 
 /* Frames pkt and sends it. stamp: the reorder header to carry (NULL: none),
  * committed once the send is accepted. redundant (needs redundant_tx, and

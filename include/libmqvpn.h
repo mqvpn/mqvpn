@@ -486,6 +486,16 @@ typedef struct {
 
 /* ─── Callback function types ─── */
 
+/* Inner TTL: the tunnel is one IP link, and the IP stack on each side of the
+ * library is the router on it. The library carries the TTL / hop limit
+ * unchanged in both directions and sends no Time Exceeded, so a packet that
+ * one end originates arrives with the TTL it left with (1 and 255 included).
+ * The platform owns what RFC 9484 7.2 asks of an endpoint that forwards
+ * between links: a packet given to mqvpn_*_on_tun_packet has already been
+ * routed onto the tunnel, with its TTL checked and decremented if it came
+ * from another link, and a packet from tun_output is one received from a
+ * link. An OS TUN device does both; a caller that feeds packets straight from
+ * another link has to do them itself. */
 typedef void (*mqvpn_tun_output_fn)(const uint8_t *pkt, size_t len, void *user_ctx);
 
 typedef void (*mqvpn_tunnel_config_ready_fn)(const mqvpn_tunnel_info_t *info,

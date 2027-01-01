@@ -5282,8 +5282,8 @@ TEST(dgram_queue_drops_leave_no_reorder_gap)
 
 /* A send that ends the owner's tunnel (the generation moves inside it, as the
  * server's session release does) commits no reorder number, sent directly or
- * from the queue: the engine it peeked from is freed with the tunnel. dec_ttl
- * decrements the frame's copy only. */
+ * from the queue: the engine it peeked from is freed with the tunnel. The
+ * frame carries the inner packet as given, TTL included. */
 typedef struct {
     uint32_t *gen; /* the tx's: a send that ends the tunnel bumps it, as the owner does */
     int refuse, end_tunnel;
@@ -5330,8 +5330,7 @@ TEST(dgram_tx_tunnel_end_in_send_commits_nothing)
     uint64_t sent = 0;
     mqvpn_dgram_tx_t tx = {0};
     gen_rec_t r = {.gen = &tx.gen};
-    mqvpn_dgram_tx_init(&tx, &ops, NULL, &sent, MQVPN_SCHED_WLB, MQVPN_REORDER_ON,
-                        /*dec_ttl=*/1);
+    mqvpn_dgram_tx_init(&tx, &ops, NULL, &sent, MQVPN_SCHED_WLB, MQVPN_REORDER_ON);
     tx.reorder_tx = mqvpn_reorder_tx_new(&rcfg, 1);
     ASSERT_NOT_NULL(tx.reorder_tx);
     tx.peer_reorder_supported = 1;
@@ -5345,8 +5344,7 @@ TEST(dgram_tx_tunnel_end_in_send_commits_nothing)
     uint64_t seq = gen_next_seq(&tx, pkt, &peek);
     r.end_tunnel = 1;
     ASSERT_EQ(mqvpn_dgram_tx_send(&tx, pkt, sizeof(pkt), &peek, 0, 0), MQVPN_OK);
-    ASSERT_EQ(r.ttl, 63);
-    ASSERT_EQ(pkt[8], 64);
+    ASSERT_EQ(r.ttl, 64);
     ASSERT_EQ(gen_next_seq(&tx, pkt, &peek), seq);
     r.end_tunnel = 0;
     ASSERT_EQ(mqvpn_dgram_tx_send(&tx, pkt, sizeof(pkt), &peek, 0, 0), MQVPN_OK);
@@ -5361,7 +5359,7 @@ TEST(dgram_tx_tunnel_end_in_send_commits_nothing)
     r.end_tunnel = 1;
     mqvpn_dgram_tx_drain(&tx, 0);
     ASSERT_EQ(mqvpn_dgram_fq_empty(tx.dgram_fq), 1);
-    ASSERT_EQ(r.ttl, 63);
+    ASSERT_EQ(r.ttl, 64);
     ASSERT_EQ(gen_next_seq(&tx, pkt, &peek), seq + 1);
     ASSERT_EQ(sent, 3);
 
@@ -6220,13 +6218,11 @@ TEST(client_wrong_qsid_dropped)
 
 TEST(client_ctx0_delivered)
 {
-    uint8_t pkt[40], want[40];
+    uint8_t pkt[40];
     rt_udp_pkt(pkt, sizeof(pkt), 5000);
-    memcpy(want, pkt, sizeof(want));
-    mqvpn_ip_dec_ttl(want, 4);
     ASSERT_EQ(dgram_to_client(RT_STREAM_ID, MQVPN_CTX_IP, pkt, sizeof(pkt)), 1);
-    ASSERT_EQ(g_dgram_tun_len, sizeof(want));
-    ASSERT_EQ(memcmp(g_dgram_tun_buf, want, sizeof(want)), 0);
+    ASSERT_EQ(g_dgram_tun_len, sizeof(pkt));
+    ASSERT_EQ(memcmp(g_dgram_tun_buf, pkt, sizeof(pkt)), 0);
 }
 
 /* One datagram to a client that went through a real connect() (so it holds

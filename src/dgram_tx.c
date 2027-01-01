@@ -36,14 +36,13 @@ tx_log(mqvpn_dgram_tx_t *tx, mqvpn_log_level_t level, const char *fmt, ...)
 void
 mqvpn_dgram_tx_init(mqvpn_dgram_tx_t *tx, const mqvpn_dgram_tx_ops_t *ops, void *owner,
                     uint64_t *sent_total, mqvpn_scheduler_t sched,
-                    mqvpn_reorder_mode_t reorder_mode, int dec_ttl)
+                    mqvpn_reorder_mode_t reorder_mode)
 {
     tx->ops = ops;
     tx->owner = owner;
     tx->sent_total = sent_total;
     tx->sched = sched;
     tx->reorder_mode = reorder_mode;
-    tx->dec_ttl = dec_ttl;
 }
 
 /* The datagram capacity for an inner packet, 0 while xquic has reported none. */
@@ -271,8 +270,6 @@ mqvpn_dgram_tx_send(mqvpn_dgram_tx_t *tx, const uint8_t *pkt, size_t len,
         tx_log(tx, MQVPN_LOG_WARN, "masque frame failed: xret=%d", xret);
         return MQVPN_ERR_ENGINE;
     }
-    /* in the frame's copy: pkt is the caller's */
-    if (tx->dec_ttl) mqvpn_ip_dec_ttl(frame_buf + frame_written - len, pkt[0] >> 4);
 
     /* behind packets already queued, a redundant copy would overtake them */
     if (redundant && !tx_fq_waiting(tx)) {

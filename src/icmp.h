@@ -15,36 +15,19 @@
 #define IPV6_MIN_MTU   1280
 #define MQVPN_ICMP_TTL 64
 
-/* Decrements the TTL (ip_ver 4) or hop limit (6) of a forwarded packet in
- * place, keeping the IPv4 header checksum valid. The caller has checked that
- * it is above 1. */
-static inline void
-mqvpn_ip_dec_ttl(uint8_t *pkt, uint8_t ip_ver)
-{
-    if (ip_ver == 4) {
-        pkt[8]--;
-        uint32_t sum = ((uint32_t)pkt[10] << 8 | pkt[11]) + 0x0100;
-        sum = (sum & 0xFFFF) + (sum >> 16);
-        pkt[10] = (sum >> 8) & 0xFF;
-        pkt[11] = sum & 0xFF;
-    } else {
-        pkt[7]--;
-    }
-}
-
 /* Uses existing mqvpn_tun_output_fn from libmqvpn.h */
 
 /* ─────────────────────── ICMP error token bucket ──────────────────────────
  *
  * Rate limit for originated ICMP errors: RFC 4443 2.4 (f) requires one for
  * ICMPv6, and RFC 1812 4.3.2.8 leaves how limits are applied to the
- * implementation. The client and the server each keep two buckets, one for
- * Packet Too Big and one for every other kind, so a stream of packets that
- * expire or go nowhere cannot use up the tokens path MTU discovery needs. The
- * caller picks the bucket. mqvpn_ptb_bucket_t and MQVPN_PTB_RATE_LIMIT serve
- * both buckets, whichever kind of error they limit. The refill clock (now_ms,
- * monotonic milliseconds) is injected by the caller, so this header stays
- * clock-source-free.
+ * implementation. The server keeps two buckets, one for Packet Too Big and
+ * one for every other kind, so a stream of packets that go nowhere cannot use
+ * up the tokens path MTU discovery needs; the client sends only Packet Too
+ * Big. The caller picks the bucket. mqvpn_ptb_bucket_t and
+ * MQVPN_PTB_RATE_LIMIT serve both buckets, whichever kind of error they
+ * limit. The refill clock (now_ms, monotonic milliseconds) is injected by the
+ * caller, so this header stays clock-source-free.
  */
 
 #define MQVPN_PTB_RATE_LIMIT 10 /* tokens per 1000ms window, in every bucket */

@@ -283,8 +283,8 @@ mqvpn_tun_set_addr(mqvpn_tun_t *tun, const char *addr, const char *peer_addr,
 
     close(sock);
 
-    /* ICMP errors for forwarded packets (Fragmentation Needed, Time Exceeded,
-     * Dest Unreachable) are written to the TUN with this address as source.
+    /* ICMP errors for forwarded packets (Fragmentation Needed, Dest
+     * Unreachable) are written to the TUN with this address as source.
      * Linux drops an arriving IPv4 packet whose source is a local address
      * unless accept_local is set, so without it they never reach the sender. */
     char path[128];
