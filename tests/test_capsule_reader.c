@@ -281,6 +281,9 @@ max_varint_length(void)
     mqvpn_capsule_reader_t h = {0};
     assert(mqvpn_capsule_reader_feed(&h, &handler, &rec, hdr, sizeof(hdr)) ==
            MQVPN_CAPSULE_OK);
+    /* The claimed length alone reserves nothing beyond the first block. */
+    assert(mqvpn_capsule_reader_feed(&h, &handler, &rec, body, 1) == MQVPN_CAPSULE_OK);
+    assert(h.cap == 4096);
     assert(mqvpn_capsule_reader_feed(&h, &handler, &rec, body, sizeof(body)) ==
            MQVPN_CAPSULE_TOO_LARGE);
     assert(h.len == MQVPN_CAPSULE_MAX && rec.n == 0);

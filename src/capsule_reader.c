@@ -25,7 +25,10 @@ static int
 reserve(mqvpn_capsule_reader_t *r, size_t n)
 {
     if (n <= r->cap) return 0;
-    size_t cap = n < 4096 ? 4096 : n;
+    /* Grow with the bytes received, not with the length the header claims. */
+    size_t cap = r->cap ? r->cap * 2 : 4096;
+    if (cap < n) cap = n;
+    if (cap > MQVPN_CAPSULE_MAX) cap = MQVPN_CAPSULE_MAX;
     uint8_t *nb = realloc(r->buf, cap);
     if (!nb) return -1;
     r->buf = nb;
@@ -81,8 +84,8 @@ feed(mqvpn_capsule_reader_t *r, const mqvpn_capsule_handler_t *h, void *ctx,
             /* Buffer up to the cap; a capsule still incomplete there fails. */
             size_t limit =
                 r->want < MQVPN_CAPSULE_MAX ? (size_t)r->want : MQVPN_CAPSULE_MAX;
-            if (reserve(r, limit) < 0) return MQVPN_CAPSULE_NOMEM;
             size_t k = limit - r->len < len ? limit - r->len : len;
+            if (reserve(r, r->len + k) < 0) return MQVPN_CAPSULE_NOMEM;
             memcpy(r->buf + r->len, data, k);
             r->len += k;
             data += k;
