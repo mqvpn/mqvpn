@@ -654,6 +654,31 @@ cb_path_removed(const xqc_cid_t *cid, uint64_t path_id, void *conn_user_data)
  *  H3 connection callbacks
  * ================================================================ */
 
+static void
+svr_reorder_engines_free(svr_conn_t *conn)
+{
+    if (conn->tx.reorder_tx) {
+        mqvpn_reorder_tx_free(conn->tx.reorder_tx);
+        conn->tx.reorder_tx = NULL;
+    }
+    if (conn->reorder_rx) {
+        mqvpn_reorder_rx_free(conn->reorder_rx);
+        conn->reorder_rx = NULL;
+    }
+}
+
+/* Free what a tunnel allocates on its conn: the dedup window, the datagram
+ * queue and the reorder engines. A new per-tunnel allocation goes here. */
+static void
+svr_tunnel_engines_free(svr_conn_t *conn)
+{
+    mqvpn_dedup_rx_free(conn->dedup_rx);
+    conn->dedup_rx = NULL;
+    mqvpn_dgram_fq_free(conn->tx.dgram_fq);
+    conn->tx.dgram_fq = NULL;
+    svr_reorder_engines_free(conn);
+}
+
 /* Create the reorder shim engines when enabled locally and not yet present:
  * from cb_h3_conn_create, and from svr_connect_ip_on_request for each
  * re-established tunnel (fresh state each time). Nothing is stamped until the
@@ -672,14 +697,7 @@ svr_conn_reorder_engines_init(mqvpn_server_t *s, svr_conn_t *conn)
                                             svr_reorder_deliver, conn);
     if (!conn->tx.reorder_tx || !conn->reorder_rx) {
         LOG_W(s, "reorder engine alloc failed; falling back to RAW");
-        if (conn->tx.reorder_tx) {
-            mqvpn_reorder_tx_free(conn->tx.reorder_tx);
-            conn->tx.reorder_tx = NULL;
-        }
-        if (conn->reorder_rx) {
-            mqvpn_reorder_rx_free(conn->reorder_rx);
-            conn->reorder_rx = NULL;
-        }
+        svr_reorder_engines_free(conn);
     }
 }
 
@@ -713,18 +731,7 @@ static void
 svr_conn_free(svr_conn_t *conn)
 {
     if (!conn) return;
-    mqvpn_dgram_fq_free(conn->tx.dgram_fq);
-    conn->tx.dgram_fq = NULL;
-    if (conn->tx.reorder_tx) {
-        mqvpn_reorder_tx_free(conn->tx.reorder_tx);
-        conn->tx.reorder_tx = NULL;
-    }
-    if (conn->reorder_rx) {
-        mqvpn_reorder_rx_free(conn->reorder_rx);
-        conn->reorder_rx = NULL;
-    }
-    mqvpn_dedup_rx_free(conn->dedup_rx);
-    conn->dedup_rx = NULL;
+    svr_tunnel_engines_free(conn);
     /* Clear before calling out, so a re-entrant call cannot release it
      * twice. Scope 0 is transient and never released. */
     mqvpn_server_tx_scope_t scope = conn->tx_scope;
@@ -812,21 +819,11 @@ svr_session_release(mqvpn_server_t *s, svr_conn_t *conn)
     /* packets queued for this tunnel must not reach a later one; this can run
      * inside a send of the queue's own drain (see mqvpn_dgram_fq_free) */
     svr_fq_count_drops(conn);
-    mqvpn_dgram_fq_free(conn->tx.dgram_fq);
-    conn->tx.dgram_fq = NULL;
+    /* The reorder engines go with the session too, so packets buffered for
+     * this tunnel cannot flush into a later one. */
+    svr_tunnel_engines_free(conn);
     conn->tx.dgram_fq_dropped_logged = 0;
     conn->dgram_fq_dropped_counted = 0;
-
-    /* Free the reorder engines with the session, so packets buffered for
-     * this tunnel cannot flush into a later one. */
-    if (conn->tx.reorder_tx) {
-        mqvpn_reorder_tx_free(conn->tx.reorder_tx);
-        conn->tx.reorder_tx = NULL;
-    }
-    if (conn->reorder_rx) {
-        mqvpn_reorder_rx_free(conn->reorder_rx);
-        conn->reorder_rx = NULL;
-    }
 
     svr_check_session_invariants(s);
 }
