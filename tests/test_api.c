@@ -4351,12 +4351,25 @@ TEST(server_addrs_set_keeps_live_connection_address)
 
 static int g_prepare_calls;
 static mqvpn_client_t *g_prepare_answer_now; /* answer from inside the callback */
+static int g_resched_calls;
+static int g_resched_calls_at_prepare;
+static mqvpn_client_t *g_resched_disconnect; /* give up from reconnect_scheduled */
+
+static void
+mock_reconnect_scheduled(int delay_sec, void *u)
+{
+    (void)delay_sec;
+    (void)u;
+    g_resched_calls++;
+    if (g_resched_disconnect) mqvpn_client_disconnect(g_resched_disconnect);
+}
 
 static void
 mock_prepare_connect(void *u)
 {
     (void)u;
     g_prepare_calls++;
+    g_resched_calls_at_prepare = g_resched_calls;
     if (g_prepare_answer_now) mqvpn_client_connect_ready(g_prepare_answer_now);
 }
 
@@ -4371,17 +4384,23 @@ make_preparing_client(fake_transport_t **out)
     cbs.tun_output = dummy_tun_output;
     cbs.tunnel_config_ready = dummy_config_ready;
     cbs.prepare_connect = mock_prepare_connect;
+    cbs.reconnect_scheduled = mock_reconnect_scheduled;
     mqvpn_client_t *c = mqvpn_client_new(cfg, &cbs, NULL);
     mqvpn_config_free(cfg);
     fake_transport_t *t = next_fake();
     t->mode = FAKE_ACCEPT_ALL;
     *out = t;
+    struct sockaddr_storage none;
+    socklen_t none_len = 0;
+    ASSERT_EQ(mqvpn_client_get_server_addr(c, &none, &none_len), MQVPN_ERR_INVALID_ARG);
     struct sockaddr_storage one = loopback_ss(1);
     ASSERT_EQ(mqvpn_client_set_server_addrs(c, &one, 1), MQVPN_OK);
     ASSERT_NE(mqvpn_client_add_path(c, NULL, fake_path_ops(), t, NULL),
               (mqvpn_path_handle_t)-1);
     g_prepare_calls = 0;
     g_prepare_answer_now = NULL;
+    g_resched_calls = 0;
+    g_resched_disconnect = NULL;
     return c;
 }
 
@@ -4396,6 +4415,7 @@ TEST(prepare_connect_holds_the_retry)
 
     fail_attempt(c);
     ASSERT_EQ(g_prepare_calls, 1);
+    ASSERT_EQ(g_resched_calls_at_prepare, 1);   /* after reconnect_scheduled */
     g_recovery_fake_now_us += 120 * 1000000ull; /* far past the delay */
     mqvpn_client_tick(c);
     ASSERT_EQ(mqvpn_client_get_state(c), MQVPN_STATE_RECONNECTING);
@@ -4413,6 +4433,26 @@ TEST(prepare_connect_holds_the_retry)
     ASSERT_EQ(dialed_octet(c), 7);
     ASSERT_EQ(g_prepare_calls, 1);
     ASSERT_EQ(mqvpn_client_connect_ready(NULL), MQVPN_ERR_INVALID_ARG);
+    mqvpn_client_destroy(c);
+}
+
+/* A reconnect_scheduled callback that disconnects ends the retry: nothing
+ * is left to prepare. */
+TEST(prepare_connect_skipped_after_disconnect)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_preparing_client(&t);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+    g_resched_disconnect = c;
+    g_recovery_fake_now_us += STALL_THRESHOLD_US;
+    mqvpn_client_tick(c);
+    for (int i = 0; i < 100 && g_resched_calls == 0; i++) {
+        g_recovery_fake_now_us += 1000000;
+        mqvpn_client_tick(c);
+    }
+    ASSERT_EQ(g_resched_calls, 1);
+    ASSERT_EQ(g_prepare_calls, 0);
+    g_resched_disconnect = NULL;
     mqvpn_client_destroy(c);
 }
 
@@ -6805,6 +6845,7 @@ main(void)
     run_server_addr_single_backs_off_every_attempt();
     run_server_addrs_set_keeps_live_connection_address();
     run_prepare_connect_holds_the_retry();
+    run_prepare_connect_skipped_after_disconnect();
     run_prepare_connect_answered_at_once_and_manual_connect();
     run_path_fail_no_answer_on_stalled_primary();
     run_path_fail_send_before_active();

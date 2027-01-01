@@ -551,15 +551,9 @@ typedef struct {
      * ends. */
     void (*redundant_copies)(int paused, void *user_ctx);
 
-    /* Server address follow-up — appended under ABI 3; OPTIONAL. Called on the
-     * tick thread each time an automatic reconnect is armed, after
-     * reconnect_scheduled. The retry then waits, past its delay if need be,
-     * until mqvpn_client_connect_ready(): the platform resolves the server
-     * name again and passes the result to mqvpn_client_set_server_addrs()
-     * (or leaves the list as it is when the lookup fails), then makes its
-     * path sockets and firewall fit mqvpn_client_get_server_addr(). It may
-     * answer from inside the callback. NULL: the retry starts on its delay
-     * alone. */
+    /* Server address follow-up — appended under ABI 3; OPTIONAL. Called after
+     * reconnect_scheduled each time an automatic reconnect is armed; the
+     * retry then waits for mqvpn_client_connect_ready(). */
     void (*prepare_connect)(void *user_ctx);
 } mqvpn_client_callbacks_t;
 
@@ -1118,32 +1112,18 @@ MQVPN_API int mqvpn_client_set_server_addr(mqvpn_client_t *client,
                                            const struct sockaddr *addr,
                                            socklen_t addrlen);
 
-/* Set every address the server name resolved to; mqvpn_client_set_server_addr
- * is this with n = 1. Each entry is a sockaddr_in or a sockaddr_in6 with the
- * port set. The client drops duplicates, alternates the two families
- * starting with addrs[0]'s, puts the address the last tunnel came up on
- * first when it is still listed, and keeps MQVPN_MAX_SERVER_ADDRS at most.
- * It dials the first one; each attempt that ends without a tunnel moves to
- * the next address and the next path, so that every path is tried with
- * every address, and the reconnect delay doubles once per pass over the
- * list. Call before connect(), and again whenever the name is resolved
- * anew: while a connection is up or being made it keeps its address and
- * the new list counts from the next attempt. n < 1, or an entry of another
- * family, returns MQVPN_ERR_INVALID_ARG and changes nothing. */
+/* Every address of the server, each a sockaddr_in or sockaddr_in6 with the
+ * port set; the client tries them in turn, one per attempt. A connection
+ * that is up or being made keeps its address. */
 MQVPN_API int mqvpn_client_set_server_addrs(mqvpn_client_t *client,
                                             const struct sockaddr_storage *addrs, int n);
 
-/* The address the live connection uses or, with none, the one the next
- * attempt will: what the path sockets' family, the route exception and the
- * kill switch's server rule follow. MQVPN_ERR_INVALID_ARG before any
- * address was set. */
+/* The address the connection uses or, with none, the next attempt will. */
 MQVPN_API int mqvpn_client_get_server_addr(const mqvpn_client_t *client,
                                            struct sockaddr_storage *out,
                                            socklen_t *out_len);
 
-/* Answer to the prepare_connect callback: the armed retry may start. Tick
- * thread only; call mqvpn_client_tick() afterwards (the reconnect timer is
- * out of mqvpn_client_get_interest() while the client waits for this). */
+/* Answer to prepare_connect: the armed retry may start at the next tick. */
 MQVPN_API int mqvpn_client_connect_ready(mqvpn_client_t *client);
 
 /* ─── Server API ─── */
