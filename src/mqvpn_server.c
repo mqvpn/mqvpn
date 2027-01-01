@@ -82,8 +82,7 @@ struct svr_conn_s {
     struct in6_addr assigned_ip6;
     int has_v6;
     int tunnel_established;
-    /* The tunnel's request declared mqvpn-addr-list: it gets and sends the
-     * full address list (addr_list.h). Cleared with the session. */
+    /* the tunnel's request declared mqvpn-addr-list (addr_list.h) */
     int addr_list_agreed;
     svr_stream_t *tunnel_stream; /* carried the 200; read by the test hooks only */
     uint64_t dgram_lost_cnt;
@@ -949,13 +948,18 @@ svr_cap_send(void *ctx, const uint8_t *data, size_t len)
     return n;
 }
 
-/* Send one capsule on the tunnel stream, behind whatever the stream has not
- * taken yet (cb_request_write sends the rest); `what` names it in the error
- * logs. After -1 the stream is ended. */
+/* Send one capsule behind what the tunnel stream has not taken yet; `what`
+ * names it in the error logs. After -1 the caller ends the stream. */
 static int
 svr_send_capsule(mqvpn_server_t *s, svr_stream_t *stream, xqc_h3_request_t *h3_request,
                  uint64_t type, const uint8_t *payload, size_t len, const char *what)
 {
+    /* No capsule sent here is empty: 0 is an encoder that failed, and an empty
+     * ADDRESS_ASSIGN would withdraw every address (RFC 9484 §4.7.1). */
+    if (len == 0) {
+        LOG_E(s, "capsule encode %s: %d", what, 0);
+        return -1;
+    }
     svr_cap_send_ctx_t ctx = {.s = s, .h3_request = h3_request};
     int rc = mqvpn_capsule_writer_send(&stream->cap_tx, svr_cap_send, &ctx, type, payload,
                                        len);
@@ -965,6 +969,17 @@ svr_send_capsule(mqvpn_server_t *s, svr_stream_t *stream, xqc_h3_request_t *h3_r
     else
         LOG_E(s, "capsule encode %s: %d", what, rc);
     return -1;
+}
+
+/* End the tunnel stream only. The writer goes first: after a failed send
+ * only free is valid, and the close can free the stream before it returns. */
+static void
+svr_end_tunnel_stream(mqvpn_server_t *s, svr_stream_t *stream,
+                      xqc_h3_request_t *h3_request)
+{
+    mqvpn_capsule_writer_free(&stream->cap_tx);
+    xqc_int_t rc = xqc_h3_request_close(h3_request);
+    if (rc != XQC_OK) LOG_W(s, "closing the tunnel stream: %d", (int)rc);
 }
 
 /* The full list a tunnel's ADDRESS_ASSIGN carries (RFC 9484 §4.7.1). */
@@ -1001,11 +1016,9 @@ svr_assign_client_ip(mqvpn_server_t *s, svr_conn_t *conn)
     return 0;
 }
 
-/* Send the session's ADDRESS_ASSIGN and ROUTE_ADVERTISEMENT capsules: one of
- * each with the full list on an agreed stream (RFC 9484 §4.7.1, §4.7.3), else
- * one of each per address family. A failure is fatal for the tunnel (the
- * stream that carried the 200 is broken), and the caller unassigns the
- * addresses. has_v6 is set only once the IPv6 address was sent. */
+/* Send the session's ADDRESS_ASSIGN and ROUTE_ADVERTISEMENT: one of each with
+ * the full list on an agreed stream (RFC 9484 §4.7.1, §4.7.3), else one per
+ * family. On -1 the caller unassigns; has_v6 is set once IPv6 was sent. */
 static int
 svr_send_tunnel_capsules(mqvpn_server_t *s, svr_stream_t *stream,
                          xqc_h3_request_t *h3_request)
@@ -1017,6 +1030,7 @@ svr_send_tunnel_capsules(mqvpn_server_t *s, svr_stream_t *stream,
     size_t n;
 
     svr_conn_addr_list(conn, &l4);
+    l4.has_v6 = 0; /* the legacy list is IPv4 only, whatever the conn held */
     all = l4;
     memset(&l6, 0, sizeof(l6));
     if (s->pool.has_v6) {
@@ -1224,8 +1238,8 @@ svr_register_session(mqvpn_server_t *s, svr_conn_t *conn)
     return ip_off;
 }
 
-/* Answer an accepted CONNECT-IP request and set up its tunnel. Returns -1 to
- * reset the stream; nothing is registered then, and no address stays taken. */
+/* Answer an accepted CONNECT-IP request and set up its tunnel. After -1 xquic
+ * closes the connection; nothing is registered and no address stays taken. */
 static int
 svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
                          const svr_req_headers_t *req_hdrs)
@@ -1516,7 +1530,7 @@ svr_negotiate_scheduler(mqvpn_server_t *s, svr_conn_t *conn,
 }
 
 /* CONNECT-IP request: header-phase handling (validate, auth, 200 response).
- * Returns 0 on success, -1 to reset the stream. */
+ * Returns 0 on success, -1 to have xquic close the connection. */
 static int
 svr_connect_ip_on_request(mqvpn_server_t *s, svr_stream_t *stream,
                           xqc_h3_request_t *h3_request, const svr_req_headers_t *hdrs)
@@ -1900,9 +1914,8 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
             LOG_E(s, "server capsule buffer allocation failed, closing connection");
             return -1;
         case MQVPN_CAPSULE_REJECTED:
-            /* End this stream only: a negative return would close the whole
-             * connection. The close can free the stream before it returns. */
-            xqc_h3_request_close(h3_request);
+            /* A negative return would close the whole connection. */
+            svr_end_tunnel_stream(s, stream, h3_request);
             return 0;
         default:
             /* An incomplete capsule fills the buffer. Dropping bytes would lose
@@ -2014,8 +2027,7 @@ cb_request_write(xqc_h3_request_t *h3_request, void *strm_user_data)
         svr_cap_send_ctx_t ctx = {.s = s, .h3_request = h3_request};
         if (mqvpn_capsule_writer_flush(&stream->cap_tx, svr_cap_send, &ctx) < 0) {
             LOG_E(s, "send %s: %zd", "queued capsules", ctx.ret);
-            /* End the stream, not the connection; it can be freed in here. */
-            xqc_h3_request_close(h3_request);
+            svr_end_tunnel_stream(s, stream, h3_request);
         }
         return 0;
     }

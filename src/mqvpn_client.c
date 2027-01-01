@@ -128,8 +128,7 @@ struct cli_conn_s {
     int addr6_assigned;
     uint8_t assigned_ip6[16];
     uint8_t assigned_prefix6;
-    /* The deciding 200 echoed mqvpn-addr-list: the server sends the full
-     * address list (addr_list.h). */
+    /* the deciding 200 echoed mqvpn-addr-list (addr_list.h) */
     int addr_list_agreed;
     mqvpn_addr_list_t addr_list; /* valid once addr_list_agreed and addr_assigned */
     uint64_t dgram_lost_cnt;
@@ -1878,9 +1877,8 @@ cli_cap_send(void *ctx, const uint8_t *data, size_t len)
     return n == -XQC_EAGAIN ? MQVPN_CAPSULE_SEND_AGAIN : n;
 }
 
-/* Send one capsule on the tunnel stream, behind whatever the stream has not
- * taken yet (cb_request_write sends the rest). After -1 the writer is
- * released and the caller fails the connection. */
+/* Send one capsule behind what the tunnel stream has not taken yet. After -1
+ * the writer is released and the caller fails the connection. */
 static int
 cli_send_capsule(cli_stream_t *stream, uint64_t type, const uint8_t *payload, size_t len,
                  const char *what)
@@ -1893,8 +1891,7 @@ cli_send_capsule(cli_stream_t *stream, uint64_t type, const uint8_t *payload, si
     return -1;
 }
 
-/* The first full list of an agreed stream (RFC 9484 §4.7.1): the addresses
- * the tunnel comes up with. */
+/* The first full list of an agreed stream (RFC 9484 §4.7.1). */
 static int
 cli_apply_first_addr_list(cli_conn_t *conn, const mqvpn_addr_list_t *l)
 {
@@ -1946,9 +1943,8 @@ cli_answer_address_request(cli_stream_t *stream, const uint8_t *payload, size_t 
     return rc ? -1 : 0;
 }
 
-/* One capsule on a stream that agreed the address list. Returns -1 when the
- * tunnel cannot go on as it is: a malformed capsule, an answer that could not
- * be sent, or a list that is no longer the one in use. */
+/* One capsule on a stream that agreed the address list. -1: malformed, an
+ * answer not sent, or a list that is no longer the one in use. */
 static int
 cli_on_agreed_capsule(void *ctx, uint64_t cap_type, const uint8_t *payload,
                       size_t cap_len)
@@ -1969,8 +1965,7 @@ cli_on_agreed_capsule(void *ctx, uint64_t cap_type, const uint8_t *payload,
     }
     if (!conn->addr_assigned) return cli_apply_first_addr_list(conn, &l);
     if (mqvpn_addr_list_equal(&l, &conn->addr_list)) return 0;
-    /* A list is applied whole or not at all: the new one comes with a new
-     * connection. */
+    /* a list is applied whole or not at all: the new one needs a new connection */
     LOG_W(c, "address list changed; reconnecting");
     return -1;
 }
@@ -2072,8 +2067,7 @@ cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
     int reorder_echo = 0; /* THIS section carried the mqvpn-reorder echo */
     int dedup_echo = 0;   /* THIS section carried the mqvpn-dedup echo */
     int sched_echo = -1;  /* THIS section's mqvpn-scheduler value, -1 = none/invalid */
-    /* THIS section's mqvpn-addr-list headers, and whether the last one's value
-     * is the declared one */
+    /* THIS section's mqvpn-addr-list headers; whether the last value is "1" */
     int addr_list_hdrs = 0, addr_list_ok = 0;
 
     for (int i = 0; i < (int)headers->count; i++) {
@@ -2155,8 +2149,7 @@ cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
         conn->has_peer_sched = 1;
         conn->peer_sched = sched_echo;
     }
-    /* Same rule for the address list echo, which counts only when it appears
-     * exactly once. */
+    /* same rule for the address list echo, which counts only when sent once */
     if (decided_200 && addr_list_hdrs == 1 && addr_list_ok) {
         conn->addr_list_agreed = 1;
         LOG_I(c, "server sends the full address list");
@@ -2286,8 +2279,7 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
     mqvpn_client_t *c = conn->client;
     unsigned char fin = 0;
 
-    /* A connection we failed takes no more of the response: its list must
-     * not be applied. */
+    /* a connection we failed must not apply a list from the rest of the response */
     if (conn->close_requested) return 0;
 
     const mqvpn_capsule_handler_t *handler =
@@ -2348,8 +2340,8 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
                 LOG_W(c, "invalid [Hybrid] %s; using default", bad_fields[i]);
         }
         /* Bring up lwIP now that the inner MTU is known (it sets each pcb's
-         * MSS). Same gate as the classifier's TCP-lane rule; on allocation
-         * failure the lane stays off (RAW). */
+         * MSS). Without it there is no lane: the classifier still answers TCP
+         * and the packet goes RAW. */
         if (!conn->lwip_ctx && c->config.hybrid.enabled &&
             c->config.hybrid.tcp_mode != MQVPN_HYBRID_TCP_RAW) {
             /* A connection with LANs forwards other hosts' TCP: no lane. */
@@ -4140,7 +4132,7 @@ tun_decide_lane(mqvpn_client_t *c, cli_conn_t *conn, const uint8_t *pkt, size_t 
                 return TUN_INGRESS_DROP;
             }
 #endif
-            /* no tcp_lane (build flag off or alloc failed): RAW */
+            /* no tcp_lane (build flag off, alloc failed, LAN connection): RAW */
             break;
         case MQVPN_LANE_DGRAM: c->pkts_lane_dgram++; break;
         case MQVPN_LANE_RAW: c->pkts_lane_raw++; break;

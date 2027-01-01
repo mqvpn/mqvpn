@@ -619,11 +619,12 @@ src_passes(mqvpn_client_t *c, const uint8_t src[4])
     return mqvpn_client_test_validate_src(c, pkt, sizeof(pkt));
 }
 
-/* 1 when a TCP SYN from src goes on to the datagram path (not to lwIP). */
-static int
-syn_goes_raw(mqvpn_client_t *c, const uint8_t src[4])
+/* A TCP SYN from src to 8.8.8.8:80. */
+static void
+make_syn(uint8_t p[40], const uint8_t src[4])
 {
-    uint8_t p[40] = {0x45, [3] = 40, [8] = 64, [9] = 6, [16] = 8, 8, 8, 8};
+    memcpy(p, (const uint8_t[40]){0x45, [3] = 40, [8] = 64, [9] = 6, [16] = 8, 8, 8, 8},
+           40);
     memcpy(p + 12, src, 4);
     p[20] = 0x9c; /* source port 40000 */
     p[21] = 0x40;
@@ -632,6 +633,14 @@ syn_goes_raw(mqvpn_client_t *c, const uint8_t src[4])
     p[32] = 0x50; /* data offset 5 */
     p[33] = 0x02; /* SYN */
     p[34] = 0xff; /* window */
+}
+
+/* 1 when a TCP SYN from src goes on to the datagram path (not to lwIP). */
+static int
+syn_goes_raw(mqvpn_client_t *c, const uint8_t src[4])
+{
+    uint8_t p[40];
+    make_syn(p, src);
     int do_stamp, redundant;
     return mqvpn_client_test_decide_lane(c, p, sizeof(p), &do_stamp, &redundant) == 0;
 }
@@ -702,6 +711,13 @@ lan_connection_has_no_lane(void)
     assert(mqvpn_client_get_stats(c, &after) == MQVPN_OK);
     assert(after.pkts_lane_dgram == before.pkts_lane_dgram + 1);
     assert(after.pkts_lane_tcp == 0);
+
+    /* and through the whole TUN path: the SYN leaves as a datagram */
+    uint8_t syn[40];
+    make_syn(syn, LAN_SRC);
+    const unsigned sent = fake_xqc_cmds.dgram_send;
+    assert(mqvpn_client_on_tun_packet(c, syn, sizeof(syn)) == MQVPN_OK);
+    assert(fake_xqc_cmds.dgram_send == sent + 1);
 
     assert(fake_xqc_cmds.h3_request_create == 1); /* no mqvpn-tcp request */
     assert_hybrid_config(c, 1);

@@ -362,8 +362,7 @@ MQVPN_INTERNAL int mqvpn_client_test_conn_peer_dedup(const mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_set_dedup_advertised(mqvpn_client_t *c, int v);
 MQVPN_INTERNAL int mqvpn_client_test_request_close_connect_ip(mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_conn_peer_sched(mqvpn_client_t *c, int *out_sched);
-/* The CONNECT-IP address list procedure on the live connection: whether the
- * server agreed to it; the list (0 and a copy once assigned, else -1). */
+/* The live connection's address list: agreed or not; 0 and a copy, else -1. */
 MQVPN_INTERNAL int mqvpn_client_test_conn_addr_list_agreed(const mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_conn_addr_list(const mqvpn_client_t *c,
                                                     mqvpn_addr_list_t *out);

@@ -646,7 +646,10 @@ svr_log_capture(mqvpn_log_level_t level, const char *msg, void *user_ctx)
     (void)user_ctx;
     if (strstr(msg, "server capsule buffer overflow, closing connection"))
         g_overflow_logs++;
-    else if (!strstr(msg, "[xquic]")) /* xquic reports every client reset */
+    /* xquic's per-stream and per-connection reports, and its line for every
+     * reset the client sends; any other xquic error shows */
+    else if (!strstr(msg, "[xquic]") ||
+             (!strstr(msg, "[report]") && !strstr(msg, "xqc_stream_recv error")))
         fprintf(stderr, "[server] %s\n", msg);
 }
 
@@ -980,19 +983,21 @@ answer_ok(const cap_t *c)
     return cap_is(c, XQC_H3_CAPSULE_ADDRESS_ASSIGN, aa, na);
 }
 
-/* The body a stream without the agreement gets on a dual-stack server, byte
- * for byte: ASSIGN(v4), ASSIGN(v6), ROUTE(v4), ROUTE(v6). */
+/* The body a stream without the agreement gets, byte for byte: ASSIGN(v4),
+ * ROUTE(v4), or with an IPv6 pool ASSIGN(v4), ASSIGN(v6), ROUTE(v4), ROUTE(v6). */
 static int
-legacy_body_ok(const cli_req_ctx_t *ctx)
+legacy_body_ok(const cli_req_ctx_t *ctx, int v6)
 {
     uint8_t w[78];
     size_t n = 0;
     w[n++] = 0x01;
     w[n++] = 7;
     n += put_ent(w + n, 0, 4, g_last_assigned_ip, 32);
-    w[n++] = 0x01;
-    w[n++] = 19;
-    n += put_ent(w + n, 0, 6, g_last_assigned_ip6, 128);
+    if (v6) {
+        w[n++] = 0x01;
+        w[n++] = 19;
+        n += put_ent(w + n, 0, 6, g_last_assigned_ip6, 128);
+    }
     w[n++] = 0x03;
     w[n++] = 10;
     w[n++] = 4;
@@ -1000,14 +1005,16 @@ legacy_body_ok(const cli_req_ctx_t *ctx)
     memset(w + n + 4, 0xff, 4);
     n += 8;
     w[n++] = 0;
-    w[n++] = 0x03;
-    w[n++] = 34;
-    w[n++] = 6;
-    memset(w + n, 0x00, 16);
-    memset(w + n + 16, 0xff, 16);
-    n += 32;
-    w[n++] = 0;
-    return n == sizeof(w) && ctx->body_len == n && memcmp(ctx->body, w, n) == 0;
+    if (v6) {
+        w[n++] = 0x03;
+        w[n++] = 34;
+        w[n++] = 6;
+        memset(w + n, 0x00, 16);
+        memset(w + n + 16, 0xff, 16);
+        n += 32;
+        w[n++] = 0;
+    }
+    return n == (v6 ? 78 : 21) && ctx->body_len == n && memcmp(ctx->body, w, n) == 0;
 }
 
 /* A request that does not declare the list (addr_list 0, 2, 3 or 4): no echo
@@ -1020,8 +1027,22 @@ legacy_case(const env_t *e, int addr_list, const char *what)
     if (check(r != NULL, "request gets 200")) return 1;
     int n = wait_caps(e, &g_al, 4, c, 8);
     int rc = check(n == 4 && hdr_count(&g_al, MQVPN_ADDR_LIST_HDR_NAME, 1) == 0 &&
-                       legacy_body_ok(&g_al),
+                       legacy_body_ok(&g_al, 1),
                    what);
+    al_close(e, r);
+    return rc;
+}
+
+static int
+legacy_body_without_v6_pool(const env_t *e)
+{
+    cap_t c[8];
+    xqc_h3_request_t *r = al_open(e, 0);
+    if (check(r != NULL, "request gets 200")) return 1;
+    int n = wait_caps(e, &g_al, 2, c, 8);
+    int rc = check(n == 2 && hdr_count(&g_al, MQVPN_ADDR_LIST_HDR_NAME, 1) == 0 &&
+                       legacy_body_ok(&g_al, 0),
+                   "no header, no IPv6 pool: no echo, ASSIGN (IPv4) and ROUTE (IPv4)");
     al_close(e, r);
     return rc;
 }
@@ -1810,6 +1831,7 @@ main(void)
     if (rc == 0) {
         close_req_wait_empty(&env, req3);
         RUN_PHASE(&env, addr_list_request_v6_without_pool);
+        RUN_PHASE(&env, legacy_body_without_v6_pool);
     }
 
     /* 11. Route a TUN packet to the first IP, released in phase 8 and not
