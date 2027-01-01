@@ -2304,6 +2304,14 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
         }
     } while (!fin);
 
+    /* a capsule cut short by the stream's end is malformed too (RFC 9297 §3.3) */
+    if (fin && conn->addr_list_agreed &&
+        mqvpn_capsule_reader_mid_capsule(&stream->capsules)) {
+        LOG_E(c, "capsule cut short by the end of the tunnel stream");
+        cli_fail_conn(conn, MQVPN_ERR_PROTOCOL);
+        return 0;
+    }
+
     if (conn->tunnel_notified) return 0;
 
     /* Validate even if IPv6 arrives in a later ADDRESS_ASSIGN capsule. */
@@ -2522,7 +2530,8 @@ cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
     case CLI_STREAM_ROLE_CONNECT_IP:
         if (flag & XQC_REQ_NOTIFY_READ_HEADER)
             cli_connect_ip_on_headers(stream, h3_request);
-        if (flag & XQC_REQ_NOTIFY_READ_BODY)
+        /* READ_EMPTY_FIN: the tunnel's end can cut a capsule short */
+        if (flag & (XQC_REQ_NOTIFY_READ_BODY | XQC_REQ_NOTIFY_READ_EMPTY_FIN))
             return cli_connect_ip_on_body(stream, h3_request);
         return 0;
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED

@@ -70,6 +70,8 @@ void fake_xqc_script_response_header(const char *name, const char *value);
 void fake_xqc_script_body(const uint8_t *body, size_t len, int fin);
 /* read notify with body only (a later capsule on the open stream). */
 void fake_xqc_fire_tunnel_body(const uint8_t *body, size_t len);
+/* The tunnel stream's FIN: with these last bytes, or alone when len is 0. */
+void fake_xqc_fire_tunnel_end(const uint8_t *body, size_t len);
 /* Return values of the next send_body calls on the tunnel request
  * (e.g. {3, -XQC_EAGAIN}), up to 8; afterwards everything is accepted. */
 void fake_xqc_script_send_body(const ssize_t *rets, int n);

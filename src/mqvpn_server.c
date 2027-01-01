@@ -1924,13 +1924,15 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
     const mqvpn_capsule_handler_t *handler = stream->conn->addr_list_agreed
                                                  ? &svr_agreed_capsule_handler
                                                  : &svr_capsule_handler;
-    unsigned char fin = 0;
+    unsigned char fin = 0, ended = 0;
     unsigned char buf[4096];
     ssize_t n;
     /* Read no request while an answer waits for the stream: flow control then
      * holds the peer back, and cb_request_write comes back here. */
     while (!mqvpn_capsule_writer_pending(&stream->cap_tx) &&
-           (n = xqc_h3_request_recv_body(h3_request, buf, sizeof(buf), &fin)) > 0) {
+           (n = xqc_h3_request_recv_body(h3_request, buf, sizeof(buf), &fin)) >= 0) {
+        ended |= fin;
+        if (n == 0) break;
         switch (
             mqvpn_capsule_reader_feed(&stream->capsules, handler, &ctx, buf, (size_t)n)) {
         case MQVPN_CAPSULE_OK: break;
@@ -1956,6 +1958,11 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
             LOG_E(s, "server capsule buffer overflow, closing connection");
             return -1;
         }
+    }
+    if (ended && stream->conn->addr_list_agreed &&
+        mqvpn_capsule_reader_mid_capsule(&stream->capsules)) {
+        LOG_W(s, "ending the tunnel stream: %s", "capsule cut short by the stream's end");
+        svr_end_tunnel_stream(s, stream, h3_request);
     }
     return 0;
 }
@@ -2025,10 +2032,17 @@ cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
     }
 #endif
 
+    /* READ_EMPTY_FIN: the tunnel's end can cut a capsule short */
+    if (stream->role == SVR_STREAM_ROLE_CONNECT_IP &&
+        (flag & (XQC_REQ_NOTIFY_READ_BODY | XQC_REQ_NOTIFY_READ_EMPTY_FIN))) {
+        return svr_connect_ip_on_body(s, stream, h3_request);
+    }
+
     if (flag & XQC_REQ_NOTIFY_READ_BODY) {
         switch (stream->role) {
         case SVR_STREAM_ROLE_CONNECT_IP:
-            return svr_connect_ip_on_body(s, stream, h3_request);
+            /* Handled above; listed for -Wswitch. */
+            return 0;
 #ifdef MQVPN_HYBRID_TCP_EGRESS_ENABLED
         case SVR_STREAM_ROLE_CONNECT_TCP:
             /* Handled above; listed for -Wswitch. */

@@ -324,6 +324,19 @@ fake_xqc_fire_tunnel_body(const uint8_t *body, size_t len)
 }
 
 void
+fake_xqc_fire_tunnel_end(const uint8_t *body, size_t len)
+{
+    assert(F.conn_open);
+    struct xqc_h3_request_s *r = &F.reqs[0];
+    assert(r->in_use);
+    fake_xqc_script_body(body, len, 1);
+    if (F.h3_cbs.h3r_cbs.h3_request_read_notify)
+        F.h3_cbs.h3r_cbs.h3_request_read_notify(
+            r, len ? XQC_REQ_NOTIFY_READ_BODY : XQC_REQ_NOTIFY_READ_EMPTY_FIN,
+            r->user_data);
+}
+
+void
 fake_xqc_script_send_body(const ssize_t *rets, int n)
 {
     assert(n >= 0 && n <= FAKE_SEND_RETS);

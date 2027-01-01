@@ -397,6 +397,47 @@ split_capsule(void)
     mqvpn_client_destroy(c);
 }
 
+/* The stream ends inside a capsule: malformed (RFC 9297 §3.3). fin_alone
+ * sends the FIN after the bytes, on a notification of its own. */
+static void
+fin_inside_capsule_case(int fin_alone)
+{
+    mqvpn_client_t *c = start_client(NULL, 1400);
+    respond_agreed(NULL, 0);
+    const mqvpn_addr_list_t l = list_dual();
+    uint8_t body[64];
+    size_t len = 0;
+    put_list(body, sizeof(body), &len, &l, 0);
+    if (fin_alone) {
+        fake_xqc_fire_tunnel_body(body, 6);
+        assert(fake_xqc_cmds.conn_close == 0);
+        fake_xqc_fire_tunnel_end(NULL, 0);
+    } else {
+        fake_xqc_fire_tunnel_end(body, 6);
+    }
+    assert_conn_failed(c);
+    assert(g_nready == 0);
+    mqvpn_client_destroy(c);
+}
+
+static void
+fin_inside_capsule_fails_conn(void)
+{
+    fin_inside_capsule_case(0);
+    fin_inside_capsule_case(1);
+
+    /* at a capsule boundary the end is not an error */
+    mqvpn_client_t *c = start_client(NULL, 1400);
+    respond_agreed(NULL, 0);
+    const mqvpn_addr_list_t l = list_dual();
+    uint8_t body[64];
+    size_t len = 0;
+    put_list(body, sizeof(body), &len, &l, 0);
+    fake_xqc_fire_tunnel_end(body, len);
+    assert(g_nready == 1 && fake_xqc_cmds.conn_close == 0);
+    mqvpn_client_destroy(c);
+}
+
 /* A later list that differs ends the connection at once: packets from the
  * old host are refused before any tick, and the client reconnects. */
 static void
@@ -874,6 +915,7 @@ main(void)
     RUN(first_list_establishes);
     RUN(same_list_again_is_noop);
     RUN(split_capsule);
+    RUN(fin_inside_capsule_fails_conn);
     RUN(changed_list_reconnects);
     RUN(bad_first_list);
     RUN(answers_address_request);

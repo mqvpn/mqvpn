@@ -49,6 +49,14 @@ mqvpn_capsule_status_t mqvpn_capsule_reader_feed(mqvpn_capsule_reader_t *r,
                                                  void *ctx, const uint8_t *data,
                                                  size_t len);
 
+/* Whether part of a capsule is in and its rest is not: a stream that ends
+ * here carries a truncated capsule (RFC 9297 §3.3). */
+static inline int
+mqvpn_capsule_reader_mid_capsule(const mqvpn_capsule_reader_t *r)
+{
+    return r->len > 0 || r->skip > 0;
+}
+
 void mqvpn_capsule_reader_free(mqvpn_capsule_reader_t *r);
 
 #endif /* MQVPN_CAPSULE_READER_H */

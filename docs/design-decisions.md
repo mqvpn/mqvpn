@@ -295,7 +295,10 @@ one ADDRESS_ASSIGN carries every address assigned to the receiver and one
 ROUTE_ADVERTISEMENT every route (§4.7.1, §4.7.3), the client asks for its
 address with ADDRESS_REQUEST, each side answers every request under its
 Request ID (§4.7.2), and a malformed capsule ends the tunnel: the server ends
-the stream, the client the connection. The server closes the connection
+the stream, the client the connection. A capsule cut short by the end of the
+stream counts as malformed (RFC 9297 §3.3). Neither side reads a request while
+an answer of its own waits for the stream, so a peer that writes requests
+faster than it reads answers is held back by flow control, not disconnected. The server closes the connection
 instead when a handled capsule is over the reader's limit or when the failure
 is its own (no memory, a capsule it cannot send), because an mqvpn client
 does not recover from a tunnel stream that ends under a live connection. The

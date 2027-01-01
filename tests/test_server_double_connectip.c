@@ -1255,6 +1255,63 @@ ends_stream(const env_t *e, uint64_t type, const uint8_t *payload, size_t len,
     return rc;
 }
 
+/* The client ends its half inside a capsule: malformed (RFC 9297 §3.3).
+ * fin_alone sends the FIN after the bytes, in a frame of its own. */
+static int
+fin_inside_capsule(const env_t *e, int fin_alone, const char *what)
+{
+    uint8_t cap[16];
+    const uint8_t pay[] = {1, 4, 0, 0, 0, 0, 32};
+    size_t n = 0;
+    xqc_h3_ext_capsule_encode(cap, sizeof(cap), &n, XQC_H3_CAPSULE_ADDRESS_REQUEST, pay,
+                              sizeof(pay));
+    xqc_h3_request_t *r = agreed_open(e, 1);
+    if (check(r != NULL, "agreed tunnel up (same connection)")) return 1;
+    const int ends = g_end_stream_logs;
+    int rc =
+        check(xqc_h3_request_send_body(r, cap, n - 3, !fin_alone) == (ssize_t)(n - 3),
+              "part of a capsule sent");
+    if (fin_alone) {
+        settle(e);
+        rc |= check(g_end_stream_logs == ends && mqvpn_server_get_n_clients(e->svr) == 1,
+                    "half a capsule on an open stream is not an error");
+        rc |= check(xqc_h3_request_send_body(r, NULL, 0, 1) == 0, "FIN alone sent");
+    }
+    WAIT(e, g_al.closed && mqvpn_server_get_n_clients(e->svr) == 0);
+    rc |= check(g_al.closed && mqvpn_server_get_n_clients(e->svr) == 0 &&
+                    g_end_stream_logs == ends + 1,
+                what);
+    return rc;
+}
+
+static int
+addr_list_fin_inside_capsule_ends_stream(const env_t *e)
+{
+    int rc =
+        fin_inside_capsule(e, 0, "FIN with half a capsule: stream closed, 0 sessions");
+    if (rc == 0)
+        rc = fin_inside_capsule(e, 1,
+                                "FIN after half a capsule: stream closed, 0 sessions");
+    if (rc) return rc;
+
+    /* at a capsule boundary the end is not an error */
+    uint8_t cap[16];
+    const uint8_t pay[] = {1, 4, 0, 0, 0, 0, 32};
+    size_t n = 0;
+    xqc_h3_ext_capsule_encode(cap, sizeof(cap), &n, XQC_H3_CAPSULE_ADDRESS_REQUEST, pay,
+                              sizeof(pay));
+    xqc_h3_request_t *r = agreed_open(e, 1);
+    if (check(r != NULL, "agreed tunnel up (same connection)")) return 1;
+    const int ends = g_end_stream_logs;
+    rc = check(xqc_h3_request_send_body(r, cap, n, 1) == (ssize_t)n,
+               "a whole capsule and FIN");
+    settle(e);
+    rc |= check(g_end_stream_logs == ends && mqvpn_server_get_n_clients(e->svr) == 1,
+                "FIN at a capsule boundary: no stream-end line, session up");
+    al_close(e, r);
+    return rc;
+}
+
 static int
 addr_list_bad_request_ends_stream_only(const env_t *e)
 {
@@ -1626,6 +1683,7 @@ addr_list_phases(void)
     RUN_PHASE(e, addr_list_request_split_delivery);
     RUN_PHASE(e, addr_list_many_requests_answered);
     RUN_PHASE(e, addr_list_bad_request_ends_stream_only);
+    RUN_PHASE(e, addr_list_fin_inside_capsule_ends_stream);
     RUN_PHASE(e, bad_request_releases_session_at_once);
     RUN_PHASE(e, addr_list_client_capsules_validated);
     RUN_PHASE(e, blocked_capsules_flush_in_order);
