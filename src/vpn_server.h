@@ -12,6 +12,7 @@
 #  include <netinet/in.h>
 #endif
 
+#include "libmqvpn.h"          /* mqvpn_config_t */
 #include "user_spec.h"         /* mqvpn_user_spec_t */
 #include "reorder.h"           /* mqvpn_reorder_config_t (INI [Reorder] bridge) */
 #include "hybrid/classifier.h" /* mqvpn_hybrid_config_t (INI [Hybrid] bridge) */
@@ -54,5 +55,14 @@ typedef struct mqvpn_server_cfg_s {
     int tun_gro;                  /* [Advanced] TunGro; default 1 */
     int tun_tx_queue_len;         /* [Advanced] TunTxQueueLen; 0 = kernel's */
 } mqvpn_server_cfg_t;
+
+/* CLI → library config bridge (src/platform/server_config_bridge.c): forwards
+ * every `cfg` field the library config holds, users included, into `lib_cfg`.
+ * Platform-only knobs (Linux: UdpGso) stay at the call site.
+ * Returns MQVPN_OK, or the error of the first setter the library refused,
+ * after logging which setting (or user) it was; the caller must then not
+ * start the server. */
+int mqvpn_platform_apply_server_config(mqvpn_config_t *lib_cfg,
+                                       const mqvpn_server_cfg_t *cfg);
 
 #endif /* MQVPN_VPN_SERVER_H */

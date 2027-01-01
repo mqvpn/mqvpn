@@ -1113,6 +1113,7 @@ add_executable(mqvpn
     src/main.c
     src/cli_connect.c
     src/platform/client_config_bridge.c
+    src/platform/server_config_bridge.c
     src/platform/linux/platform_linux.c
     src/platform/linux/netlink_mon.c
     src/platform/posix/netmon_common.c
@@ -1246,10 +1247,10 @@ if(BUILD_TESTING)
     # mqvpn_config.c is linked (separate TU) for the composed-builder bridge test.
     add_executable(test_reorder_rx tests/test_reorder_rx.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     add_executable(test_reorder_config tests/test_reorder_config.c src/mqvpn_config.c src/config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
-    # Parity test for the shared CLI→library config bridge: pins every field
-    # forwarded by mqvpn_platform_apply_client_config so a new knob cannot be
+    # Parity test for the CLI→library config bridges: pins every field
+    # forwarded by mqvpn_platform_apply_{client,server}_config so a new knob cannot be
     # bridged on one platform and dropped on another (see the bridge TU).
-    add_executable(test_config_bridge tests/test_config_bridge.c src/platform/client_config_bridge.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
+    add_executable(test_config_bridge tests/test_config_bridge.c src/platform/client_config_bridge.c src/platform/server_config_bridge.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     # The config file table and the library setters must accept the same values.
     add_executable(test_config_parity tests/test_config_parity.c src/config.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     # CLI link handling: the unit test needs only cli_connect.c.
