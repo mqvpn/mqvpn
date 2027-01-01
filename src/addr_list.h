@@ -25,7 +25,7 @@
  * queue (MQVPN_CAPSULE_TX_MAX). */
 #define MQVPN_ADDR_LIST_PAYLOAD_MAX 256
 /* Entries a request payload of len bytes can hold (the shortest entry is 7). */
-#define MQVPN_ADDR_REQ_MAX_ENTRIES(len) ((len) / 7)
+#define MQVPN_ADDR_REQ_MAX_ENTRIES(len) ((int)((len) / 7))
 
 typedef struct {
     uint8_t addr[4];

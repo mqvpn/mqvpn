@@ -1661,9 +1661,9 @@ if(BUILD_TESTING)
     set_target_properties(test_server_double_connectip PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_server_double_connectip COMMAND test_server_double_connectip)
     # A full QUIC handshake + two H3 requests is slower than the pre-accept
-    # probe above; 60s matches that test's budget and is generous for a
-    # loopback exchange bounded by this test's own pump-loop iteration caps.
-    set_tests_properties(test_server_double_connectip PROPERTIES TIMEOUT 60)
+    # probe above, and the MSan job runs this test about nine times slower
+    # than ASan does (13 s for what ASan ran in under 2 s).
+    set_tests_properties(test_server_double_connectip PROPERTIES TIMEOUT 180)
 
     # CONNECT-IP capsule overflow regression: same raw-client plumbing as the
     # test above; an oversized capsule must close the connection and release
