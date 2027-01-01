@@ -72,9 +72,8 @@ MQVPN_INTERNAL void mqvpn_server_test_cap_send_again(mqvpn_server_t *s, int n);
 /* Test hook: while on, every capsule send attempt on this server finds the
  * stream failed (what a reset stream does). */
 MQVPN_INTERNAL void mqvpn_server_test_cap_send_fail(mqvpn_server_t *s, int on);
-/* Test hook: runs the write notification of session off's tunnel stream and,
- * as xquic does, closes the connection when it fails; -1 then, and without a
- * tunnel stream. */
+/* Test hook: runs the write notification of session off's tunnel stream and
+ * returns what it returned; -1 also without a tunnel stream. */
 MQVPN_INTERNAL int mqvpn_server_test_tunnel_writable(mqvpn_server_t *s, uint32_t off);
 
 /* Whether a MASQUE request needs Bearer auth. CONNECT-IP and connect-tcp use

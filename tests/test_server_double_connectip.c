@@ -683,7 +683,8 @@ svr_start(int svr_fd, const struct sockaddr_in *svr_addr, int full, scope_rec_t 
     mqvpn_config_set_listen(cfg, "127.0.0.1", ntohs(svr_addr->sin_port));
     mqvpn_config_set_subnet(cfg, "10.0.0.0/24");
     mqvpn_config_set_tls_cert(cfg, TEST_CERT_FILE, TEST_KEY_FILE);
-    mqvpn_config_set_log_level(cfg, MQVPN_LOG_ERROR);
+    /* WARN: the stream-end line the phases count is a warning */
+    mqvpn_config_set_log_level(cfg, MQVPN_LOG_WARN);
     mqvpn_config_set_scheduler(cfg, MQVPN_SCHED_WLB);
     mqvpn_config_set_allow_client_scheduler(cfg, 1);
     if (full) {
@@ -1237,9 +1238,11 @@ ends_stream(const env_t *e, uint64_t type, const uint8_t *payload, size_t len,
 {
     xqc_h3_request_t *r = agreed_open(e, 1);
     if (check(r != NULL, "agreed tunnel up (same connection)")) return 1;
+    const int ends = g_end_stream_logs;
     int rc = check(cli_send_cap(e, &g_al, r, type, payload, len) == 0, "capsule sent");
     WAIT(e, g_al.closed && mqvpn_server_get_n_clients(e->svr) == 0);
     rc |= check(g_al.closed && mqvpn_server_get_n_clients(e->svr) == 0, what);
+    rc |= check(g_end_stream_logs == ends + 1, "one stream-end line");
     return rc;
 }
 
@@ -1436,9 +1439,11 @@ legacy_answer_failure_closes_connection(const env_t *e)
     return answer_failure_closes_connection(e, 0);
 }
 
-/* Queued capsules fail on the write notification: the connection goes too. */
+/* Queued capsules fail on the write notification: it returns negative, which
+ * is what makes xquic close the connection. Real xquic cannot be brought to
+ * fire that notification here, so the close itself is not observed. */
 static int
-flush_failure_closes_connection(const env_t *e)
+flush_failure_fails_write_notification(const env_t *e)
 {
     mqvpn_server_test_cap_send_again(e->svr, 2);
     xqc_h3_request_t *r = al_open(e, 1);
@@ -1452,10 +1457,9 @@ flush_failure_closes_connection(const env_t *e)
     rc |= check(mqvpn_server_test_tunnel_writable(e->svr, off) < 0,
                 "the write notification reports the failure");
     mqvpn_server_test_cap_send_fail(e->svr, 0);
-    WAIT(e, g_conn2_closed);
-    rc |= check(g_conn2_closed && mqvpn_server_get_n_clients(e->svr) == 0 &&
+    rc |= check(mqvpn_server_test_cap_tx_pending(e->svr, off) == 0 &&
                     g_flush_err_logs == errs + 1 && g_end_stream_logs == ends,
-                "connection closed, the send error logged once, no stream-end line");
+                "queue freed, the send error logged once, no stream-end line");
     return rc;
 }
 
@@ -1584,20 +1588,23 @@ addr_list_phases(void)
     /* Last, each on a connection of its own: the server closes it. */
     static xqc_cid_t cid2;
     env.cid = &cid2;
-#define RUN_ON_NEW_CONN(fn)                                                   \
-    do {                                                                      \
-        g_handshake_finished = 0;                                             \
-        g_conn2_closed = 0;                                                   \
-        if (rc == 0 && cli_connect(&svr_addr, &g_conn2_closed, &cid2) == 0) { \
-            pump_wait(svr, tctx, svr_fd, &cli_addr, cli_fd, 2000,             \
-                      &g_handshake_finished);                                 \
-            RUN_PHASE(e, fn);                                                 \
-        }                                                                     \
+#define RUN_ON_NEW_CONN(fn)                                                 \
+    do {                                                                    \
+        g_handshake_finished = 0;                                           \
+        g_conn2_closed = 0;                                                 \
+        if (rc == 0) {                                                      \
+            if (cli_connect(&svr_addr, &g_conn2_closed, &cid2) == 0)        \
+                pump_wait(svr, tctx, svr_fd, &cli_addr, cli_fd, 2000,       \
+                          &g_handshake_finished);                           \
+            rc = check(g_handshake_finished, #fn ": new connection is up"); \
+        }                                                                   \
+        RUN_PHASE(e, fn);                                                   \
     } while (0)
     RUN_ON_NEW_CONN(agreed_answer_failure_closes_connection);
     RUN_ON_NEW_CONN(legacy_answer_failure_closes_connection);
-    RUN_ON_NEW_CONN(flush_failure_closes_connection);
     RUN_ON_NEW_CONN(agreed_oversized_capsule_closes_connection);
+    /* Last: its connection stays open. */
+    RUN_ON_NEW_CONN(flush_failure_fails_write_notification);
 #undef RUN_ON_NEW_CONN
 
     xqc_engine_destroy(g_cli_engine);

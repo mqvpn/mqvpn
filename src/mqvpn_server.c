@@ -2101,11 +2101,7 @@ mqvpn_server_test_tunnel_writable(mqvpn_server_t *s, uint32_t off)
 {
     svr_stream_t *stream = svr_test_tunnel_stream(s, off);
     if (!stream) return -1;
-    svr_conn_t *conn = stream->conn;
-    int rc = cb_request_write(stream->h3_request, stream);
-    /* xquic closes the connection when the write notification fails. */
-    if (rc < 0) svr_evict_session(s, conn);
-    return rc;
+    return cb_request_write(stream->h3_request, stream);
 }
 
 /* The peer sent RESET_STREAM (only that; not STOP_SENDING or a clean FIN).
