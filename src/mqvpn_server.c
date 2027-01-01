@@ -2218,7 +2218,7 @@ mqvpn_server_new(const mqvpn_config_t *cfg, const mqvpn_server_callbacks_t *cbs,
     engine_ssl.private_key_file = cfg->tls_key[0] ? (char *)cfg->tls_key : NULL;
     engine_ssl.cert_file = cfg->tls_cert[0] ? (char *)cfg->tls_cert : NULL;
     engine_ssl.ciphers = XQC_TLS_CIPHERS;
-    engine_ssl.groups = XQC_TLS_GROUPS;
+    engine_ssl.groups = MQVPN_TLS_GROUPS;
 
     xqc_engine_callback_t engine_cbs = {
         .set_event_timer = cb_set_event_timer,

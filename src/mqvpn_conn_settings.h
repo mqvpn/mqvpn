@@ -15,6 +15,13 @@
 #include <stdint.h>
 #include <xquic/xquic.h>
 
+/* TLS key exchange groups of client and server, most preferred first. P-256
+ * has to stay the first classical group: releases up to v0.25.0 prefer it and
+ * send a key share for no other. With X25519 first, an old and a new version
+ * would need a HelloRetryRequest, which xquic's server never sends
+ * (alibaba/xquic#144), and could not connect. */
+#define MQVPN_TLS_GROUPS "X25519MLKEM768:P-256:X25519:P-384:P-521"
+
 /* Packets a connection may hold framed but unsent before a stream write
  * gets -XQC_EAGAIN (xqc_conn_settings_t.max_stream_unsent_packets);
  * mqvpn_conn_settings.c explains the number. */
