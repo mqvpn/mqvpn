@@ -298,16 +298,16 @@ Request ID (§4.7.2), and a malformed capsule ends the tunnel: the server ends
 the stream, the client the connection. A capsule cut short by the end of the
 stream counts as malformed (RFC 9297 §3.3). Neither side reads a request while
 an answer of its own waits for the stream, so a peer that writes requests
-faster than it reads answers is held back by flow control, not disconnected. The server closes the connection
-instead when a handled capsule is over the reader's limit or when the failure
-is its own (no memory, a capsule it cannot send), because an mqvpn client
-does not recover from a tunnel stream that ends under a live connection. The
-client applies a list whole; a later list that differs from the one in use
-ends the connection, and the new list arrives with the reconnect. The header
-is needed because the other procedure sends one ADDRESS_ASSIGN per address
-family, which a full-list reader takes as the withdrawal of the first family.
-Those per-family capsules remain only for a peer that does not declare the
-header.
+faster than it reads answers is held back by flow control, not disconnected.
+The server closes the connection instead when a handled capsule is over the
+reader's limit or when the failure is its own (no memory, a capsule it cannot
+send), because an mqvpn client does not recover from a tunnel stream that ends
+under a live connection. The client applies a list whole; a later list that
+differs from the one in use ends the connection, and the new list arrives with
+the reconnect. The header is needed because the other procedure sends one
+ADDRESS_ASSIGN per address family, which a full-list reader takes as the
+withdrawal of the first family. Those per-family capsules remain only for a
+peer that does not declare the header.
 
 ## §10 Build, test and small decisions (2026-04 – 2026-07)
 
