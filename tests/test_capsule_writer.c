@@ -183,7 +183,7 @@ no_room(void)
     assert(pay && want);
     size_t n = 0;
 
-    /* Three fit (3 x 40,004 bytes); the fourth would pass the limit. */
+    /* Three fit (3 x 40,005 bytes); the fourth would pass the limit. */
     for (int i = 0; i < 3; i++) {
         fill(pay, PAY, (uint8_t)i);
         n += encode(want + n, TYPE_A, pay, PAY);
@@ -232,9 +232,136 @@ stream_error(void)
     mqvpn_capsule_writer_t w = {0};
     assert(mqvpn_capsule_writer_send(&w, fake_send, &f, TYPE_A, PAY_A, sizeof(PAY_A)) ==
            -1);
-    assert(mqvpn_capsule_writer_flush(&w, fake_send, &f) == -1);
+    assert(mqvpn_capsule_writer_pending(&w) == 1 && f.log_len == 0);
     mqvpn_capsule_writer_free(&w);
     free(f.log);
+}
+
+static ssize_t
+over_send(void *ctx, const uint8_t *data, size_t len)
+{
+    (void)ctx, (void)data;
+    return (ssize_t)len + 1;
+}
+
+/* A stream that claims more than it was offered is a stream error. */
+static void
+more_than_offered_is_error(void)
+{
+    FAKE(f, MQVPN_CAPSULE_SEND_AGAIN);
+    mqvpn_capsule_writer_t w = {0};
+    uint8_t want[64];
+    size_t n = encode(want, TYPE_A, PAY_A, sizeof(PAY_A));
+
+    assert(mqvpn_capsule_writer_send(&w, fake_send, &f, TYPE_A, PAY_A, sizeof(PAY_A)) ==
+           0);
+    assert(mqvpn_capsule_writer_flush(&w, over_send, NULL) == -1);
+    assert(w.len - w.off == n && memcmp(w.buf + w.off, want, n) == 0);
+    mqvpn_capsule_writer_free(&w);
+    free(f.log);
+}
+
+/* A stream whose first write runs the write notification before it returns:
+ * it flushes the same writer and sends B on it from inside the callback. */
+typedef struct {
+    fake_t f;
+    mqvpn_capsule_writer_t *w;
+    int free_inside; /* the stream goes away inside the write instead */
+    int nested_flush, nested_send;
+} reenter_t;
+
+static ssize_t
+reenter_send(void *ctx, const uint8_t *data, size_t len)
+{
+    reenter_t *r = ctx;
+    int first = r->f.calls == 0;
+    ssize_t n = fake_send(&r->f, data, len);
+    if (!first) return n;
+    if (r->free_inside) {
+        mqvpn_capsule_writer_free(r->w);
+        return n;
+    }
+    r->nested_flush = mqvpn_capsule_writer_flush(r->w, reenter_send, r);
+    r->nested_send =
+        mqvpn_capsule_writer_send(r->w, reenter_send, r, TYPE_B, PAY_B, sizeof(PAY_B));
+    return n;
+}
+
+static void
+send_reenters(void)
+{
+    static const ssize_t script[] = {4, ALL};
+    reenter_t r = {.f = {.script = script, .n_script = 2, .log = malloc(LOG_MAX)},
+                   .nested_flush = -2,
+                   .nested_send = -2};
+    mqvpn_capsule_writer_t w = {0};
+    uint8_t want[64];
+    size_t na = encode(want, TYPE_A, PAY_A, sizeof(PAY_A));
+    size_t nb = encode(want + na, TYPE_B, PAY_B, sizeof(PAY_B));
+    assert(r.f.log);
+    r.w = &w;
+
+    assert(mqvpn_capsule_writer_send(&w, reenter_send, &r, TYPE_A, PAY_A,
+                                     sizeof(PAY_A)) == 0);
+    /* The nested calls reached the stream zero times. */
+    assert(r.nested_flush == 0 && r.nested_send == 0);
+    assert(r.f.calls == 1 && r.f.log_len == 4);
+    assert(w.sending == 0 && w.off <= w.len && w.len - w.off == na - 4 + nb);
+    assert(mqvpn_capsule_writer_pending(&w) == 1);
+
+    assert(mqvpn_capsule_writer_flush(&w, reenter_send, &r) == 0);
+    assert(r.f.calls == 2 && r.f.last_len == na - 4 + nb);
+    assert(r.f.log_len == na + nb && memcmp(r.f.log, want, na + nb) == 0);
+    assert(w.buf == NULL && w.len == 0 && w.off == 0);
+    free(r.f.log);
+}
+
+/* The outer write took all it was offered, so no write notification follows:
+ * what the nested send queued must go out before the outer call returns. */
+static void
+send_reenters_after_full_write(void)
+{
+    static const ssize_t script[] = {ALL};
+    reenter_t r = {.f = {.script = script, .n_script = 1, .log = malloc(LOG_MAX)}};
+    mqvpn_capsule_writer_t w = {0};
+    uint8_t want[64];
+    size_t na = encode(want, TYPE_A, PAY_A, sizeof(PAY_A));
+    size_t nb = encode(want + na, TYPE_B, PAY_B, sizeof(PAY_B));
+    assert(r.f.log);
+    r.w = &w;
+
+    assert(mqvpn_capsule_writer_send(&w, reenter_send, &r, TYPE_A, PAY_A,
+                                     sizeof(PAY_A)) == 0);
+    assert(r.nested_flush == 0 && r.nested_send == 0);
+    assert(r.f.calls == 2 && r.f.last_len == nb);
+    assert(r.f.log_len == na + nb && memcmp(r.f.log, want, na + nb) == 0);
+    assert(w.buf == NULL && w.len == 0 && w.off == 0 && w.sending == 0);
+    free(r.f.log);
+}
+
+static void
+freed_inside_send(void)
+{
+    static const ssize_t script[] = {4, ALL};
+    reenter_t r = {.f = {.script = script, .n_script = 2, .log = malloc(LOG_MAX)},
+                   .free_inside = 1};
+    mqvpn_capsule_writer_t w = {0};
+    uint8_t want[64];
+    size_t nb = encode(want, TYPE_B, PAY_B, sizeof(PAY_B));
+    assert(r.f.log);
+    r.w = &w;
+
+    assert(mqvpn_capsule_writer_send(&w, reenter_send, &r, TYPE_A, PAY_A,
+                                     sizeof(PAY_A)) == 0);
+    assert(w.buf == NULL && w.len == 0 && w.off == 0 && w.sending == 0);
+    assert(mqvpn_capsule_writer_flush(&w, reenter_send, &r) == 0);
+    assert(r.f.calls == 1);
+
+    r.f.log_len = 0;
+    assert(mqvpn_capsule_writer_send(&w, reenter_send, &r, TYPE_B, PAY_B,
+                                     sizeof(PAY_B)) == 0);
+    assert(r.f.log_len == nb && memcmp(r.f.log, want, nb) == 0);
+    free(r.f.log);
 }
 
 static void
@@ -343,6 +470,10 @@ main(void)
     RUN(no_room);
     RUN(limit_is_inclusive);
     RUN(stream_error);
+    RUN(more_than_offered_is_error);
+    RUN(send_reenters);
+    RUN(send_reenters_after_full_write);
+    RUN(freed_inside_send);
     RUN(zero_is_error);
     RUN(flush_empty);
     RUN(empty_payload);

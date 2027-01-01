@@ -32,7 +32,15 @@ typedef struct {
     size_t cap;
     size_t len;           /* bytes queued */
     size_t off;           /* bytes of buf already accepted */
+    int sending;          /* inside the send function */
 } mqvpn_capsule_writer_t; /* zero-initialised = empty */
+
+/* The send function may call back into the writer it is sending for (a stream
+ * can run its write notification from inside a write): a nested flush does
+ * nothing and a nested send only queues, and the outer call sends those bytes
+ * before it returns unless the stream stopped taking them. A nested send may
+ * move the bytes the send function was given. After -1 from send or flush the only
+ * valid call is mqvpn_capsule_writer_free. */
 
 /* Drop what is queued and release the buffer; call when the stream goes away. */
 void mqvpn_capsule_writer_free(mqvpn_capsule_writer_t *w);
