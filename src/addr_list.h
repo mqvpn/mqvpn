@@ -20,7 +20,9 @@
  * bytes). An answer to a request of req_len payload bytes needs at most
  * req_len + MQVPN_ADDR_LIST_PAYLOAD_MAX: an answered entry is as long as the
  * entry that asked. Every request the capsule reader accepts (MQVPN_CAPSULE_MAX)
- * is answered in full; there is no limit on the number of requests. */
+ * is answered in full; there is no limit on the number of requests. What bounds
+ * the answers is the size of one capsule (MQVPN_CAPSULE_MAX) and the writer's
+ * queue (MQVPN_CAPSULE_TX_MAX). */
 #define MQVPN_ADDR_LIST_PAYLOAD_MAX 256
 /* Entries a request payload of len bytes can hold (the shortest entry is 7). */
 #define MQVPN_ADDR_REQ_MAX_ENTRIES(len) ((len) / 7)

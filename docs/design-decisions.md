@@ -295,9 +295,12 @@ one ADDRESS_ASSIGN carries every address assigned to the receiver and one
 ROUTE_ADVERTISEMENT every route (§4.7.1, §4.7.3), the client asks for its
 address with ADDRESS_REQUEST, each side answers every request under its
 Request ID (§4.7.2), and a malformed capsule ends the tunnel: the server ends
-the stream, the client the connection. The client applies a list whole; a
-later list that differs from the one in use ends the connection, and the new
-list arrives with the reconnect. The header is needed because the other
+the stream, the client the connection. The server closes the connection
+instead when a handled capsule is over the reader's limit or when the failure
+is its own (no memory, a capsule it cannot send), because an mqvpn client
+does not recover from a tunnel stream that ends under a live connection. The
+client applies a list whole; a later list that differs from the one in use
+ends the connection, and the new list arrives with the reconnect. The header is needed because the other
 procedure sends one ADDRESS_ASSIGN per address family, which a full-list
 reader takes as the withdrawal of the first family. Those per-family capsules
 remain only for a peer that does not declare the header.
