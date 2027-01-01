@@ -11,7 +11,9 @@
 #ifndef MQVPN_FAKE_XQUIC_H
 #define MQVPN_FAKE_XQUIC_H
 
+#include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h> /* ssize_t */
 
 /* Forget every connection, path, request, script and recorded command.
  * multipath_negotiated = 0: ready_to_create_path is never delivered. */
@@ -57,6 +59,29 @@ void fake_xqc_fire_tunnel_response(void);
 /* The next tunnel response body starts with a capsule of a type the client
  * does not handle, over as many reads as it takes. */
 void fake_xqc_script_unknown_capsule(uint32_t payload_len);
+/* Extra response header on the next tunnel response; up to 4. */
+void fake_xqc_script_response_header(const char *name, const char *value);
+/* Replace the next tunnel response body (default: the IPv4 host capsule
+ * with fin). Once a scripted body was read to its end, recv_body returns
+ * -XQC_EAGAIN until the next script or fire_tunnel_body; it never falls
+ * back to the default capsule. */
+void fake_xqc_script_body(const uint8_t *body, size_t len, int fin);
+/* read notify with body only (a later capsule on the open stream). */
+void fake_xqc_fire_tunnel_body(const uint8_t *body, size_t len);
+/* Return values of the next send_body calls on the tunnel request
+ * (e.g. {3, -XQC_EAGAIN}), up to 8; afterwards everything is accepted. */
+void fake_xqc_script_send_body(const ssize_t *rets, int n);
+/* write notify on the tunnel request. */
+void fake_xqc_fire_tunnel_writable(void);
+/* Bytes the client's send_body calls on the tunnel request were accepted
+ * for, since reset. */
+const uint8_t *fake_xqc_sent_body(size_t *len);
+/* Request headers of the last xqc_h3_request_send_headers. */
+int fake_xqc_sent_header_count(void);
+/* Occurrences of name; the last one's value goes to value (NULL: skip). */
+int fake_xqc_sent_header(const char *name, char *value, size_t cap);
+/* xqc_h3_ext_datagram_get_mss; 1200 after fake_xqc_reset. */
+void fake_xqc_set_dgram_mss(size_t mss);
 /* stream close notifies, then h3_conn_close_notify */
 void fake_xqc_fire_peer_close(void);
 void fake_xqc_fire_path_removed(uint64_t id);
@@ -69,7 +94,7 @@ void fake_xqc_abandon_path(uint64_t id);
 
 typedef struct {
     unsigned h3_connect, conn_close, h3_conn_close, create_path, close_path;
-    unsigned mark_standby;
+    unsigned mark_standby, h3_request_create, dgram_send;
     int last_path_status;
     uint64_t last_close_path_id;
 } fake_xqc_cmds_t;

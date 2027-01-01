@@ -12,6 +12,7 @@
 #include "fake_xquic_redirect.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,6 +25,9 @@
 #define FAKE_MAX_PATHS 16
 #define FAKE_MAX_REQS  16
 #define FAKE_DGRAM_MSS 1200
+#define FAKE_RESP_HDRS 4
+#define FAKE_SENT_HDRS 16
+#define FAKE_SEND_RETS 8
 
 /* xquic's opaque handles; the client never looks inside them. */
 struct xqc_engine_s {
@@ -77,6 +81,25 @@ static struct {
     unsigned char unknown_hdr[5]; /* of the scripted unknown capsule */
     uint64_t unknown_left;        /* its bytes still to read before the body */
     uint64_t unknown_sent;
+
+    size_t dgram_mss;
+    struct {
+        char name[32], value[32];
+    } resp_hdr[FAKE_RESP_HDRS]; /* extra headers of the next tunnel response */
+    int n_resp_hdr;
+    int body_scripted; /* the default capsule is off for good */
+    int body_done;     /* the scripted body was read to its end */
+    int body_fin;
+    uint8_t *body; /* heap */
+    size_t body_len, body_off;
+    ssize_t send_rets[FAKE_SEND_RETS]; /* of the next tunnel send_body calls */
+    int n_send_rets, send_ret_next;
+    uint8_t *sent; /* heap: accepted tunnel request body bytes */
+    size_t sent_len;
+    struct {
+        char name[32], value[400];
+    } sent_hdr[FAKE_SENT_HDRS]; /* of the last send_headers */
+    int n_sent_hdr;
 } F;
 
 static struct xqc_engine_s fake_engine;
@@ -86,8 +109,11 @@ static struct xqc_h3_conn_s fake_h3_conn;
 static void
 clear_state(int mp_negotiated)
 {
+    free(F.body);
+    free(F.sent);
     memset(&F, 0, sizeof(F));
     F.mp_negotiated = mp_negotiated;
+    F.dgram_mss = FAKE_DGRAM_MSS;
     F.decoy_id = UINT64_MAX;
     F.script_connect = -1;
     F.script_close_path = -1;
@@ -259,6 +285,92 @@ fake_xqc_fire_tunnel_response(void)
     if (F.h3_cbs.h3r_cbs.h3_request_read_notify)
         F.h3_cbs.h3r_cbs.h3_request_read_notify(
             r, XQC_REQ_NOTIFY_READ_HEADER | XQC_REQ_NOTIFY_READ_BODY, r->user_data);
+    F.n_resp_hdr = 0;
+}
+
+void
+fake_xqc_script_response_header(const char *name, const char *value)
+{
+    assert(F.n_resp_hdr < FAKE_RESP_HDRS);
+    snprintf(F.resp_hdr[F.n_resp_hdr].name, sizeof(F.resp_hdr[0].name), "%s", name);
+    snprintf(F.resp_hdr[F.n_resp_hdr].value, sizeof(F.resp_hdr[0].value), "%s", value);
+    F.n_resp_hdr++;
+}
+
+void
+fake_xqc_script_body(const uint8_t *body, size_t len, int fin)
+{
+    free(F.body);
+    F.body = malloc(len + 1); /* + 1: an empty body still needs a buffer */
+    assert(F.body);
+    if (len) memcpy(F.body, body, len);
+    F.body_len = len;
+    F.body_off = 0;
+    F.body_fin = fin;
+    F.body_done = 0;
+    F.body_scripted = 1;
+}
+
+void
+fake_xqc_fire_tunnel_body(const uint8_t *body, size_t len)
+{
+    assert(F.conn_open);
+    struct xqc_h3_request_s *r = &F.reqs[0];
+    assert(r->in_use);
+    fake_xqc_script_body(body, len, 0);
+    if (F.h3_cbs.h3r_cbs.h3_request_read_notify)
+        F.h3_cbs.h3r_cbs.h3_request_read_notify(r, XQC_REQ_NOTIFY_READ_BODY,
+                                                r->user_data);
+}
+
+void
+fake_xqc_script_send_body(const ssize_t *rets, int n)
+{
+    assert(n >= 0 && n <= FAKE_SEND_RETS);
+    memcpy(F.send_rets, rets, (size_t)n * sizeof(*rets));
+    F.n_send_rets = n;
+    F.send_ret_next = 0;
+}
+
+void
+fake_xqc_fire_tunnel_writable(void)
+{
+    assert(F.conn_open);
+    struct xqc_h3_request_s *r = &F.reqs[0];
+    assert(r->in_use);
+    if (F.h3_cbs.h3r_cbs.h3_request_write_notify)
+        F.h3_cbs.h3r_cbs.h3_request_write_notify(r, r->user_data);
+}
+
+const uint8_t *
+fake_xqc_sent_body(size_t *len)
+{
+    *len = F.sent_len;
+    return F.sent;
+}
+
+int
+fake_xqc_sent_header_count(void)
+{
+    return F.n_sent_hdr;
+}
+
+int
+fake_xqc_sent_header(const char *name, char *value, size_t cap)
+{
+    int n = 0;
+    for (int i = 0; i < F.n_sent_hdr; i++) {
+        if (strcmp(F.sent_hdr[i].name, name) != 0) continue;
+        n++;
+        if (value) snprintf(value, cap, "%s", F.sent_hdr[i].value);
+    }
+    return n;
+}
+
+void
+fake_xqc_set_dgram_mss(size_t mss)
+{
+    F.dgram_mss = mss;
 }
 
 void
@@ -538,7 +650,7 @@ size_t
 xqc_h3_ext_datagram_get_mss(xqc_h3_conn_t *conn)
 {
     (void)conn;
-    return FAKE_DGRAM_MSS;
+    return F.dgram_mss;
 }
 
 void
@@ -557,6 +669,7 @@ xqc_h3_ext_datagram_send(xqc_h3_conn_t *conn, void *data, size_t data_len,
     (void)data_len;
     (void)dgram_id;
     (void)qos_level;
+    fake_xqc_cmds.dgram_send++;
     return XQC_OK;
 }
 
@@ -571,6 +684,7 @@ xqc_h3_ext_datagram_send_on_path(xqc_h3_conn_t *conn, void *data, size_t data_le
     (void)dgram_id;
     (void)qos_level;
     (void)path_id;
+    fake_xqc_cmds.dgram_send++;
     return XQC_OK;
 }
 
@@ -583,6 +697,7 @@ xqc_h3_request_create(xqc_engine_t *engine, const xqc_cid_t *cid,
     (void)engine;
     (void)cid;
     (void)settings;
+    fake_xqc_cmds.h3_request_create++;
     if (!F.conn_open) return NULL;
     for (int i = 0; i < FAKE_MAX_REQS; i++) {
         if (F.reqs[i].in_use) continue;
@@ -607,6 +722,15 @@ xqc_h3_request_send_headers(xqc_h3_request_t *h3_request, xqc_http_headers_t *he
 {
     (void)h3_request;
     (void)fin;
+    assert(headers->count <= FAKE_SENT_HDRS);
+    F.n_sent_hdr = (int)headers->count;
+    for (int i = 0; i < F.n_sent_hdr; i++) {
+        const xqc_http_header_t *h = &headers->headers[i];
+        snprintf(F.sent_hdr[i].name, sizeof(F.sent_hdr[i].name), "%.*s",
+                 (int)h->name.iov_len, (const char *)h->name.iov_base);
+        snprintf(F.sent_hdr[i].value, sizeof(F.sent_hdr[i].value), "%.*s",
+                 (int)h->value.iov_len, (const char *)h->value.iov_base);
+    }
     return (ssize_t)headers->count;
 }
 
@@ -614,21 +738,36 @@ ssize_t
 xqc_h3_request_send_body(xqc_h3_request_t *h3_request, unsigned char *data,
                          size_t data_size, uint8_t fin)
 {
-    (void)h3_request;
-    (void)data;
     (void)fin;
-    return (ssize_t)data_size;
+    if (h3_request != &F.reqs[0]) return (ssize_t)data_size;
+    ssize_t ret = (ssize_t)data_size;
+    if (F.send_ret_next < F.n_send_rets) ret = F.send_rets[F.send_ret_next++];
+    if (ret > (ssize_t)data_size) ret = (ssize_t)data_size;
+    if (ret > 0) {
+        F.sent = realloc(F.sent, F.sent_len + (size_t)ret);
+        assert(F.sent);
+        memcpy(F.sent + F.sent_len, data, (size_t)ret);
+        F.sent_len += (size_t)ret;
+    }
+    return ret;
 }
 
 xqc_http_headers_t *
 xqc_h3_request_recv_headers(xqc_h3_request_t *h3_request, uint8_t *fin)
 {
     (void)h3_request;
-    static xqc_http_header_t hdr = {
+    static xqc_http_header_t hdr[1 + FAKE_RESP_HDRS] = {{
         .name = {.iov_base = ":status", .iov_len = 7},
         .value = {.iov_base = "200", .iov_len = 3},
-    };
-    static xqc_http_headers_t hdrs = {.headers = &hdr, .count = 1, .capacity = 1};
+    }};
+    static xqc_http_headers_t hdrs = {.headers = hdr, .capacity = 1 + FAKE_RESP_HDRS};
+    for (int i = 0; i < F.n_resp_hdr; i++) {
+        hdr[1 + i].name = (struct iovec){.iov_base = F.resp_hdr[i].name,
+                                         .iov_len = strlen(F.resp_hdr[i].name)};
+        hdr[1 + i].value = (struct iovec){.iov_base = F.resp_hdr[i].value,
+                                          .iov_len = strlen(F.resp_hdr[i].value)};
+    }
+    hdrs.count = 1 + (size_t)F.n_resp_hdr;
     *fin = 0;
     return &hdrs;
 }
@@ -645,8 +784,8 @@ fake_xqc_script_unknown_capsule(uint32_t payload_len)
     F.unknown_sent = 0;
 }
 
-/* One ADDRESS_ASSIGN capsule (RFC 9484 §4.7.1): request id 0, IPv4
- * 10.0.0.2/32 as the server sends it, with fin. */
+/* Unscripted: one ADDRESS_ASSIGN capsule (RFC 9484 §4.7.1), request id 0,
+ * IPv4 10.0.0.2/32 as the server sends it, with fin. */
 ssize_t
 xqc_h3_request_recv_body(xqc_h3_request_t *h3_request, unsigned char *recv_buf,
                          size_t recv_buf_size, uint8_t *fin)
@@ -660,6 +799,16 @@ xqc_h3_request_recv_body(xqc_h3_request_t *h3_request, unsigned char *recv_buf,
         F.unknown_left -= n;
         *fin = 0;
         return (ssize_t)n;
+    }
+    if (F.body_scripted) {
+        if (F.body_done) return -XQC_EAGAIN;
+        size_t n = F.body_len - F.body_off;
+        if (n > recv_buf_size) n = recv_buf_size;
+        memcpy(recv_buf, F.body + F.body_off, n);
+        F.body_off += n;
+        F.body_done = F.body_off == F.body_len;
+        *fin = F.body_done && F.body_fin;
+        return n || *fin ? (ssize_t)n : -XQC_EAGAIN;
     }
     static const unsigned char body[] = {
         XQC_H3_CAPSULE_ADDRESS_ASSIGN, 7, 0, 4, 10, 0, 0, 2, 32};
