@@ -2321,6 +2321,11 @@ TEST(server_client_info_bytes_tx_is_sent_bytes)
     ASSERT_EQ(ci[0].bytes_rx, ci[0].paths[0].bytes_rx);
     ASSERT_EQ(ci[0].bytes_tx < ci[0].bytes_rx, 1);
 
+    /* The control API's rows come from the same per-session fill. */
+    mqvpn_internal_client_row_t rows[2];
+    ASSERT_EQ(mqvpn_server_get_client_rows(lb.svr, rows, 2), 1);
+    ASSERT_EQ(memcmp(&rows[0].info, &ci[0], sizeof(ci[0])), 0);
+
     loopback_teardown(&lb);
 }
 
