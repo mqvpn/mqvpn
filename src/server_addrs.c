@@ -183,6 +183,7 @@ mqvpn_server_addrs_connected(mqvpn_server_addrs_t *a, const struct sockaddr_stor
 {
     if (a->n < 1) return;
     a->in_flight = a->picked = 0;
+    a->stay = 1;
     memset(a->tried_at, 0, sizeof(a->tried_at));
     if (!addr_listed(a->addrs, a->n, used)) return;
 
@@ -193,5 +194,4 @@ mqvpn_server_addrs_connected(mqvpn_server_addrs_t *a, const struct sockaddr_stor
     int n_out = order_addrs(in, a->n, &a->last_good, out);
     adopt_list(a, out, n_out);
     a->cur = 0;
-    a->stay = 1;
 }

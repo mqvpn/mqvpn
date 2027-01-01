@@ -20,7 +20,7 @@ typedef struct {
     int next_path; /* the path the next attempt starts on */
     /* the address the last tunnel came up on; ss_family 0 = none */
     struct sockaddr_storage last_good;
-    int stay;      /* a tunnel came up on cur: the next attempt keeps it */
+    int stay;      /* a tunnel came up: the attempt after it keeps cur */
     int in_flight; /* an attempt started and has not ended */
     int picked;    /* a list set during that attempt already chose cur */
 } mqvpn_server_addrs_t;
@@ -50,7 +50,9 @@ void mqvpn_server_addrs_started(mqvpn_server_addrs_t *a, int path);
 void mqvpn_server_addrs_next(mqvpn_server_addrs_t *a, int path);
 
 /* A tunnel came up on `used`. While it is listed it is the last good
- * address, and the attempt after this connection ends starts with it. */
+ * address, and the attempt after this connection ends starts with it; when
+ * a list set meanwhile dropped it, that attempt starts with the list's
+ * current address. */
 void mqvpn_server_addrs_connected(mqvpn_server_addrs_t *a,
                                   const struct sockaddr_storage *used);
 

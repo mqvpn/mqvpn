@@ -326,6 +326,12 @@ test_last_good_is_the_address_used(void)
     assert(mqvpn_server_addrs_set(&b, cd, 2) == 0);
     mqvpn_server_addrs_connected(&b, &ab[0]);
     assert_list(&b, (int[]){403, 404}, 2);
+    /* and once the tunnel is lost the new list is tried from its first */
+    mqvpn_server_addrs_next(&b, 0);
+    assert(tag(mqvpn_server_addrs_current(&b)) == 403);
+    mqvpn_server_addrs_started(&b, 0);
+    mqvpn_server_addrs_next(&b, 0);
+    assert(tag(mqvpn_server_addrs_current(&b)) == 404);
     assert(mqvpn_server_addrs_set(&b, ab, 2) == 0);
     assert_list(&b, (int[]){401, 402}, 2);
 }
