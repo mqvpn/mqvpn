@@ -12,22 +12,26 @@
 
 typedef struct {
     struct sockaddr_storage addrs[MQVPN_MAX_SERVER_ADDRS];
+    /* when path p last started an attempt to the address (a count); 0 = never */
+    uint32_t tried_at[MQVPN_MAX_SERVER_ADDRS][MQVPN_MAX_PATHS];
+    uint32_t n_started;
     int n;
+    int cur;       /* the address in use, an index into addrs */
+    int next_path; /* the path the next attempt starts on */
     /* the address the last tunnel came up on; ss_family 0 = none */
     struct sockaddr_storage last_good;
-    /* Attempts since the list was last at its start. One lap is one attempt
-     * per path; lap_pos is the place in it, -1 right after a tunnel came up. */
-    int lap;
-    int lap_pos;
+    int stay; /* a tunnel came up on cur: the next attempt keeps it */
 } mqvpn_server_addrs_t;
 
 /* sizeof(struct sockaddr_in) or sizeof(struct sockaddr_in6); 0 for any other family. */
 socklen_t mqvpn_server_addr_len(const struct sockaddr_storage *ss);
 
-/* Replace the list with in[0..n). Duplicates are dropped, the two families
- * alternate starting with in[0]'s (each keeps its order), and the last good
- * address, when still listed, goes first; at most MQVPN_MAX_SERVER_ADDRS are
- * kept. The place in the lap is kept. Returns 0, or -1 (nothing changed)
+/* Replace the list with in[0..n). Duplicates are dropped; the last good
+ * address, when still listed, goes first; the two families alternate after
+ * it (without it, starting with in[0]'s), each keeping its order; at most
+ * MQVPN_MAX_SERVER_ADDRS are kept. What is known about an address stays with
+ * it, whatever its place, and the current one becomes the address the next
+ * path has gone longest without trying. Returns 0, or -1 (nothing changed)
  * when n < 1 or an entry is neither IPv4 nor IPv6. */
 int mqvpn_server_addrs_set(mqvpn_server_addrs_t *a, const struct sockaddr_storage *in,
                            int n);
@@ -36,14 +40,16 @@ int mqvpn_server_addrs_set(mqvpn_server_addrs_t *a, const struct sockaddr_storag
  * list is empty. */
 const struct sockaddr_storage *mqvpn_server_addrs_current(const mqvpn_server_addrs_t *a);
 
-/* A connection attempt ended without a tunnel: move to the next address.
- * The caller moves to its next path at the same time, and each lap of
- * n_paths attempts starts one address later than the one before, so
- * n_paths * n attempts try every path with every address. */
-void mqvpn_server_addrs_next(mqvpn_server_addrs_t *a, int n_paths);
+/* A connection attempt starts on path (its slot) to the current address. */
+void mqvpn_server_addrs_started(mqvpn_server_addrs_t *a, int path);
 
-/* The tunnel came up on the current address: it is the last good one, and
- * the attempt after this connection ends starts with it. */
-void mqvpn_server_addrs_connected(mqvpn_server_addrs_t *a);
+/* An attempt ended without a tunnel and the next one will start on path:
+ * move to the address that path has gone longest without trying. */
+void mqvpn_server_addrs_next(mqvpn_server_addrs_t *a, int path);
+
+/* A tunnel came up on `used`. While it is listed it is the last good
+ * address, and the attempt after this connection ends starts with it. */
+void mqvpn_server_addrs_connected(mqvpn_server_addrs_t *a,
+                                  const struct sockaddr_storage *used);
 
 #endif /* MQVPN_SERVER_ADDRS_H */

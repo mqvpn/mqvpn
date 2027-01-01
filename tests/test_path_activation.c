@@ -132,6 +132,7 @@ static int g_blackhole[MQVPN_MAX_PATHS]; /* 1: the path loses every datagram */
 static uint8_t g_tun_ip[4];              /* the client's address in the tunnel */
 static uint64_t g_traffic_us;            /* 0, or the client sends a packet this often */
 static uint64_t g_next_tx_us;
+static int g_reconnect; /* 1: the client reconnects after a lost tunnel */
 
 static void
 link_send(int to_server, int path, const mqvpn_datagram_t *bufs, unsigned n)
@@ -318,7 +319,7 @@ sim_start(int npaths, uint64_t init_max_path_id)
     ASSERT_NOT_NULL(g_ccfg);
     mqvpn_config_set_server(g_ccfg, "10.255.0.1", 443);
     mqvpn_config_set_insecure(g_ccfg, 1);
-    mqvpn_config_set_reconnect(g_ccfg, 0, 5);
+    mqvpn_config_set_reconnect(g_ccfg, g_reconnect, 5);
     common_config(g_ccfg, init_max_path_id);
     mqvpn_client_callbacks_t ccb = MQVPN_CLIENT_CALLBACKS_INIT;
     ccb.tun_output = tun_out;
@@ -428,6 +429,7 @@ sim_stop(void)
     mqvpn_config_free(g_scfg);
     links_free();
     g_traffic_us = 0;
+    g_reconnect = 0;
     mqvpn_clock_test_sources(NULL, NULL);
 }
 
@@ -614,6 +616,43 @@ TEST(retried_path_spends_one_retry_per_attempt)
     check_path_comes_back_after_outages(0, STILL_DOWN_US, RETRIED_WITHIN_US);
 }
 
+static int
+client_server_octet(void)
+{
+    struct sockaddr_storage ss;
+    socklen_t len = 0;
+    ASSERT_EQ(mqvpn_client_get_server_addr(g_c, &ss, &len), MQVPN_OK);
+    return (int)(ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr) & 0xff);
+}
+
+/* The address a lost tunnel is first retried on is the one it used, also
+ * when the list was replaced while the connection was being made. */
+TEST(lost_tunnel_retries_the_address_it_used)
+{
+    g_reconnect = 1;
+    sim_start(1, 8);
+    struct sockaddr_storage swapped[2];
+    memset(swapped, 0, sizeof(swapped));
+    set_addr((struct sockaddr_in *)&swapped[0], "10.255.0.2", 443);
+    set_addr((struct sockaddr_in *)&swapped[1], "10.255.0.1", 443);
+    ASSERT_EQ(mqvpn_client_get_state(g_c), MQVPN_STATE_CONNECTING);
+    ASSERT_EQ(mqvpn_client_set_server_addrs(g_c, swapped, 2), MQVPN_OK);
+    while (!g_tunnel_up && g_now < START_US + RUN_US)
+        sim_step();
+    ASSERT_EQ(g_tunnel_up, 1);
+    ASSERT_EQ(client_server_octet(), 1);
+
+    ASSERT_EQ(mqvpn_client_test_kill_conn(g_c), 0);
+    while (mqvpn_client_get_state(g_c) != MQVPN_STATE_RECONNECTING &&
+           g_now < START_US + RUN_US)
+        sim_step();
+    ASSERT_EQ(mqvpn_client_get_state(g_c), MQVPN_STATE_RECONNECTING);
+    ASSERT_EQ(client_server_octet(), 1);
+    ASSERT_EQ(mqvpn_client_set_server_addrs(g_c, swapped, 2), MQVPN_OK);
+    ASSERT_EQ(client_server_octet(), 1);
+    sim_stop();
+}
+
 int
 main(void)
 {
@@ -625,6 +664,7 @@ main(void)
     run_path_past_the_path_id_limit_comes_up_with_the_grant();
     run_reactivated_path_comes_back_without_a_retry();
     run_retried_path_spends_one_retry_per_attempt();
+    run_lost_tunnel_retries_the_address_it_used();
 
     printf("\n%d/%d tests passed\n", g_tests_passed, g_tests_run);
     return g_tests_passed == g_tests_run ? 0 : 1;

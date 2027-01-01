@@ -137,11 +137,13 @@ test_every_path_meets_every_address(void)
             int seen[4][5] = {{0}};
             int first = -1, second = -1;
             for (int attempt = 0; attempt < n_paths * n; attempt++) {
+                int path = attempt % n_paths;
                 int addr = tag(mqvpn_server_addrs_current(&a)) - 401;
                 if (attempt == 0) first = addr;
                 if (attempt == 1) second = addr;
-                seen[attempt % n_paths][addr]++;
-                mqvpn_server_addrs_next(&a, n_paths);
+                mqvpn_server_addrs_started(&a, path);
+                seen[path][addr]++;
+                mqvpn_server_addrs_next(&a, (attempt + 1) % n_paths);
             }
             for (int p = 0; p < n_paths; p++)
                 for (int i = 0; i < n; i++)
@@ -151,18 +153,75 @@ test_every_path_meets_every_address(void)
     }
 }
 
+/* One attempt on one path, with the list set again before it (what a
+ * platform that resolves before every retry does). Returns the tag dialed. */
+static int
+attempt_with_list(mqvpn_server_addrs_t *a, const struct sockaddr_storage *in, int n)
+{
+    assert(mqvpn_server_addrs_set(a, in, n) == 0);
+    int dialed = tag(mqvpn_server_addrs_current(a));
+    mqvpn_server_addrs_started(a, 0);
+    mqvpn_server_addrs_next(a, 0);
+    return dialed;
+}
+
+/* The place in the round belongs to the address, not to its index: a
+ * resolver that returns the same addresses in another order each time
+ * (round-robin DNS) does not keep the client on one of them. */
+static void
+test_reordered_list_still_tries_every_address(void)
+{
+    mqvpn_server_addrs_t a = {0};
+    struct sockaddr_storage ab[] = {v4(1), v4(2)}, ba[] = {v4(2), v4(1)};
+    int dialed[3] = {0};
+    for (int i = 0; i < 12; i++)
+        dialed[attempt_with_list(&a, i % 2 ? ba : ab, 2) - 401]++;
+    assert(dialed[0] == 6 && dialed[1] == 6);
+
+    mqvpn_server_addrs_t b = {0};
+    struct sockaddr_storage r0[] = {v4(1), v4(2), v4(3)}, r1[] = {v4(2), v4(3), v4(1)},
+                            r2[] = {v4(3), v4(1), v4(2)};
+    const struct sockaddr_storage *rot[] = {r0, r1, r2};
+    memset(dialed, 0, sizeof(dialed));
+    for (int i = 0; i < 12; i++)
+        dialed[attempt_with_list(&b, rot[i % 3], 3) - 401]++;
+    assert(dialed[0] == 4 && dialed[1] == 4 && dialed[2] == 4);
+}
+
+/* An address only every second answer lists is tried too. */
+static void
+test_address_in_every_second_answer_is_tried(void)
+{
+    struct sockaddr_storage two[] = {v4(1), v4(2)}, three[] = {v4(1), v4(2), v4(3)};
+    for (int phase = 0; phase < 2; phase++) {
+        mqvpn_server_addrs_t a = {0};
+        int dialed[3] = {0};
+        for (int i = 0; i < 12; i++) {
+            int with3 = (i + phase) % 2;
+            dialed[attempt_with_list(&a, with3 ? three : two, with3 ? 3 : 2) - 401]++;
+        }
+        assert(dialed[0] > 0 && dialed[1] > 0 && dialed[2] > 0);
+    }
+}
+
 /* A list set between two attempts does not restart the round. */
 static void
-test_new_list_keeps_the_place_in_the_lap(void)
+test_new_list_keeps_the_place_in_the_round(void)
 {
     mqvpn_server_addrs_t a = {0};
     struct sockaddr_storage in[] = {v4(1), v4(2), v4(3)};
     assert(mqvpn_server_addrs_set(&a, in, 3) == 0);
-    mqvpn_server_addrs_next(&a, 1);
+    mqvpn_server_addrs_started(&a, 0);
+    mqvpn_server_addrs_next(&a, 0);
     assert(tag(mqvpn_server_addrs_current(&a)) == 402);
     assert(mqvpn_server_addrs_set(&a, in, 3) == 0); /* resolved again, unchanged */
     assert(tag(mqvpn_server_addrs_current(&a)) == 402);
-    mqvpn_server_addrs_next(&a, 1);
+    mqvpn_server_addrs_started(&a, 0);
+    mqvpn_server_addrs_next(&a, 0);
+    assert(tag(mqvpn_server_addrs_current(&a)) == 403);
+
+    /* an attempt that never started (no socket) leaves 403 still to try */
+    mqvpn_server_addrs_next(&a, 0);
     assert(tag(mqvpn_server_addrs_current(&a)) == 403);
 }
 
@@ -172,20 +231,23 @@ test_last_good_address_comes_first(void)
     mqvpn_server_addrs_t a = {0};
     struct sockaddr_storage in[] = {v6(1), v4(1), v4(2)};
     assert(mqvpn_server_addrs_set(&a, in, 3) == 0); /* 601 401 402 */
-    mqvpn_server_addrs_next(&a, 1);
+    mqvpn_server_addrs_started(&a, 0);
+    mqvpn_server_addrs_next(&a, 0);
     assert(tag(mqvpn_server_addrs_current(&a)) == 401);
+    mqvpn_server_addrs_started(&a, 0);
 
-    mqvpn_server_addrs_connected(&a);
+    mqvpn_server_addrs_connected(&a, &in[1]);
     assert(tag(mqvpn_server_addrs_current(&a)) == 401);
-    assert_list(&a, (int[]){401, 402, 601}, 3);
+    assert_list(&a, (int[]){401, 601, 402}, 3);
     /* the attempt after the tunnel ends stays on it, the one after moves on */
-    mqvpn_server_addrs_next(&a, 1);
+    mqvpn_server_addrs_next(&a, 0);
     assert(tag(mqvpn_server_addrs_current(&a)) == 401);
-    mqvpn_server_addrs_next(&a, 1);
-    assert(tag(mqvpn_server_addrs_current(&a)) == 402);
+    mqvpn_server_addrs_started(&a, 0);
+    mqvpn_server_addrs_next(&a, 0);
+    assert(tag(mqvpn_server_addrs_current(&a)) == 601);
 
     /* resolved again: still listed, so still first */
-    mqvpn_server_addrs_connected(&a); /* 402 is the good one now */
+    mqvpn_server_addrs_connected(&a, &in[2]); /* 402 is the good one now */
     assert(mqvpn_server_addrs_set(&a, in, 3) == 0);
     assert_list(&a, (int[]){402, 601, 401}, 3);
     assert(tag(mqvpn_server_addrs_current(&a)) == 402);
@@ -198,6 +260,63 @@ test_last_good_address_comes_first(void)
     assert_list(&a, (int[]){601, 401, 402}, 3);
 }
 
+/* The good address is the one the tunnel used, whatever the list says is
+ * current by then (a list set during the handshake). */
+static void
+test_last_good_is_the_address_used(void)
+{
+    mqvpn_server_addrs_t a = {0};
+    struct sockaddr_storage ab[] = {v4(1), v4(2)}, ba[] = {v4(2), v4(1)};
+    assert(mqvpn_server_addrs_set(&a, ab, 2) == 0);
+    mqvpn_server_addrs_started(&a, 0);              /* dials 401 */
+    assert(mqvpn_server_addrs_set(&a, ba, 2) == 0); /* during the handshake */
+    mqvpn_server_addrs_connected(&a, &ab[0]);
+    assert_list(&a, (int[]){401, 402}, 2);
+    mqvpn_server_addrs_next(&a, 0); /* the tunnel is lost */
+    assert(tag(mqvpn_server_addrs_current(&a)) == 401);
+    assert(mqvpn_server_addrs_set(&a, ba, 2) == 0);
+    assert(tag(mqvpn_server_addrs_current(&a)) == 401);
+
+    /* the address used is gone from the list: nothing is remembered */
+    mqvpn_server_addrs_t b = {0};
+    struct sockaddr_storage cd[] = {v4(3), v4(4)};
+    assert(mqvpn_server_addrs_set(&b, ab, 2) == 0);
+    mqvpn_server_addrs_started(&b, 0);
+    assert(mqvpn_server_addrs_set(&b, cd, 2) == 0);
+    mqvpn_server_addrs_connected(&b, &ab[0]);
+    assert_list(&b, (int[]){403, 404}, 2);
+    assert(mqvpn_server_addrs_set(&b, ab, 2) == 0);
+    assert_list(&b, (int[]){401, 402}, 2);
+}
+
+/* After the last good address the other family comes next, on connect and
+ * when the same answer is set again. */
+static void
+test_families_alternate_after_the_last_good(void)
+{
+    mqvpn_server_addrs_t a = {0};
+    struct sockaddr_storage in[] = {v4(1), v4(2), v6(1), v6(2)};
+    assert(mqvpn_server_addrs_set(&a, in, 4) == 0);
+    assert_list(&a, (int[]){401, 601, 402, 602}, 4);
+    mqvpn_server_addrs_started(&a, 0);
+    mqvpn_server_addrs_connected(&a, &in[0]);
+    assert_list(&a, (int[]){401, 601, 402, 602}, 4);
+    assert(mqvpn_server_addrs_set(&a, in, 4) == 0);
+    assert_list(&a, (int[]){401, 601, 402, 602}, 4);
+
+    mqvpn_server_addrs_connected(&a, &in[3]); /* 602 */
+    assert_list(&a, (int[]){602, 401, 601, 402}, 4);
+    assert(mqvpn_server_addrs_set(&a, in, 4) == 0);
+    assert_list(&a, (int[]){602, 401, 601, 402}, 4);
+
+    /* the last good address is the only one of its family */
+    struct sockaddr_storage one6[] = {v6(1), v4(1), v4(2)};
+    mqvpn_server_addrs_t b = {0};
+    assert(mqvpn_server_addrs_set(&b, one6, 3) == 0);
+    mqvpn_server_addrs_connected(&b, &one6[0]);
+    assert_list(&b, (int[]){601, 401, 402}, 3);
+}
+
 int
 main(void)
 {
@@ -205,8 +324,12 @@ main(void)
     test_duplicates_dropped_and_list_capped();
     test_refused_list_changes_nothing();
     test_every_path_meets_every_address();
-    test_new_list_keeps_the_place_in_the_lap();
+    test_reordered_list_still_tries_every_address();
+    test_address_in_every_second_answer_is_tried();
+    test_new_list_keeps_the_place_in_the_round();
     test_last_good_address_comes_first();
+    test_last_good_is_the_address_used();
+    test_families_alternate_after_the_last_good();
     printf("test_server_addrs: all passed\n");
     return 0;
 }

@@ -71,6 +71,8 @@
  * this window, so a dead first-listed path triggers reconnect (and primary_path_idx
  * rotation, issue #46) rather than waiting for xquic's idle_time_out (120s). */
 #define HANDSHAKE_STALL_TIMEOUT_MS 5000
+/* next_timer_ms while the platform prepares a retry (it has no "none") */
+#define PREPARE_WAIT_WAKE_MS 60000
 /* How long path creation may keep failing for want of a path ID before the
  * client takes it that the server grants no more on this connection (see
  * tick_path_id_watchdog): as long as the second retry of a path on its retry
@@ -1089,15 +1091,16 @@ client_apply_server_addr(mqvpn_client_t *c)
     }
 }
 
-/* Paths a reconnect can start the handshake on (client_next_primary_idx). */
+/* The path the next retry starts its handshake on. A closed one counts: the
+ * reset before a retry returns each attached path to PENDING. */
 static int
-client_count_dialable_paths(const mqvpn_client_t *c)
+client_next_dial_path(const mqvpn_client_t *c)
 {
-    int n = 0;
-    for (int i = 0; i < c->n_paths; i++)
-        if (c->paths[i].transport_attached && c->paths[i].status != MQVPN_PATH_CLOSED)
-            n++;
-    return n;
+    for (int k = 1; k <= c->n_paths; k++) {
+        int i = (c->primary_path_idx + k) % c->n_paths;
+        if (c->paths[i].transport_attached) return i;
+    }
+    return -1;
 }
 
 /* The connection attempt (or the tunnel) ended: the next one goes to the
@@ -1108,7 +1111,7 @@ client_arm_reconnect_timer(mqvpn_client_t *c)
     int delay = client_reconnect_delay_sec(c);
     c->reconnect_attempts++;
     c->reconnect_scheduled_us = client_now_us(c) + (uint64_t)delay * 1000000;
-    mqvpn_server_addrs_next(&c->server_addrs, client_count_dialable_paths(c));
+    mqvpn_server_addrs_next(&c->server_addrs, client_next_dial_path(c));
     client_apply_server_addr(c);
     if (c->server_addrs.n > 1) {
         char ip[INET6_ADDRSTRLEN] = "?";
@@ -2300,7 +2303,7 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
         LOG_D(c, "firing tunnel_config_ready callback");
         c->cbs.tunnel_config_ready(&info, c->user_ctx);
         c->reconnect_attempts = 0;
-        mqvpn_server_addrs_connected(&c->server_addrs);
+        mqvpn_server_addrs_connected(&c->server_addrs, &c->server_addr);
         if (c->config.request_server_scheduler) {
             const char *req = mqvpn_sched_to_name(c->config.scheduler);
             if (info.has_server_scheduler)
@@ -3176,6 +3179,7 @@ cli_start_connection(mqvpn_client_t *c)
 
     const char *sni = cli_effective_sni(&c->config);
 
+    mqvpn_server_addrs_started(&c->server_addrs, c->primary_path_idx);
     const xqc_cid_t *cid =
         xqc_h3_connect(c->engine, &cs, NULL, 0, sni, 0, &ssl_cfg,
                        (struct sockaddr *)&c->server_addr, c->server_addrlen, conn);
@@ -4599,6 +4603,11 @@ mqvpn_client_get_interest(const mqvpn_client_t *c, mqvpn_interest_t *out)
     out->struct_size = sizeof(*out);
 
     int ms = (int)(c->next_wake_us / 1000);
+
+    /* Waiting for connect_ready(): no connection, so nothing is due and
+     * next_wake_us is what the closed one left behind. */
+    if (c->state == MQVPN_STATE_RECONNECTING && c->prepare_pending && !c->conn)
+        ms = PREPARE_WAIT_WAKE_MS;
 
     /* The RECONNECTING / CONNECTING blocks may extend `ms`: no tunnel, no
      * pacing, and the FSM needs its deadline. The later blocks only shorten

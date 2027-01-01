@@ -4338,6 +4338,53 @@ TEST(server_addrs_lap_is_one_attempt_per_path)
     mqvpn_client_destroy(c);
 }
 
+/* A path that is closed when the retry is armed takes its turn after the
+ * reset all the same: the four pairs are still covered in four attempts. */
+TEST(server_addrs_count_a_closed_path)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_clocked_connecting_client(&t, FAKE_ACCEPT_ALL);
+    fake_transport_t *t2 = next_fake();
+    t2->mode = FAKE_ACCEPT_ALL;
+    mqvpn_path_handle_t h2 = mqvpn_client_add_path(c, NULL, fake_path_ops(), t2, NULL);
+    ASSERT_NE(h2, (mqvpn_path_handle_t)-1);
+    struct sockaddr_storage two[2] = {loopback_ss(1), loopback_ss(2)};
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, two, 2), MQVPN_OK);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+
+    static const int want_octet[] = {2, 2, 1, 1}; /* after (path 0, .1) */
+    for (int i = 0; i < 4; i++) {
+        if (i % 2 == 0) /* path 1 is not the one dialing */
+            ASSERT_EQ(mqvpn_client_test_apply_path_create_permanent_failure(c, h2), 0);
+        fail_attempt(c);
+        ASSERT_EQ(dialed_octet(c), want_octet[i]);
+        start_retry(c);
+    }
+    mqvpn_client_destroy(c);
+}
+
+/* A platform that resolves before every retry and gets the same addresses
+ * in another order each time still reaches both of them. */
+TEST(server_addrs_reordered_between_attempts)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_clocked_connecting_client(&t, FAKE_ACCEPT_ALL);
+    struct sockaddr_storage ab[2] = {loopback_ss(1), loopback_ss(2)};
+    struct sockaddr_storage ba[2] = {loopback_ss(2), loopback_ss(1)};
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, ab, 2), MQVPN_OK);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+    int dialed[3] = {0, 1, 0};
+    for (int i = 0; i < 8; i++) {
+        fail_attempt(c);
+        ASSERT_EQ(mqvpn_client_set_server_addrs(c, i % 2 ? ab : ba, 2), MQVPN_OK);
+        dialed[dialed_octet(c)]++;
+        start_retry(c);
+    }
+    ASSERT_EQ(dialed[1], 5);
+    ASSERT_EQ(dialed[2], 4);
+    mqvpn_client_destroy(c);
+}
+
 /* One address: the delays are the ones before the list existed. */
 TEST(server_addr_single_backs_off_every_attempt)
 {
@@ -4451,6 +4498,13 @@ TEST(prepare_connect_holds_the_retry)
     mqvpn_interest_t in;
     ASSERT_EQ(mqvpn_client_get_interest(c, &in), MQVPN_OK);
     ASSERT_EQ(in.next_timer_ms > 1, 1); /* no busy wake while waiting */
+    /* nor for what the closed connection last asked xquic's timer for */
+    ASSERT_EQ(mqvpn_client_test_set_next_wake_us(c, 500), 0);
+    ASSERT_EQ(mqvpn_client_get_interest(c, &in), MQVPN_OK);
+    ASSERT_EQ(in.next_timer_ms >= 1000, 1);
+    ASSERT_EQ(mqvpn_client_test_set_next_wake_us(c, 44000), 0);
+    ASSERT_EQ(mqvpn_client_get_interest(c, &in), MQVPN_OK);
+    ASSERT_EQ(in.next_timer_ms >= 1000, 1);
 
     /* the platform resolved a new address meanwhile */
     struct sockaddr_storage moved = loopback_ss(7);
@@ -6923,6 +6977,8 @@ main(void)
     run_handshake_timeout_flag();
     run_server_addrs_rotate_and_back_off_per_pass();
     run_server_addrs_lap_is_one_attempt_per_path();
+    run_server_addrs_count_a_closed_path();
+    run_server_addrs_reordered_between_attempts();
     run_server_addr_single_backs_off_every_attempt();
     run_server_addrs_set_keeps_live_connection_address();
     run_prepare_connect_holds_the_retry();
