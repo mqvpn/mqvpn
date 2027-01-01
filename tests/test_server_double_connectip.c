@@ -774,23 +774,23 @@ main(void)
             printf("  first CONNECT-IP did not establish exactly one session   FAIL\n");
             rc = 1;
         }
-        mqvpn_internal_client_row_t cs[2];
-        int ncs = mqvpn_server_get_client_rows(svr, cs, 2);
+        mqvpn_internal_client_row_t rows[2];
+        int ncs = mqvpn_server_get_client_rows(svr, rows, 2);
         if (strcmp(g_req1.sched_echo, "minrtt") == 0 && ncs >= 1 &&
-            strcmp(cs[0].scheduler, "minrtt") == 0) {
+            strcmp(rows[0].scheduler, "minrtt") == 0) {
             printf("  client-requested scheduler: echo=minrtt, conn=minrtt     PASS\n");
             char want[16];
             snprintf(want, sizeof(want), "%d.%d.%d.%d", g_assigned_ip[0],
                      g_assigned_ip[1], g_assigned_ip[2], g_assigned_ip[3]);
-            if (strcmp(cs[0].vpn_ip, want) != 0) {
+            if (strcmp(rows[0].vpn_ip, want) != 0) {
                 printf("  get_client_rows vpn_ip='%s' (expected %s)   FAIL\n",
-                       cs[0].vpn_ip, want);
+                       rows[0].vpn_ip, want);
                 rc = 1;
             }
         } else {
             printf("  client-requested scheduler: echo='%s' conn=%s (expected minrtt) "
                    "FAIL\n",
-                   g_req1.sched_echo, ncs >= 1 ? cs[0].scheduler : "(none)");
+                   g_req1.sched_echo, ncs >= 1 ? rows[0].scheduler : "(none)");
             rc = 1;
         }
     }
