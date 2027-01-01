@@ -4721,6 +4721,7 @@ mqvpn_client_set_server_addrs(mqvpn_client_t *c, const struct sockaddr_storage *
                               int n)
 {
     if (!c || !addrs) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
     if (mqvpn_server_addrs_set(&c->server_addrs, addrs, n) < 0)
         return MQVPN_ERR_INVALID_ARG;
     /* a live connection keeps the address it was made to */
