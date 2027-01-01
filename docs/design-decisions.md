@@ -288,6 +288,20 @@ library cannot tell a forwarded packet from a local one, so it does not try;
 an embedder that feeds it unrouted packets decrements them first
 (`libmqvpn.h`, "Inner TTL").
 
+Tunnel addresses are signalled with the full-list semantics of RFC 9484 §4.7
+when both ends declare it: the client sends the request header
+`mqvpn-addr-list: 1` and the server echoes it on the 200. On such a stream
+one ADDRESS_ASSIGN carries every address assigned to the receiver and one
+ROUTE_ADVERTISEMENT every route (§4.7.1, §4.7.3), the client asks for its
+address with ADDRESS_REQUEST, each side answers every request under its
+Request ID (§4.7.2), and a malformed capsule ends the tunnel: the server ends
+the stream, the client the connection. The client applies a list whole; a
+later list that differs from the one in use ends the connection, and the new
+list arrives with the reconnect. The header is needed because the other
+procedure sends one ADDRESS_ASSIGN per address family, which a full-list
+reader takes as the withdrawal of the first family. Those per-family capsules
+remain only for a peer that does not declare the header.
+
 ## §10 Build, test and small decisions (2026-04 – 2026-07)
 
 - `build.sh` forces `CMAKE_BUILD_TYPE=Release`, which defines `NDEBUG` and
