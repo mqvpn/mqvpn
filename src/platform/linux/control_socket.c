@@ -257,27 +257,11 @@ ctrl_cmd_get_status(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t 
     mqvpn_server_t *server = cs->server;
     (void)req;
     /* One entry per session the server can hold; MQVPN_MAX_USERS caps the
-     * configured users, not the connected clients. */
-    mqvpn_client_info_t clients[MQVPN_ADDR_POOL_MAX];
-    int n_clients = 0;
-    mqvpn_server_get_client_info(server, clients, MQVPN_ADDR_POOL_MAX, &n_clients);
-
-    /* Index-aligned with clients[] (see mqvpn_server_get_client_reinject);
-     * paths are still matched by path_id. */
-    mqvpn_internal_client_reinject_t reinj[MQVPN_ADDR_POOL_MAX];
-    int n_reinj = mqvpn_server_get_client_reinject(server, reinj, MQVPN_ADDR_POOL_MAX);
-    if (n_reinj < 0) n_reinj = 0;
-
-    /* Same index alignment, see mqvpn_server_get_client_sched(). */
-    mqvpn_internal_client_sched_t sched[MQVPN_ADDR_POOL_MAX];
-    int n_sched = mqvpn_server_get_client_sched(server, sched, MQVPN_ADDR_POOL_MAX);
-    if (n_sched < 0) n_sched = 0;
-
-    /* Same index alignment, see mqvpn_server_get_client_dedup(). */
-    mqvpn_internal_client_dedup_t dedup[MQVPN_ADDR_POOL_MAX];
-    int n_dedup = 0;
-    if (mqvpn_server_get_client_dedup(server, dedup, MQVPN_ADDR_POOL_MAX, &n_dedup) != 0)
-        n_dedup = 0;
+     * configured users, not the connected clients. Too large for the stack. */
+    mqvpn_internal_client_row_t *rows = calloc(MQVPN_ADDR_POOL_MAX, sizeof(*rows));
+    if (!rows) return ctrl_reply(NULL, resp, resp_len);
+    int n_clients = mqvpn_server_get_client_rows(server, rows, MQVPN_ADDR_POOL_MAX);
+    if (n_clients < 0) n_clients = 0;
 
     uint64_t now = 0;
     struct timeval tv;
@@ -293,7 +277,8 @@ ctrl_cmd_get_status(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t 
     ok &= jclients != NULL;
 
     for (int i = 0; i < n_clients; i++) {
-        mqvpn_client_info_t *ci = &clients[i];
+        const mqvpn_internal_client_row_t *r = &rows[i];
+        const mqvpn_client_info_t *ci = &r->info;
         uint64_t conn_sec = (ci->connected_at_us > 0 && now > ci->connected_at_us)
                                 ? (now - ci->connected_at_us) / 1000000
                                 : 0;
@@ -301,37 +286,20 @@ ctrl_cmd_get_status(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t 
         yyjson_mut_val *jc = yyjson_mut_arr_add_obj(doc, jclients);
         ok &= yyjson_mut_obj_add_strcpy(doc, jc, "user", ci->username);
         ok &= yyjson_mut_obj_add_strcpy(doc, jc, "endpoint", ci->endpoint);
-        ok &= yyjson_mut_obj_add_strcpy(doc, jc, "vpn_ip",
-                                        i < n_sched ? sched[i].vpn_ip : "");
-        ok &= yyjson_mut_obj_add_strcpy(doc, jc, "vpn_ip6",
-                                        i < n_sched ? sched[i].vpn_ip6 : "");
-        ok &= yyjson_mut_obj_add_strcpy(doc, jc, "scheduler",
-                                        i < n_sched ? sched[i].scheduler : "unknown");
+        ok &= yyjson_mut_obj_add_strcpy(doc, jc, "vpn_ip", r->vpn_ip);
+        ok &= yyjson_mut_obj_add_strcpy(doc, jc, "vpn_ip6", r->vpn_ip6);
+        ok &= yyjson_mut_obj_add_strcpy(doc, jc, "scheduler", r->scheduler);
         ok &= yyjson_mut_obj_add_uint(doc, jc, "connected_sec", conn_sec);
         ok &= yyjson_mut_obj_add_uint(doc, jc, "bytes_tx", ci->bytes_tx);
         ok &= yyjson_mut_obj_add_uint(doc, jc, "bytes_rx", ci->bytes_rx);
-        ok &= yyjson_mut_obj_add_uint(doc, jc, "dedup_dropped",
-                                      i < n_dedup ? dedup[i].dedup_dropped : 0);
-        ok &= yyjson_mut_obj_add_uint(doc, jc, "dedup_too_old",
-                                      i < n_dedup ? dedup[i].dedup_too_old : 0);
+        ok &= yyjson_mut_obj_add_uint(doc, jc, "dedup_dropped", r->dedup_dropped);
+        ok &= yyjson_mut_obj_add_uint(doc, jc, "dedup_too_old", r->dedup_too_old);
         ok &= yyjson_mut_obj_add_int(doc, jc, "n_paths", ci->n_paths);
         yyjson_mut_val *jpaths = yyjson_mut_obj_add_arr(doc, jc, "paths");
         ok &= jpaths != NULL;
 
         for (int p = 0; p < ci->n_paths; p++) {
-            mqvpn_path_stats_t *ps = &ci->paths[p];
-
-            /* 0 when there is no match: every path object keeps one shape. */
-            uint64_t reinject_tx_bytes = 0;
-            if (i < n_reinj) {
-                mqvpn_internal_client_reinject_t *re = &reinj[i];
-                for (int rp = 0; rp < re->n_paths; rp++) {
-                    if (re->paths[rp].path_id == ps->path_id) {
-                        reinject_tx_bytes = re->paths[rp].reinject_tx_bytes;
-                        break;
-                    }
-                }
-            }
+            const mqvpn_path_stats_t *ps = &ci->paths[p];
 
             yyjson_mut_val *jp = yyjson_mut_arr_add_obj(doc, jpaths);
             ok &= yyjson_mut_obj_add_uint(doc, jp, "path_id", ps->path_id);
@@ -347,10 +315,11 @@ ctrl_cmd_get_status(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t 
             ok &= yyjson_mut_obj_add_uint(doc, jp, "state", ps->state);
             ok &= yyjson_mut_obj_add_strcpy(doc, jp, "state_label",
                                             mqvpn_path_state_label(ps->state));
-            ok &=
-                yyjson_mut_obj_add_uint(doc, jp, "reinject_tx_bytes", reinject_tx_bytes);
+            ok &= yyjson_mut_obj_add_uint(doc, jp, "reinject_tx_bytes",
+                                          r->reinject_tx_bytes[p]);
         }
     }
+    free(rows);
     if (!ok) {
         yyjson_mut_doc_free(doc);
         return ctrl_reply(NULL, resp, resp_len);

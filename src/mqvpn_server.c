@@ -2942,6 +2942,22 @@ derive_mp_state_label(const xqc_conn_stats_t *st)
     if (standby > 0) return "standby_only"; /* available == 0 */
     return "active_only";                   /* standby == 0 */
 }
+
+static void
+svr_fill_fec_stats(const mqvpn_server_t *s, const svr_conn_t *conn,
+                   mqvpn_internal_fec_stats_t *out)
+{
+    xqc_conn_stats_t st = xqc_conn_get_stats(s->engine, &conn->cid);
+    out->enable_fec = (uint8_t)st.enable_fec;
+    out->mp_state = (uint8_t)st.mp_state;
+    out->mp_state_label = derive_mp_state_label(&st);
+    out->fec_send_cnt = (uint64_t)st.send_fec_cnt;
+    out->fec_recover_cnt = (uint64_t)st.fec_recover_pkt_cnt;
+    out->lost_dgram_cnt = (uint64_t)st.lost_dgram_count;
+    out->total_app_bytes = st.total_app_bytes;
+    out->standby_app_bytes = st.standby_path_app_bytes;
+    free(st.paths_info);
+}
 #endif /* XQC_ENABLE_FEC */
 
 int
@@ -2964,16 +2980,7 @@ mqvpn_server_get_client_fec_stats(const mqvpn_server_t *s, const char *user,
         if (!conn || !conn->tunnel_established) continue;
         if (strncmp(conn->username, user, sizeof(conn->username)) != 0) continue;
 
-        xqc_conn_stats_t st = xqc_conn_get_stats(s->engine, &conn->cid);
-        out->enable_fec = (uint8_t)st.enable_fec;
-        out->mp_state = (uint8_t)st.mp_state;
-        out->mp_state_label = derive_mp_state_label(&st);
-        out->fec_send_cnt = (uint64_t)st.send_fec_cnt;
-        out->fec_recover_cnt = (uint64_t)st.fec_recover_pkt_cnt;
-        out->lost_dgram_cnt = (uint64_t)st.lost_dgram_count;
-        out->total_app_bytes = st.total_app_bytes;
-        out->standby_app_bytes = st.standby_path_app_bytes;
-        free(st.paths_info);
+        svr_fill_fec_stats(s, conn, out);
         return 1;
     }
     return 0;
@@ -2997,22 +3004,13 @@ mqvpn_server_get_all_fec_stats(const mqvpn_server_t *s, mqvpn_internal_fec_entry
         svr_conn_t *conn = s->sessions[i];
         if (!conn || !conn->tunnel_established) continue;
 
-        xqc_conn_stats_t st = xqc_conn_get_stats(s->engine, &conn->cid);
         mqvpn_internal_fec_entry_t *e = &out[n];
 
         size_t ulen = strnlen(conn->username, sizeof(e->user) - 1);
         memcpy(e->user, conn->username, ulen);
         e->user[ulen] = '\0';
 
-        e->stats.enable_fec = (uint8_t)st.enable_fec;
-        e->stats.mp_state = (uint8_t)st.mp_state;
-        e->stats.mp_state_label = derive_mp_state_label(&st);
-        e->stats.fec_send_cnt = (uint64_t)st.send_fec_cnt;
-        e->stats.fec_recover_cnt = (uint64_t)st.fec_recover_pkt_cnt;
-        e->stats.lost_dgram_cnt = (uint64_t)st.lost_dgram_count;
-        e->stats.total_app_bytes = st.total_app_bytes;
-        e->stats.standby_app_bytes = st.standby_path_app_bytes;
-        free(st.paths_info);
+        svr_fill_fec_stats(s, conn, &e->stats);
         n++;
     }
     return n;
@@ -3175,73 +3173,73 @@ svr_status_paths(const xqc_conn_stats_t *st, uint32_t idx[MQVPN_MAX_PATHS])
     return n;
 }
 
-/* mqvpn_server_get_client_reinject(), _sched() and _dedup() repeat this walk
- * (order and tunnel_established guard) so their arrays stay index-aligned:
- * change them together. */
+/* One client's public info, and the reinjection bytes of each of its paths
+ * when reinject (MQVPN_MAX_PATHS entries) is non-NULL. */
+static void
+svr_fill_client_info(const mqvpn_server_t *s, const svr_conn_t *conn,
+                     mqvpn_client_info_t *ci, uint64_t *reinject)
+{
+    memset(ci, 0, sizeof(*ci));
+    ci->struct_size = sizeof(*ci);
+    snprintf(ci->username, sizeof(ci->username), "%s", conn->username);
+
+    /* Endpoint; an IPv4-mapped IPv6 address is shown as IPv4. */
+    char addr_str[INET6_ADDRSTRLEN] = {0};
+    uint16_t port = 0;
+    if (conn->peer_addr.ss_family == AF_INET) {
+        const struct sockaddr_in *s4 = (const struct sockaddr_in *)&conn->peer_addr;
+        inet_ntop(AF_INET, &s4->sin_addr, addr_str, sizeof(addr_str));
+        port = ntohs(s4->sin_port);
+    } else if (conn->peer_addr.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&conn->peer_addr;
+        const uint8_t *b = s6->sin6_addr.s6_addr;
+        if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 && b[4] == 0 && b[5] == 0 &&
+            b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0 && b[10] == 0xff &&
+            b[11] == 0xff) {
+            struct in_addr v4;
+            memcpy(&v4, &b[12], 4);
+            inet_ntop(AF_INET, &v4, addr_str, sizeof(addr_str));
+        } else {
+            inet_ntop(AF_INET6, &s6->sin6_addr, addr_str, sizeof(addr_str));
+        }
+        port = ntohs(s6->sin6_port);
+    }
+    snprintf(ci->endpoint, sizeof(ci->endpoint), "%s:%u", addr_str, port);
+
+    ci->connected_at_us = conn->connected_at_us;
+
+    /* paths_info is heap-allocated; free it. */
+    xqc_conn_stats_t st = xqc_conn_get_stats(s->engine, &conn->cid);
+    /* Not st.total_app_bytes: that one adds the received bytes too. */
+    ci->bytes_tx = 0;
+    ci->bytes_rx = 0;
+    for (uint32_t p = 0; st.paths_info && p < st.paths_info_count; p++) {
+        ci->bytes_tx += st.paths_info[p].path_send_bytes;
+        ci->bytes_rx += st.paths_info[p].path_recv_bytes;
+    }
+
+    uint32_t idx[MQVPN_MAX_PATHS];
+    int np = svr_status_paths(&st, idx);
+    for (int k = 0; k < np; k++) {
+        xqc_path_metrics_t *pm = &st.paths_info[idx[k]];
+        mqvpn_path_stats_from_metrics(&ci->paths[k], pm);
+        if (reinject) reinject[k] = pm->path_send_reinject_bytes;
+    }
+    ci->n_paths = np;
+    free(st.paths_info);
+}
+
 int
 mqvpn_server_get_client_info(const mqvpn_server_t *server, mqvpn_client_info_t *out,
                              int max_clients, int *n_clients)
 {
     if (!server || !out || max_clients <= 0 || !n_clients) return MQVPN_ERR_INVALID_ARG;
 
-    mqvpn_server_t *s = (mqvpn_server_t *)server;
     int count = 0;
-
     for (int i = 1; i <= MQVPN_ADDR_POOL_MAX && count < max_clients; i++) {
-        svr_conn_t *conn = s->sessions[i];
+        const svr_conn_t *conn = server->sessions[i];
         if (!conn || !conn->tunnel_established) continue;
-
-        mqvpn_client_info_t *ci = &out[count];
-        memset(ci, 0, sizeof(*ci));
-        ci->struct_size = sizeof(*ci);
-        snprintf(ci->username, sizeof(ci->username), "%s", conn->username);
-
-        /* Endpoint; an IPv4-mapped IPv6 address is shown as IPv4. */
-        char addr_str[INET6_ADDRSTRLEN] = {0};
-        uint16_t port = 0;
-        if (conn->peer_addr.ss_family == AF_INET) {
-            const struct sockaddr_in *s4 = (const struct sockaddr_in *)&conn->peer_addr;
-            inet_ntop(AF_INET, &s4->sin_addr, addr_str, sizeof(addr_str));
-            port = ntohs(s4->sin_port);
-        } else if (conn->peer_addr.ss_family == AF_INET6) {
-            const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&conn->peer_addr;
-            const uint8_t *b = s6->sin6_addr.s6_addr;
-            if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 && b[4] == 0 &&
-                b[5] == 0 && b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0 &&
-                b[10] == 0xff && b[11] == 0xff) {
-                struct in_addr v4;
-                memcpy(&v4, &b[12], 4);
-                inet_ntop(AF_INET, &v4, addr_str, sizeof(addr_str));
-            } else {
-                inet_ntop(AF_INET6, &s6->sin6_addr, addr_str, sizeof(addr_str));
-            }
-            port = ntohs(s6->sin6_port);
-        }
-        snprintf(ci->endpoint, sizeof(ci->endpoint), "%s:%u", addr_str, port);
-
-        ci->connected_at_us = conn->connected_at_us;
-
-        /* paths_info is heap-allocated; free it. */
-        xqc_conn_stats_t st = xqc_conn_get_stats(s->engine, &conn->cid);
-        /* Not st.total_app_bytes: that one adds the received bytes too. */
-        ci->bytes_tx = 0;
-        ci->bytes_rx = 0;
-        for (uint32_t p = 0; st.paths_info && p < st.paths_info_count; p++) {
-            ci->bytes_tx += st.paths_info[p].path_send_bytes;
-            ci->bytes_rx += st.paths_info[p].path_recv_bytes;
-        }
-
-        uint32_t idx[MQVPN_MAX_PATHS];
-        int np = svr_status_paths(&st, idx);
-        for (int k = 0; k < np; k++) {
-            xqc_path_metrics_t *pm = &st.paths_info[idx[k]];
-
-            mqvpn_path_stats_t *ps = &ci->paths[k];
-            mqvpn_path_stats_from_metrics(ps, pm);
-        }
-        ci->n_paths = np;
-        free(st.paths_info);
-        count++;
+        svr_fill_client_info(server, conn, &out[count++], NULL);
     }
 
     *n_clients = count;
@@ -3249,85 +3247,30 @@ mqvpn_server_get_client_info(const mqvpn_server_t *server, mqvpn_client_info_t *
 }
 
 int
-mqvpn_server_get_client_reinject(const mqvpn_server_t *s,
-                                 mqvpn_internal_client_reinject_t *out, int max)
+mqvpn_server_get_client_rows(const mqvpn_server_t *server,
+                             mqvpn_internal_client_row_t *out, int max)
 {
-    if (!s || !out || max <= 0) return -1;
+    if (!server || !out || max <= 0) return -1;
 
-    mqvpn_server_t *srv = (mqvpn_server_t *)s;
     int count = 0;
-
-    /* Same walk as mqvpn_server_get_client_info(); keep them in step. */
+    /* Same walk as mqvpn_server_get_client_info(). */
     for (int i = 1; i <= MQVPN_ADDR_POOL_MAX && count < max; i++) {
-        svr_conn_t *conn = srv->sessions[i];
+        const svr_conn_t *conn = server->sessions[i];
         if (!conn || !conn->tunnel_established) continue;
 
-        mqvpn_internal_client_reinject_t *e = &out[count];
-        e->n_paths = 0;
-
-        xqc_conn_stats_t st = xqc_conn_get_stats(srv->engine, &conn->cid);
-        /* The same paths as mqvpn_server_get_client_info() reports. */
-        uint32_t idx[MQVPN_MAX_PATHS];
-        int np = svr_status_paths(&st, idx);
-        for (int k = 0; k < np; k++) {
-            xqc_path_metrics_t *pm = &st.paths_info[idx[k]];
-            e->paths[e->n_paths].path_id = pm->path_id;
-            e->paths[e->n_paths].reinject_tx_bytes = pm->path_send_reinject_bytes;
-            e->n_paths++;
-        }
-        free(st.paths_info);
-        count++;
-    }
-
-    return count;
-}
-
-int
-mqvpn_server_get_client_sched(const mqvpn_server_t *s, mqvpn_internal_client_sched_t *out,
-                              int max)
-{
-    if (!s || !out || max <= 0) return -1;
-
-    mqvpn_server_t *srv = (mqvpn_server_t *)s;
-    int count = 0;
-
-    /* Same walk as mqvpn_server_get_client_info(); keep them in step. */
-    for (int i = 1; i <= MQVPN_ADDR_POOL_MAX && count < max; i++) {
-        svr_conn_t *conn = srv->sessions[i];
-        if (!conn || !conn->tunnel_established) continue;
-        snprintf(out[count].scheduler, sizeof(out[count].scheduler), "%s",
+        mqvpn_internal_client_row_t *r = &out[count++];
+        memset(r, 0, sizeof(*r));
+        svr_fill_client_info(server, conn, &r->info, r->reinject_tx_bytes);
+        snprintf(r->scheduler, sizeof(r->scheduler), "%s",
                  mqvpn_sched_to_name(conn->tx.sched));
-        out[count].vpn_ip[0] = out[count].vpn_ip6[0] = '\0';
         if (conn->assigned_ip.s_addr)
-            inet_ntop(AF_INET, &conn->assigned_ip, out[count].vpn_ip,
-                      sizeof(out[count].vpn_ip));
+            inet_ntop(AF_INET, &conn->assigned_ip, r->vpn_ip, sizeof(r->vpn_ip));
         if (conn->has_v6)
-            inet_ntop(AF_INET6, &conn->assigned_ip6, out[count].vpn_ip6,
-                      sizeof(out[count].vpn_ip6));
-        count++;
+            inet_ntop(AF_INET6, &conn->assigned_ip6, r->vpn_ip6, sizeof(r->vpn_ip6));
+        r->dedup_dropped = conn->dedup_dropped_cnt;
+        r->dedup_too_old = conn->dedup_too_old_cnt;
     }
     return count;
-}
-
-int
-mqvpn_server_get_client_dedup(const mqvpn_server_t *s, mqvpn_internal_client_dedup_t *out,
-                              int max, int *n)
-{
-    if (!s || !out || max <= 0 || !n) return -1;
-
-    mqvpn_server_t *srv = (mqvpn_server_t *)s;
-    int count = 0;
-
-    /* Same walk as mqvpn_server_get_client_info(); keep them in step. */
-    for (int i = 1; i <= MQVPN_ADDR_POOL_MAX && count < max; i++) {
-        svr_conn_t *conn = srv->sessions[i];
-        if (!conn || !conn->tunnel_established) continue;
-        out[count].dedup_dropped = conn->dedup_dropped_cnt;
-        out[count].dedup_too_old = conn->dedup_too_old_cnt;
-        count++;
-    }
-    *n = count;
-    return 0;
 }
 
 int

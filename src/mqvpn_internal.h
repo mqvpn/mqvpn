@@ -462,53 +462,23 @@ MQVPN_INTERNAL int mqvpn_client_get_path_fail(const mqvpn_client_t *c,
                                               mqvpn_platform_reason_t *reason,
                                               mqvpn_path_status_t *status);
 
-/* Per-path reinjection TX bytes of one client. A side channel because the
- * public mqvpn_path_stats_t cannot grow (fixed array stride). */
+/* One tunnel-established client, for get_status: the public info plus the
+ * values mqvpn_client_info_t cannot carry (its array stride is ABI-frozen).
+ * vpn_ip / vpn_ip6 are "" when absent. */
 typedef struct {
-    int n_paths;
-    struct {
-        uint64_t path_id;
-        uint64_t reinject_tx_bytes;
-    } paths[MQVPN_MAX_PATHS];
-} mqvpn_internal_client_reinject_t;
-
-/* Same session order and tunnel_established guard as
- * mqvpn_server_get_client_info(), so out[i] matches its i-th client within one
- * control-command handler. Returns the count filled (at most max); match paths
- * by path_id, not by index. */
-MQVPN_INTERNAL int mqvpn_server_get_client_reinject(const mqvpn_server_t *s,
-                                                    mqvpn_internal_client_reinject_t *out,
-                                                    int max);
-
-/* Per-client values that are not in the public mqvpn_client_info_t, for
- * get_status. Side channel like the reinject snapshot. vpn_ip / vpn_ip6 are
- * "" when absent. */
-typedef struct {
+    mqvpn_client_info_t info;
     char scheduler[16];
     char vpn_ip[16];
     char vpn_ip6[46];
-} mqvpn_internal_client_sched_t;
-
-/* Same session-iteration order and tunnel_established guard as
- * mqvpn_server_get_client_info() (index-aligned within one control-command
- * handler). Returns the number of entries filled, or -1 on bad arguments. */
-MQVPN_INTERNAL int mqvpn_server_get_client_sched(const mqvpn_server_t *s,
-                                                 mqvpn_internal_client_sched_t *out,
-                                                 int max);
-
-/* Per-client duplicate-copy counters of the receive-side dedup (the server
- * drops redundant copies on Context ID 4). Side channel: the public
- * mqvpn_client_info_t cannot grow (fixed array stride). */
-typedef struct {
-    uint64_t dedup_dropped; /* duplicate copies dropped */
+    uint64_t dedup_dropped; /* duplicate copies dropped (Context ID 4) */
     uint64_t dedup_too_old; /* packets behind the window, dropped unchecked */
-} mqvpn_internal_client_dedup_t;
+    uint64_t reinject_tx_bytes[MQVPN_MAX_PATHS]; /* of info.paths[k] */
+} mqvpn_internal_client_row_t;
 
-/* Same session-iteration order and tunnel_established guard as
- * mqvpn_server_get_client_info() (index-aligned within one control-command
- * handler). Fills out[0..*n); returns 0, or -1 on bad arguments. */
-MQVPN_INTERNAL int mqvpn_server_get_client_dedup(const mqvpn_server_t *s,
-                                                 mqvpn_internal_client_dedup_t *out,
-                                                 int max, int *n);
+/* The clients mqvpn_server_get_client_info() reports, in its order. Returns
+ * the count filled (at most max), or -1 on bad arguments. */
+MQVPN_INTERNAL int mqvpn_server_get_client_rows(const mqvpn_server_t *s,
+                                                mqvpn_internal_client_row_t *out,
+                                                int max);
 
 #endif /* MQVPN_INTERNAL_H */

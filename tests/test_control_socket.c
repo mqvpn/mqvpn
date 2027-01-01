@@ -43,11 +43,10 @@ static uint64_t g_uptime = 0;
 static int g_client_info_n = 0;
 static mqvpn_client_info_t g_client_info_tmpl;
 
-static mqvpn_internal_client_reinject_t g_reinject_tmpl; /* configured per test */
-static int g_reinject_n = 1;           /* copies the reinject getter returns */
-static int g_sched_n = 1;              /* entries the sched getter returns */
-static char g_sched_label[16] = "wlb"; /* scheduler name each entry carries */
-static uint64_t g_dedup_dropped = 0;   /* dedup counters every entry carries */
+/* The rest of every row the rows getter returns. */
+static uint64_t g_reinject_tx[MQVPN_MAX_PATHS]; /* per path, configured per test */
+static char g_sched_label[16] = "wlb";
+static uint64_t g_dedup_dropped = 0;
 static uint64_t g_dedup_too_old = 0;
 static char g_sched_vpn_ip[16] = "10.0.0.7";
 static char g_sched_vpn_ip6[46] = "";
@@ -123,15 +122,22 @@ mqvpn_server_uptime_seconds(const mqvpn_server_t *s)
 }
 
 int
-mqvpn_server_get_client_info(const mqvpn_server_t *s, mqvpn_client_info_t *out,
-                             int max_clients, int *n_clients)
+mqvpn_server_get_client_rows(const mqvpn_server_t *s, mqvpn_internal_client_row_t *out,
+                             int max)
 {
     (void)s;
-    int n = g_client_info_n < max_clients ? g_client_info_n : max_clients;
-    for (int i = 0; i < n; i++)
-        out[i] = g_client_info_tmpl;
-    *n_clients = n;
-    return 0;
+    int n = g_client_info_n < max ? g_client_info_n : max;
+    for (int i = 0; i < n; i++) {
+        memset(&out[i], 0, sizeof(out[i]));
+        out[i].info = g_client_info_tmpl;
+        snprintf(out[i].scheduler, sizeof(out[i].scheduler), "%s", g_sched_label);
+        snprintf(out[i].vpn_ip, sizeof(out[i].vpn_ip), "%s", g_sched_vpn_ip);
+        snprintf(out[i].vpn_ip6, sizeof(out[i].vpn_ip6), "%s", g_sched_vpn_ip6);
+        out[i].dedup_dropped = g_dedup_dropped;
+        out[i].dedup_too_old = g_dedup_too_old;
+        memcpy(out[i].reinject_tx_bytes, g_reinject_tx, sizeof(g_reinject_tx));
+    }
+    return n;
 }
 
 const char *
@@ -151,46 +157,6 @@ const char *
 mqvpn_version_string(void)
 {
     return "9.9.9-test";
-}
-
-int
-mqvpn_server_get_client_reinject(const mqvpn_server_t *s,
-                                 mqvpn_internal_client_reinject_t *out, int max)
-{
-    (void)s;
-    int n = g_reinject_n < max ? g_reinject_n : max;
-    for (int i = 0; i < n; i++)
-        out[i] = g_reinject_tmpl;
-    return n;
-}
-
-int
-mqvpn_server_get_client_dedup(const mqvpn_server_t *s, mqvpn_internal_client_dedup_t *out,
-                              int max, int *n)
-{
-    (void)s;
-    int k = g_client_info_n < max ? g_client_info_n : max;
-    for (int i = 0; i < k; i++) {
-        out[i].dedup_dropped = g_dedup_dropped;
-        out[i].dedup_too_old = g_dedup_too_old;
-    }
-    *n = k;
-    return 0;
-}
-
-int
-mqvpn_server_get_client_sched(const mqvpn_server_t *s, mqvpn_internal_client_sched_t *out,
-                              int max)
-{
-    (void)s;
-    if (g_sched_n < 0) return -1;
-    int n = g_sched_n < max ? g_sched_n : max;
-    for (int i = 0; i < n; i++) {
-        snprintf(out[i].scheduler, sizeof(out[i].scheduler), "%s", g_sched_label);
-        snprintf(out[i].vpn_ip, sizeof(out[i].vpn_ip), "%s", g_sched_vpn_ip);
-        snprintf(out[i].vpn_ip6, sizeof(out[i].vpn_ip6), "%s", g_sched_vpn_ip6);
-    }
-    return n;
 }
 
 int
@@ -595,7 +561,7 @@ test_get_status_one_client_with_path(void)
     g_client_info_tmpl.paths[0].path_id = 7;
     g_client_info_tmpl.paths[0].state = 2; /* -> "active" */
     g_client_info_n = 1;
-    memset(&g_reinject_tmpl, 0, sizeof(g_reinject_tmpl));
+    memset(g_reinject_tx, 0, sizeof(g_reinject_tx));
 
     call("{\"cmd\":\"get_status\"}");
     CHECK_HAS("\"n_clients\":1");
@@ -628,27 +594,10 @@ test_get_status_dedup_counters(void)
     yyjson_doc_free(d);
 }
 
-/* Sched getter shorter than the client list (or failing): unknown. */
+/* Each path object carries its row's reinjection bytes, 0 included: every
+ * path object keeps one shape. */
 static void
-test_get_status_scheduler_missing(void)
-{
-    memset(&g_client_info_tmpl, 0, sizeof(g_client_info_tmpl));
-    strcpy(g_client_info_tmpl.username, "alice");
-    strcpy(g_client_info_tmpl.endpoint, "1.2.3.4:443");
-    g_client_info_n = 1;
-    for (int n = 0; n >= -1; n--) {
-        g_sched_n = n;
-        call("{\"cmd\":\"get_status\"}");
-        CHECK_HAS("\"scheduler\":\"unknown\"");
-        CHECK_HAS("\"vpn_ip\":\"\",\"vpn_ip6\":\"\"");
-    }
-    g_sched_n = 1;
-}
-
-/* Alignment semantics (a): a reinject snapshot entry whose path_id matches
- * the client-info path emits its nonzero value. */
-static void
-test_get_status_reinject_matched_path_id(void)
+test_get_status_reinject_tx_bytes(void)
 {
     memset(&g_client_info_tmpl, 0, sizeof(g_client_info_tmpl));
     strcpy(g_client_info_tmpl.username, "alice");
@@ -658,42 +607,14 @@ test_get_status_reinject_matched_path_id(void)
     g_client_info_tmpl.paths[0].state = 2;
     g_client_info_n = 1;
 
-    memset(&g_reinject_tmpl, 0, sizeof(g_reinject_tmpl));
-    g_reinject_tmpl.n_paths = 1;
-    g_reinject_tmpl.paths[0].path_id = 7;
-    g_reinject_tmpl.paths[0].reinject_tx_bytes = 99999;
+    memset(g_reinject_tx, 0, sizeof(g_reinject_tx));
+    g_reinject_tx[0] = 99999;
 
     call("{\"cmd\":\"get_status\"}");
     CHECK_HAS("\"path_id\":7");
     CHECK_HAS("\"reinject_tx_bytes\":99999");
-}
 
-/* A mismatched or absent path_id in the reinject snapshot both give
- * "reinject_tx_bytes":0: the field is always present. */
-static void
-test_get_status_reinject_mismatched_path_id(void)
-{
-    memset(&g_client_info_tmpl, 0, sizeof(g_client_info_tmpl));
-    strcpy(g_client_info_tmpl.username, "alice");
-    strcpy(g_client_info_tmpl.endpoint, "1.2.3.4:443");
-    g_client_info_tmpl.n_paths = 1;
-    g_client_info_tmpl.paths[0].path_id = 7;
-    g_client_info_tmpl.paths[0].state = 2;
-    g_client_info_n = 1;
-
-    /* Phase 1: reinject snapshot has an entry, but its path_id mismatches. */
-    memset(&g_reinject_tmpl, 0, sizeof(g_reinject_tmpl));
-    g_reinject_tmpl.n_paths = 1;
-    g_reinject_tmpl.paths[0].path_id = 42; /* mismatch vs client path_id 7 */
-    g_reinject_tmpl.paths[0].reinject_tx_bytes = 99999;
-
-    call("{\"cmd\":\"get_status\"}");
-    CHECK_HAS("\"path_id\":7");
-    CHECK_HAS("\"reinject_tx_bytes\":0");
-
-    /* Phase 2: reinject snapshot has no entry at all (n_paths == 0). */
-    memset(&g_reinject_tmpl, 0, sizeof(g_reinject_tmpl)); /* n_paths = 0 */
-
+    g_reinject_tx[0] = 0;
     call("{\"cmd\":\"get_status\"}");
     CHECK_HAS("\"path_id\":7");
     CHECK_HAS("\"reinject_tx_bytes\":0");
@@ -890,7 +811,7 @@ test_status_lists_every_client(void)
 {
     memset(&g_client_info_tmpl, 0, sizeof(g_client_info_tmpl));
     strcpy(g_client_info_tmpl.username, "alice");
-    g_client_info_n = g_reinject_n = g_sched_n = MQVPN_ADDR_POOL_MAX;
+    g_client_info_n = MQVPN_ADDR_POOL_MAX;
     call("{\"cmd\":\"get_status\"}");
     yyjson_doc *d = parse_resp();
     yyjson_val *root = yyjson_doc_get_root(d);
@@ -922,8 +843,6 @@ seed_worst_case(void)
     g_client_info_tmpl.bytes_tx = UINT64_MAX;
     g_client_info_tmpl.bytes_rx = UINT64_MAX;
     g_client_info_tmpl.n_paths = MQVPN_MAX_PATHS;
-    memset(&g_reinject_tmpl, 0, sizeof(g_reinject_tmpl));
-    g_reinject_tmpl.n_paths = MQVPN_MAX_PATHS;
     for (int p = 0; p < MQVPN_MAX_PATHS; p++) {
         mqvpn_path_stats_t *ps = &g_client_info_tmpl.paths[p];
         ps->path_id = (uint64_t)p;
@@ -931,12 +850,9 @@ seed_worst_case(void)
         ps->bytes_tx = ps->bytes_rx = UINT64_MAX;
         ps->pkt_sent = ps->pkt_recv = ps->pkt_lost = UINT64_MAX;
         ps->state = UINT8_MAX; /* 3 digits, and the stub's longer label */
-        g_reinject_tmpl.paths[p].path_id = (uint64_t)p;
-        g_reinject_tmpl.paths[p].reinject_tx_bytes = UINT64_MAX;
+        g_reinject_tx[p] = UINT64_MAX;
     }
     g_client_info_n = MQVPN_ADDR_POOL_MAX;
-    g_reinject_n = MQVPN_ADDR_POOL_MAX;
-    g_sched_n = MQVPN_ADDR_POOL_MAX;
     g_dedup_dropped = g_dedup_too_old = UINT64_MAX;
     memset(g_sched_label, 's', 15);
     g_sched_label[15] = '\0';
@@ -1249,10 +1165,8 @@ main(void)
 
     test_get_status_empty();
     test_get_status_one_client_with_path();
-    test_get_status_scheduler_missing();
     test_get_status_dedup_counters();
-    test_get_status_reinject_matched_path_id();
-    test_get_status_reinject_mismatched_path_id();
+    test_get_status_reinject_tx_bytes();
 
     test_get_build_info();
 

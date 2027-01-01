@@ -530,10 +530,9 @@ check(int ok, const char *what)
 static int
 counters_are(mqvpn_server_t *svr, uint64_t dropped, uint64_t too_old)
 {
-    mqvpn_internal_client_dedup_t d[2];
-    int n = 0;
-    return mqvpn_server_get_client_dedup(svr, d, 2, &n) == 0 && n == 1 &&
-           d[0].dedup_dropped == dropped && d[0].dedup_too_old == too_old;
+    mqvpn_internal_client_row_t r[2];
+    return mqvpn_server_get_client_rows(svr, r, 2) == 1 &&
+           r[0].dedup_dropped == dropped && r[0].dedup_too_old == too_old;
 }
 
 /* The window and the counters belong to one tunnel. The tunnel stream closes
@@ -775,8 +774,8 @@ main(void)
             printf("  first CONNECT-IP did not establish exactly one session   FAIL\n");
             rc = 1;
         }
-        mqvpn_internal_client_sched_t cs[MQVPN_MAX_USERS];
-        int ncs = mqvpn_server_get_client_sched(svr, cs, MQVPN_MAX_USERS);
+        mqvpn_internal_client_row_t cs[2];
+        int ncs = mqvpn_server_get_client_rows(svr, cs, 2);
         if (strcmp(g_req1.sched_echo, "minrtt") == 0 && ncs >= 1 &&
             strcmp(cs[0].scheduler, "minrtt") == 0) {
             printf("  client-requested scheduler: echo=minrtt, conn=minrtt     PASS\n");
@@ -784,7 +783,7 @@ main(void)
             snprintf(want, sizeof(want), "%d.%d.%d.%d", g_assigned_ip[0],
                      g_assigned_ip[1], g_assigned_ip[2], g_assigned_ip[3]);
             if (strcmp(cs[0].vpn_ip, want) != 0) {
-                printf("  get_client_sched vpn_ip='%s' (expected %s)   FAIL\n",
+                printf("  get_client_rows vpn_ip='%s' (expected %s)   FAIL\n",
                        cs[0].vpn_ip, want);
                 rc = 1;
             }
@@ -919,8 +918,8 @@ main(void)
                 "assigned_ip2=%d.%d.%d.%d\n",
                 n_after_reest, g_req3.status, g_client_connected_calls, g_assigned_ip2[0],
                 g_assigned_ip2[1], g_assigned_ip2[2], g_assigned_ip2[3]);
-        mqvpn_internal_client_sched_t cs3[MQVPN_MAX_USERS];
-        int ncs3 = mqvpn_server_get_client_sched(svr, cs3, MQVPN_MAX_USERS);
+        mqvpn_internal_client_row_t cs3[2];
+        int ncs3 = mqvpn_server_get_client_rows(svr, cs3, 2);
         if (strcmp(g_req3.sched_echo, "minrtt") == 0 && ncs3 >= 1 &&
             strcmp(cs3[0].scheduler, "minrtt") == 0) {
             printf("  re-request wlb after swap: echo=minrtt (already_set)     PASS\n");
