@@ -142,10 +142,13 @@ mqvpn_server_addrs_set(mqvpn_server_addrs_t *a, const struct sockaddr_storage *i
     struct sockaddr_storage out[MQVPN_MAX_SERVER_ADDRS];
     int n_out = order_addrs(in, n, &a->last_good, out);
     adopt_list(a, out, n_out);
-    if (a->stay && a->last_good.ss_family != 0)
+    if (a->stay && a->last_good.ss_family != 0) {
         a->cur = 0;
-    else
+    } else {
         a->cur = pick_addr(a, a->cur);
+        /* the attempt's end must not move on a second time */
+        a->picked = a->in_flight;
+    }
     return 0;
 }
 
@@ -159,6 +162,8 @@ void
 mqvpn_server_addrs_started(mqvpn_server_addrs_t *a, int path)
 {
     if (a->n > 0 && path_ok(path)) a->tried_at[a->cur][path] = ++a->n_started;
+    a->in_flight = 1;
+    a->picked = 0;
 }
 
 void
@@ -166,17 +171,18 @@ mqvpn_server_addrs_next(mqvpn_server_addrs_t *a, int path)
 {
     if (a->n < 1) return;
     if (path_ok(path)) a->next_path = path;
-    if (a->stay) {
-        a->stay = 0;
-        return;
-    }
-    a->cur = pick_addr(a, (a->cur + 1) % a->n);
+    const int stay = a->stay, picked = a->picked;
+    a->stay = a->picked = a->in_flight = 0;
+    if (stay) return;
+    /* picked: cur is already the next address, chosen for the path known then */
+    a->cur = pick_addr(a, picked ? a->cur : (a->cur + 1) % a->n);
 }
 
 void
 mqvpn_server_addrs_connected(mqvpn_server_addrs_t *a, const struct sockaddr_storage *used)
 {
     if (a->n < 1) return;
+    a->in_flight = a->picked = 0;
     memset(a->tried_at, 0, sizeof(a->tried_at));
     if (!addr_listed(a->addrs, a->n, used)) return;
 

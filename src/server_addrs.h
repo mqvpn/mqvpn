@@ -20,7 +20,9 @@ typedef struct {
     int next_path; /* the path the next attempt starts on */
     /* the address the last tunnel came up on; ss_family 0 = none */
     struct sockaddr_storage last_good;
-    int stay; /* a tunnel came up on cur: the next attempt keeps it */
+    int stay;      /* a tunnel came up on cur: the next attempt keeps it */
+    int in_flight; /* an attempt started and has not ended */
+    int picked;    /* a list set during that attempt already chose cur */
 } mqvpn_server_addrs_t;
 
 /* sizeof(struct sockaddr_in) or sizeof(struct sockaddr_in6); 0 for any other family. */

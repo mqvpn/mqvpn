@@ -225,6 +225,47 @@ test_new_list_keeps_the_place_in_the_round(void)
     assert(tag(mqvpn_server_addrs_current(&a)) == 403);
 }
 
+/* A list set while an attempt is under way (the name resolved again) picks
+ * the address for the next attempt once: the attempt's failure does not move
+ * on a second time and skip it. */
+static void
+test_list_set_during_an_attempt_skips_no_address(void)
+{
+    struct sockaddr_storage in[] = {v6(1), v4(2), v6(3)};
+    struct sockaddr_storage rev[] = {v6(3), v4(2), v6(1)};
+    const struct sockaddr_storage *lists[] = {in, rev};
+    for (int k = 0; k < 2; k++) {
+        mqvpn_server_addrs_t a = {0};
+        assert(mqvpn_server_addrs_set(&a, in, 3) == 0);
+        assert(tag(mqvpn_server_addrs_current(&a)) == 601);
+        mqvpn_server_addrs_started(&a, 0);
+        assert(mqvpn_server_addrs_set(&a, lists[k], 3) == 0);
+        assert(mqvpn_server_addrs_set(&a, lists[k], 3) == 0); /* and once more */
+        mqvpn_server_addrs_next(&a, 0); /* the attempt to 601 failed */
+
+        /* the two others, each once, the list's first of them first */
+        const int second = tag(mqvpn_server_addrs_current(&a));
+        assert(second == (k ? 603 : 402));
+        mqvpn_server_addrs_started(&a, 0);
+        mqvpn_server_addrs_next(&a, 0);
+        const int third = tag(mqvpn_server_addrs_current(&a));
+        assert(third == (k ? 402 : 603));
+        mqvpn_server_addrs_started(&a, 0);
+        mqvpn_server_addrs_next(&a, 0);
+        assert(tag(mqvpn_server_addrs_current(&a)) == 601);
+    }
+
+    /* the address under way is no longer listed: the next attempt starts
+     * with the new list's first */
+    mqvpn_server_addrs_t b = {0};
+    struct sockaddr_storage one[] = {v4(1)}, two[] = {v4(2), v4(3)};
+    assert(mqvpn_server_addrs_set(&b, one, 1) == 0);
+    mqvpn_server_addrs_started(&b, 0);
+    assert(mqvpn_server_addrs_set(&b, two, 2) == 0);
+    mqvpn_server_addrs_next(&b, 0);
+    assert(tag(mqvpn_server_addrs_current(&b)) == 402);
+}
+
 static void
 test_last_good_address_comes_first(void)
 {
@@ -327,6 +368,7 @@ main(void)
     test_reordered_list_still_tries_every_address();
     test_address_in_every_second_answer_is_tried();
     test_new_list_keeps_the_place_in_the_round();
+    test_list_set_during_an_attempt_skips_no_address();
     test_last_good_address_comes_first();
     test_last_good_is_the_address_used();
     test_families_alternate_after_the_last_good();
