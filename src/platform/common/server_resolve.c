@@ -3,8 +3,11 @@
 
 #include "server_resolve.h"
 
-#include <stdio.h>
 #include <string.h>
+
+#ifndef _WIN32
+#  include <arpa/inet.h>
+#endif
 
 int
 mqvpn_server_addrs_from_addrinfo(const struct addrinfo *res, struct sockaddr_storage *out,
@@ -29,16 +32,33 @@ mqvpn_server_resolve(const char *host, uint16_t port, struct sockaddr_storage *o
     /* getaddrinfo answers an empty name with the loopback address */
     if (!host || !host[0] || max < 1) return -1;
 
-    char service[8];
-    snprintf(service, sizeof(service), "%u", (unsigned)port);
+    /* An IP literal never reaches the resolver, which may rewrite one (a
+     * NAT64 network's synthesized IPv6 address for an IPv4 literal). */
+    memset(&out[0], 0, sizeof(out[0]));
+    struct sockaddr_in *sin = (struct sockaddr_in *)&out[0];
+    struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&out[0];
+    if (inet_pton(AF_INET, host, &sin->sin_addr) == 1) {
+        sin->sin_family = AF_INET;
+        sin->sin_port = htons(port);
+        out_len[0] = sizeof(*sin);
+        return 1;
+    }
+    memset(&out[0], 0, sizeof(out[0]));
+    if (inet_pton(AF_INET6, host, &sin6->sin6_addr) == 1) {
+        sin6->sin6_family = AF_INET6;
+        sin6->sin6_port = htons(port);
+        out_len[0] = sizeof(*sin6);
+        return 1;
+    }
 
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_flags = AI_NUMERICSERV;
 
-    int rc = getaddrinfo(host, service, &hints, &res);
+    /* No service: with one, glibc answers the name "*" with the loopback
+     * address. The port is set on each result. */
+    int rc = getaddrinfo(host, NULL, &hints, &res);
     if (rc != 0) {
         if (gai_err) *gai_err = rc;
         return -1;
@@ -46,5 +66,11 @@ mqvpn_server_resolve(const char *host, uint16_t port, struct sockaddr_storage *o
 
     int n = mqvpn_server_addrs_from_addrinfo(res, out, out_len, max);
     freeaddrinfo(res);
+    for (int i = 0; i < n; i++) {
+        if (out[i].ss_family == AF_INET)
+            ((struct sockaddr_in *)&out[i])->sin_port = htons(port);
+        else
+            ((struct sockaddr_in6 *)&out[i])->sin6_port = htons(port);
+    }
     return n > 0 ? n : -1;
 }

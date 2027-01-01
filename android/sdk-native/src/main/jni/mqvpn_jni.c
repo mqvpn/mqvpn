@@ -1043,7 +1043,7 @@ JNI_FN(clientSetServerAddr)(JNIEnv *env, jobject thiz, jlong client, jstring hos
 {
     (void)thiz;
     mqvpn_client_t *c = (mqvpn_client_t *)(intptr_t)client;
-    if (!c) return MQVPN_ERR_INVALID_ARG;
+    if (!c || port < 0 || port > 65535) return MQVPN_ERR_INVALID_ARG;
 
     const char *h = (*env)->GetStringUTFChars(env, host, NULL);
     if (!h) return MQVPN_ERR_NO_MEMORY;

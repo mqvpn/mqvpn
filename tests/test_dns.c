@@ -856,6 +856,10 @@ test_resolve_reports_gai_error(void)
 
     ASSERT_EQ_INT(mqvpn_server_resolve("1.2.3.4", 443, &out, &len, 0, NULL), -1,
                   "no room fails");
+
+    /* glibc answers "*" with a service as if no name was given */
+    ASSERT_EQ_INT(mqvpn_server_resolve("*", 443, &out, &len, 1, &gai), -1,
+                  "the name * is not the loopback address");
 }
 
 static void
