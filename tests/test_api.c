@@ -4283,6 +4283,18 @@ fail_attempt(mqvpn_client_t *c)
     return (int)((due - g_recovery_fake_now_us + 999999) / 1000000);
 }
 
+/* Fails the attempt in progress; returns which of the two paths it sent its
+ * handshake on. */
+static int
+failed_attempt_path(mqvpn_client_t *c, const fake_transport_t *t0,
+                    const fake_transport_t *t1)
+{
+    unsigned s0 = t0->send_calls, s1 = t1->send_calls;
+    fail_attempt(c);
+    ASSERT_EQ((t0->send_calls > s0) != (t1->send_calls > s1), 1);
+    return t1->send_calls > s1;
+}
+
 static void
 start_retry(mqvpn_client_t *c)
 {
@@ -4329,12 +4341,14 @@ TEST(server_addrs_lap_is_one_attempt_per_path)
     ASSERT_EQ(mqvpn_client_set_server_addrs(c, two, 2), MQVPN_OK);
     ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
 
-    static const int want_octet[] = {2, 2, 1, 1}; /* after (path 0, .1) */
+    int seen[2][2] = {{0}};
     for (int i = 0; i < 4; i++) {
-        fail_attempt(c);
-        ASSERT_EQ(dialed_octet(c), want_octet[i]);
+        int octet = dialed_octet(c);
+        seen[failed_attempt_path(c, t, t2)][octet - 1]++;
         start_retry(c);
     }
+    ASSERT_EQ(seen[0][0] == 1 && seen[0][1] == 1 && seen[1][0] == 1 && seen[1][1] == 1,
+              1);
     mqvpn_client_destroy(c);
 }
 
@@ -4352,14 +4366,16 @@ TEST(server_addrs_count_a_closed_path)
     ASSERT_EQ(mqvpn_client_set_server_addrs(c, two, 2), MQVPN_OK);
     ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
 
-    static const int want_octet[] = {2, 2, 1, 1}; /* after (path 0, .1) */
+    int seen[2][2] = {{0}};
     for (int i = 0; i < 4; i++) {
+        int octet = dialed_octet(c);
         if (i % 2 == 0) /* path 1 is not the one dialing */
             ASSERT_EQ(mqvpn_client_test_apply_path_create_permanent_failure(c, h2), 0);
-        fail_attempt(c);
-        ASSERT_EQ(dialed_octet(c), want_octet[i]);
+        seen[failed_attempt_path(c, t, t2)][octet - 1]++;
         start_retry(c);
     }
+    ASSERT_EQ(seen[0][0] == 1 && seen[0][1] == 1 && seen[1][0] == 1 && seen[1][1] == 1,
+              1);
     mqvpn_client_destroy(c);
 }
 
