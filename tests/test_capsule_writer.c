@@ -192,6 +192,7 @@ no_room(void)
     assert(n <= MQVPN_CAPSULE_TX_MAX && n + PAY > MQVPN_CAPSULE_TX_MAX);
     fill(pay, PAY, 3);
     assert(mqvpn_capsule_writer_send(&w, fake_send, &f, TYPE_A, pay, PAY) == -1);
+    /* Flushing after -1 is not a supported order: it shows the queue is intact. */
     assert(mqvpn_capsule_writer_pending(&w) == 1);
 
     assert(mqvpn_capsule_writer_flush(&w, fake_send, &f) == 0); /* still AGAIN */
@@ -266,6 +267,7 @@ more_than_offered_is_error(void)
 typedef struct {
     fake_t f;
     mqvpn_capsule_writer_t *w;
+    size_t at;       /* the write (0 = the first) that runs the notification */
     int free_inside; /* the stream goes away inside the write instead */
     int nested_flush, nested_send;
 } reenter_t;
@@ -274,9 +276,9 @@ static ssize_t
 reenter_send(void *ctx, const uint8_t *data, size_t len)
 {
     reenter_t *r = ctx;
-    int first = r->f.calls == 0;
+    int now = r->f.calls == r->at;
     ssize_t n = fake_send(&r->f, data, len);
-    if (!first) return n;
+    if (!now) return n;
     if (r->free_inside) {
         mqvpn_capsule_writer_free(r->w);
         return n;
@@ -336,6 +338,40 @@ send_reenters_after_full_write(void)
     assert(r.f.calls == 2 && r.f.last_len == nb);
     assert(r.f.log_len == na + nb && memcmp(r.f.log, want, na + nb) == 0);
     assert(w.buf == NULL && w.len == 0 && w.off == 0 && w.sending == 0);
+    free(r.f.log);
+}
+
+/* The notification runs in the second write, when part of A is already out
+ * (off != 0): the nested send moves the queue and the outer flush still
+ * accounts its two bytes against the right ones. */
+static void
+send_reenters_mid_capsule(void)
+{
+    static const ssize_t script[] = {4, 2, ALL};
+    reenter_t r = {.f = {.script = script, .n_script = 3, .log = malloc(LOG_MAX)},
+                   .at = 1,
+                   .nested_flush = -2,
+                   .nested_send = -2};
+    mqvpn_capsule_writer_t w = {0};
+    uint8_t want[64];
+    size_t na = encode(want, TYPE_A, PAY_A, sizeof(PAY_A));
+    size_t nb = encode(want + na, TYPE_B, PAY_B, sizeof(PAY_B));
+    assert(r.f.log);
+    r.w = &w;
+
+    assert(mqvpn_capsule_writer_send(&w, reenter_send, &r, TYPE_A, PAY_A,
+                                     sizeof(PAY_A)) == 0);
+    assert(r.f.calls == 1 && w.off == 4);
+
+    assert(mqvpn_capsule_writer_flush(&w, reenter_send, &r) == 0);
+    assert(r.nested_flush == 0 && r.nested_send == 0);
+    assert(r.f.calls == 2 && r.f.log_len == 6);
+    assert(w.sending == 0 && w.len - w.off == na - 6 + nb);
+
+    assert(mqvpn_capsule_writer_flush(&w, reenter_send, &r) == 0);
+    assert(r.f.calls == 3);
+    assert(r.f.log_len == na + nb && memcmp(r.f.log, want, na + nb) == 0);
+    assert(w.buf == NULL && w.len == 0 && w.off == 0);
     free(r.f.log);
 }
 
@@ -473,6 +509,7 @@ main(void)
     RUN(more_than_offered_is_error);
     RUN(send_reenters);
     RUN(send_reenters_after_full_write);
+    RUN(send_reenters_mid_capsule);
     RUN(freed_inside_send);
     RUN(zero_is_error);
     RUN(flush_empty);

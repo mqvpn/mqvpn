@@ -239,6 +239,63 @@ encode_large_id(void)
     assert(mqvpn_addr_list_equal(&l, &back));
 }
 
+/* 2^62 and up is not a varint: nothing is written. */
+static void
+encode_rejects_non_varint_id(void)
+{
+    mqvpn_addr_list_t l = list_v4();
+    mqvpn_addr_req_t r[2] = {req(1, 4, ZERO), req(0x4000000000000000ULL, 4, ZERO)};
+    uint8_t buf[MQVPN_ADDR_LIST_PAYLOAD_MAX];
+    assert(mqvpn_addr_list_encode(&l, r, 2, buf, sizeof(buf)) == 0);
+    r[1].id = UINT64_MAX;
+    assert(mqvpn_addr_list_encode(&l, r, 2, buf, sizeof(buf)) == 0);
+    assert(mqvpn_addr_request_encode_v4_any(0x4000000000000000ULL, buf, sizeof(buf)) ==
+           0);
+    assert(mqvpn_addr_request_encode_v4_any(UINT64_MAX, buf, sizeof(buf)) == 0);
+    assert(mqvpn_addr_request_encode_v4_any(0, buf, sizeof(buf)) == 0);
+    assert(mqvpn_addr_request_encode_v4_any(0x3fffffffffffffffULL, buf, sizeof(buf)) ==
+           8 + 6);
+}
+
+/* IDs in the 2-byte and 4-byte varint forms survive parse and answer. */
+static void
+request_id_varint_widths(void)
+{
+    const uint8_t pay[] = {0x40, 0x40, 4,    0,    0, 0, 0, 32,         /* ID 64 */
+                           0x80, 0x00, 0x40, 0x00, 4, 0, 0, 0,  0, 32}; /* ID 16384 */
+    mqvpn_addr_list_t l = list_v4();
+    mqvpn_addr_req_t out[2];
+    uint8_t buf[MQVPN_ADDR_LIST_PAYLOAD_MAX];
+    ent_t e[2];
+    int n_out = 0;
+    assert(mqvpn_addr_request_parse(pay, sizeof(pay), out,
+                                    MQVPN_ADDR_REQ_MAX_ENTRIES(sizeof(pay)),
+                                    &n_out) == 0);
+    assert(n_out == 2 && out[0].id == 64 && out[1].id == 16384);
+
+    size_t n = mqvpn_addr_list_encode(&l, out, 2, buf, sizeof(buf));
+    assert(n == sizeof(pay));
+    assert(memcmp(buf, pay, 2) == 0 && memcmp(buf + 8, pay + 8, 4) == 0);
+    assert(split(buf, n, e, 2) == 2);
+    assert(ent_is(&e[0], 64, 4, HOST4, 32));
+    assert(ent_is(&e[1], 16384, 4, ZERO, 32));
+}
+
+/* An IPv6 request naming the host gets it, ahead of an earlier "any". */
+static void
+encode_v6_exact_match(void)
+{
+    mqvpn_addr_list_t l = list_dual();
+    mqvpn_addr_req_t r[2] = {req(1, 6, ZERO), req(2, 6, HOST6)};
+    uint8_t buf[MQVPN_ADDR_LIST_PAYLOAD_MAX];
+    ent_t e[3];
+    size_t n = mqvpn_addr_list_encode(&l, r, 2, buf, sizeof(buf));
+    assert(split(buf, n, e, 3) == 3);
+    assert(ent_is(&e[0], 1, 6, ZERO, 128));
+    assert(ent_is(&e[1], 2, 6, HOST6, 128));
+    assert(ent_is(&e[2], 0, 4, HOST4, 32));
+}
+
 static void
 encode_capacity(void)
 {
@@ -433,6 +490,12 @@ src_allowed(void)
     l.lan[0] = (mqvpn_lan_prefix_t){{0, 0, 0, 0}, 0};
     assert(mqvpn_addr_list_src_allowed_v4(&l, out));
     assert(mqvpn_addr_list_src_allowed_v4(&l, hi));
+
+    /* A prefix no decoder produces matches nothing (and shifts nothing). */
+    l.lan[0] = (mqvpn_lan_prefix_t){{192, 168, 100, 0}, 33};
+    assert(!mqvpn_addr_list_src_allowed_v4(&l, lo));
+    l.lan[0].prefix = 255;
+    assert(!mqvpn_addr_list_src_allowed_v4(&l, lo));
 }
 
 static void
@@ -564,6 +627,9 @@ main(void)
     RUN(encode_second_any_denied);
     RUN(encode_v6_request_without_v6);
     RUN(encode_large_id);
+    RUN(encode_rejects_non_varint_id);
+    RUN(request_id_varint_widths);
+    RUN(encode_v6_exact_match);
     RUN(encode_capacity);
     RUN(decode_roundtrip);
     RUN(decode_any_order);

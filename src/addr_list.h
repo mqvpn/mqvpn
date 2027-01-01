@@ -56,10 +56,13 @@ int mqvpn_addr_list_header_value_ok(const void *value, size_t value_len);
  *     the list's host goes to the first request whose address equals the
  *     host, else to the first request with the all-zero address; every other
  *     request of that family, and every request of a family the list lacks,
- *     gets the denial (all-zero address, maximum prefix length).
+ *     gets the denial (all-zero address, maximum prefix length). The requested
+ *     prefix length is not matched: the answer carries the assigned /32 or
+ *     /128 (RFC 9484 §4.7.2).
  *  2. with ID 0: the IPv4 host if no request received it, the IPv6 host
  *     likewise, then every LAN in list order.
- * Returns the length, 0 if it does not fit in cap. */
+ * Returns the length, 0 if it does not fit in cap or a request ID is not a
+ * varint (2^62 or more). */
 size_t mqvpn_addr_list_encode(const mqvpn_addr_list_t *l, const mqvpn_addr_req_t *reqs,
                               int n_reqs, uint8_t *buf, size_t cap);
 
@@ -79,7 +82,8 @@ int mqvpn_addr_list_src_allowed_v4(const mqvpn_addr_list_t *l, const uint8_t src
  * max entries and the caller passes MQVPN_ADDR_REQ_MAX_ENTRIES(len), so a
  * well-formed payload always fits. Returns 0, or MQVPN_ADDR_REQ_MALFORMED on:
  * no entry, an ID of 0, an IP version other than 4 or 6, a prefix longer than
- * the address, host bits set, a truncated entry, more than max entries.
+ * the address, host bits set, a truncated entry, more than max entries; out[]
+ * is then undefined.
  * Not reusing a request ID is the sender's rule (RFC 9484 §4.7.2); the
  * receiver does not track IDs, in one capsule or across capsules, and answers
  * every entry. */
@@ -88,7 +92,7 @@ int mqvpn_addr_request_parse(const uint8_t *payload, size_t len, mqvpn_addr_req_
                              int max, int *n_out);
 
 /* ADDRESS_REQUEST payload with one entry: id, IPv4, 0.0.0.0, prefix 32.
- * Returns the length, 0 if it does not fit. */
+ * Returns the length, 0 if it does not fit or id is 0 or not a varint. */
 size_t mqvpn_addr_request_encode_v4_any(uint64_t id, uint8_t *buf, size_t cap);
 
 /* ROUTE_ADVERTISEMENT payload: all of IPv4, then all of IPv6 when has_v6,

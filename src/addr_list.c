@@ -44,6 +44,7 @@ put_entry(uint8_t *p, size_t cap, uint64_t id, uint8_t ip_ver, const uint8_t *ad
           uint8_t prefix)
 {
     const size_t alen = addr_len(ip_ver);
+    if (id >> 62) return 0; /* not a varint */
     if (id != 0) {
         size_t n = 0;
         if (xqc_h3_ext_connectip_build_address_request(p, cap, &n, id, ip_ver, addr,
@@ -182,6 +183,7 @@ mqvpn_addr_list_src_allowed_v4(const mqvpn_addr_list_t *l, const uint8_t src[4])
     if (l->has_v4 && memcmp(l->v4, src, 4) == 0) return 1;
     for (int i = 0; i < l->n_lan; i++) {
         const uint8_t prefix = l->lan[i].prefix;
+        if (prefix > 32) continue; /* a hand-built list: the shift below is undefined */
         const uint32_t mask = prefix ? 0xFFFFFFFFu << (32 - prefix) : 0;
         if (((be32(src) ^ be32(l->lan[i].addr)) & mask) == 0) return 1;
     }
@@ -216,11 +218,7 @@ mqvpn_addr_request_parse(const uint8_t *payload, size_t len, mqvpn_addr_req_t *o
 size_t
 mqvpn_addr_request_encode_v4_any(uint64_t id, uint8_t *buf, size_t cap)
 {
-    size_t n = 0;
-    if (xqc_h3_ext_connectip_build_address_request(buf, cap, &n, id, 4, ZERO_ADDR, 32) !=
-        XQC_OK)
-        return 0;
-    return n;
+    return id ? put_entry(buf, cap, id, 4, ZERO_ADDR, 32) : 0;
 }
 
 /* Write the range that covers every address of one IP version, any protocol. */

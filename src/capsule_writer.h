@@ -42,7 +42,9 @@ typedef struct {
  * move the bytes the send function was given. After -1 from send or flush the only
  * valid call is mqvpn_capsule_writer_free. */
 
-/* Drop what is queued and release the buffer; call when the stream goes away. */
+/* Drop what is queued and release the buffer; call when the stream goes away.
+ * It may be called from inside the send function: the outer call then returns
+ * 0, and the struct itself must outlive that call. */
 void mqvpn_capsule_writer_free(mqvpn_capsule_writer_t *w);
 
 /* Encode one capsule behind whatever is still queued and try to send.
