@@ -2352,10 +2352,16 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
          * failure the lane stays off (RAW). */
         if (!conn->lwip_ctx && c->config.hybrid.enabled &&
             c->config.hybrid.tcp_mode != MQVPN_HYBRID_TCP_RAW) {
-            conn->lwip_ctx = mqvpn_lwip_ctx_new(cli_lwip_clock_wrapper, c,
-                                                cli_lwip_output_wrapper, c, tun_mtu);
-            if (!conn->lwip_ctx)
-                LOG_W(c, "lwIP ctx create failed; TCP lane disabled (RAW fallback)");
+            /* A connection with LANs forwards other hosts' TCP: no lane. */
+            if (conn->addr_list_agreed && conn->addr_list.n_lan > 0) {
+                LOG_I(c,
+                      "this connection carries LAN prefixes; TCP is sent unterminated");
+            } else {
+                conn->lwip_ctx = mqvpn_lwip_ctx_new(cli_lwip_clock_wrapper, c,
+                                                    cli_lwip_output_wrapper, c, tun_mtu);
+                if (!conn->lwip_ctx)
+                    LOG_W(c, "lwIP ctx create failed; TCP lane disabled (RAW fallback)");
+            }
         }
         /* tcp_lane exists only with lwip_ctx (see the field); seeded like the
          * reorder engines, clock ^ conn_id. */
@@ -3937,7 +3943,9 @@ tun_validate_src(mqvpn_client_t *c, cli_conn_t *conn, const uint8_t *pkt, size_t
                  uint8_t ip_ver)
 {
     if (ip_ver == 4) {
-        if (conn->addr_assigned && memcmp(pkt + 12, conn->assigned_ip, 4) != 0) {
+        if (conn->addr_assigned && memcmp(pkt + 12, conn->assigned_ip, 4) != 0 &&
+            !(conn->addr_list_agreed &&
+              mqvpn_addr_list_src_allowed_v4(&conn->addr_list, pkt + 12))) {
             LOG_D(c, "tun drop: IPv4 src mismatch (len=%zu)", len);
             return TUN_INGRESS_DROP; /* silently drop: src mismatch */
         }
