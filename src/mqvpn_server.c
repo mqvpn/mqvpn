@@ -44,6 +44,7 @@
 
 #include "addr_pool.h"
 #include "auth.h"
+#include "capsule_reader.h"
 #include "dedup_rx.h"
 #include "dgram_ctx.h"
 #include "dgram_frame.h"
@@ -57,10 +58,6 @@
 #ifdef MQVPN_HYBRID_TCP_EGRESS_ENABLED
 #  include "hybrid/tcp_egress.h"
 #endif
-
-/* ─── Constants ─── */
-
-#define MAX_CAPSULE_BUF 65536
 
 /* ─── Forward declarations ─── */
 
@@ -144,10 +141,7 @@ struct svr_stream_s {
     xqc_h3_request_t *h3_request;
     svr_stream_role_t role;
     int header_sent;
-    uint8_t *capsule_buf;
-    size_t capsule_len;
-    size_t capsule_cap;
-    uint64_t capsule_skip; /* bytes left of a capsule the server does not handle */
+    mqvpn_capsule_reader_t capsules;
 
 #ifdef MQVPN_HYBRID_TCP_EGRESS_ENABLED
     /* Egress flow state (svr_tcp_egress_flow_t *, opaque here). It lives
@@ -1282,7 +1276,7 @@ cb_request_close(xqc_h3_request_t *h3_request, void *strm_user_data)
             svr_tcp_egress_flow_destroy(stream->conn->server, stream->tcp_egress_flow);
         }
 #endif
-        free(stream->capsule_buf);
+        mqvpn_capsule_reader_free(&stream->capsules);
         free(stream);
     }
     return 0;
@@ -1742,138 +1736,78 @@ svr_copy_transport_ops(mqvpn_server_transport_ops_t *dst,
 #undef SVR_OPS_HAS
 }
 
-/* QUIC varint (RFC 9000 Section 16). Returns its size, 0 if incomplete. */
-static size_t
-svr_read_varint(const uint8_t *p, size_t len, uint64_t *v)
+typedef struct {
+    mqvpn_server_t *s;
+    svr_stream_t *stream;
+    xqc_h3_request_t *h3_request;
+} svr_capsule_ctx_t;
+
+static int
+svr_on_capsule(void *ctx, uint64_t type, const uint8_t *cap_payload, size_t cap_len)
 {
-    if (len == 0) return 0;
-    size_t size = (size_t)1 << (p[0] >> 6);
-    if (len < size) return 0;
-    *v = p[0] & 0x3f;
-    for (size_t i = 1; i < size; i++)
-        *v = *v << 8 | p[i];
-    return size;
+    svr_capsule_ctx_t *x = ctx;
+    mqvpn_server_t *s = x->s;
+    svr_stream_t *stream = x->stream;
+    (void)type; /* ADDRESS_REQUEST is the only one handled */
+
+    if (stream->conn && stream->conn->tunnel_established) {
+        uint64_t req_id;
+        uint8_t ip_ver, ip_addr[16], prefix;
+        size_t ip_len = 16, aa_consumed;
+        xqc_int_t xr = xqc_h3_ext_connectip_parse_address_assign(
+            cap_payload, cap_len, &req_id, &ip_ver, ip_addr, &ip_len, &prefix,
+            &aa_consumed);
+        if (xr == XQC_OK && req_id != 0) {
+            LOG_I(s, "ADDRESS_REQUEST: req_id=%" PRIu64 " ipv%d", req_id, ip_ver);
+            uint8_t resp_payload[64];
+            size_t resp_written = 0;
+            uint8_t resp_ip[4];
+            memcpy(resp_ip, &stream->conn->assigned_ip.s_addr, 4);
+            xqc_h3_ext_connectip_build_address_request(resp_payload, sizeof(resp_payload),
+                                                       &resp_written, req_id, 4, resp_ip,
+                                                       32);
+            uint8_t cap_buf[128];
+            size_t cap_w = 0;
+            xqc_h3_ext_capsule_encode(cap_buf, sizeof(cap_buf), &cap_w,
+                                      XQC_H3_CAPSULE_ADDRESS_ASSIGN, resp_payload,
+                                      resp_written);
+            xqc_h3_request_send_body(x->h3_request, cap_buf, cap_w, 0);
+        }
+    }
+    return 0;
 }
 
-/* Encoded size of the capsule at `p` if its header is complete and the server
- * does not handle its type, else 0. */
-static uint64_t
-svr_unhandled_capsule_size(const uint8_t *p, size_t len)
-{
-    uint64_t type, payload_len;
-    size_t type_size = svr_read_varint(p, len, &type);
-    if (type_size == 0 || type == XQC_H3_CAPSULE_ADDRESS_REQUEST) return 0;
-    size_t len_size = svr_read_varint(p + type_size, len - type_size, &payload_len);
-    if (len_size == 0) return 0;
-    return type_size + len_size + payload_len;
-}
+static const uint64_t svr_capsule_types[] = {XQC_H3_CAPSULE_ADDRESS_REQUEST};
+static const mqvpn_capsule_handler_t svr_capsule_handler = {
+    .types = svr_capsule_types,
+    .n_types = sizeof(svr_capsule_types) / sizeof(svr_capsule_types[0]),
+    .on_capsule = svr_on_capsule,
+};
 
 /* CONNECT-IP stream body: capsule reassembly + ADDRESS_REQUEST handling. */
 static int
 svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
                        xqc_h3_request_t *h3_request)
 {
+    svr_capsule_ctx_t ctx = {.s = s, .stream = stream, .h3_request = h3_request};
     unsigned char fin = 0;
     unsigned char buf[4096];
     ssize_t n;
-    do {
-        /* Never 0: a buffer still full after decoding fails below. */
-        size_t room = MAX_CAPSULE_BUF - stream->capsule_len;
-        n = xqc_h3_request_recv_body(h3_request, buf,
-                                     room < sizeof(buf) ? room : sizeof(buf), &fin);
-        if (n <= 0) break;
-
-        if (stream->capsule_skip > 0) {
-            size_t skip = stream->capsule_skip < (uint64_t)n
-                              ? (size_t)stream->capsule_skip
-                              : (size_t)n;
-            stream->capsule_skip -= skip;
-            n -= (ssize_t)skip;
-            if (n == 0) continue;
-            memmove(buf, buf + skip, (size_t)n);
-        }
-
-        size_t need = stream->capsule_len + (size_t)n;
-        if (need > stream->capsule_cap) {
-            size_t new_cap = stream->capsule_cap ? stream->capsule_cap * 2 : 4096;
-            while (new_cap < need) {
-                if (new_cap > SIZE_MAX / 2) {
-                    new_cap = need;
-                    break;
-                }
-                new_cap *= 2;
-            }
-            uint8_t *nb = realloc(stream->capsule_buf, new_cap);
-            if (!nb) {
-                LOG_E(s, "server capsule buffer allocation failed, closing connection");
-                return -1;
-            }
-            stream->capsule_buf = nb;
-            stream->capsule_cap = new_cap;
-        }
-        memcpy(stream->capsule_buf + stream->capsule_len, buf, (size_t)n);
-        stream->capsule_len += (size_t)n;
-
-        while (stream->capsule_len > 0) {
-            uint64_t cap_type;
-            const uint8_t *cap_payload;
-            size_t cap_len, consumed;
-            xqc_int_t xr =
-                xqc_h3_ext_capsule_decode(stream->capsule_buf, stream->capsule_len,
-                                          &cap_type, &cap_payload, &cap_len, &consumed);
-            if (xr != XQC_OK) {
-                /* Incomplete. An unknown type is skipped whatever its length
-                 * (RFC 9297 Section 3.2), so do not buffer it. */
-                uint64_t size =
-                    svr_unhandled_capsule_size(stream->capsule_buf, stream->capsule_len);
-                if (size > 0) {
-                    stream->capsule_skip = size - stream->capsule_len;
-                    stream->capsule_len = 0;
-                }
-                break;
-            }
-
-            if (cap_type == XQC_H3_CAPSULE_ADDRESS_REQUEST && stream->conn &&
-                stream->conn->tunnel_established) {
-                uint64_t req_id;
-                uint8_t ip_ver, ip_addr[16], prefix;
-                size_t ip_len = 16, aa_consumed;
-                xr = xqc_h3_ext_connectip_parse_address_assign(
-                    cap_payload, cap_len, &req_id, &ip_ver, ip_addr, &ip_len, &prefix,
-                    &aa_consumed);
-                if (xr == XQC_OK && req_id != 0) {
-                    LOG_I(s, "ADDRESS_REQUEST: req_id=%" PRIu64 " ipv%d", req_id, ip_ver);
-                    uint8_t resp_payload[64];
-                    size_t resp_written = 0;
-                    uint8_t resp_ip[4];
-                    memcpy(resp_ip, &stream->conn->assigned_ip.s_addr, 4);
-                    xqc_h3_ext_connectip_build_address_request(
-                        resp_payload, sizeof(resp_payload), &resp_written, req_id, 4,
-                        resp_ip, 32);
-                    uint8_t cap_buf[128];
-                    size_t cap_w = 0;
-                    xqc_h3_ext_capsule_encode(cap_buf, sizeof(cap_buf), &cap_w,
-                                              XQC_H3_CAPSULE_ADDRESS_ASSIGN, resp_payload,
-                                              resp_written);
-                    xqc_h3_request_send_body(h3_request, cap_buf, cap_w, 0);
-                }
-            }
-
-            if (consumed < stream->capsule_len)
-                memmove(stream->capsule_buf, stream->capsule_buf + consumed,
-                        stream->capsule_len - consumed);
-            stream->capsule_len -= consumed;
-        }
-
-        if (stream->capsule_len == MAX_CAPSULE_BUF) {
+    while ((n = xqc_h3_request_recv_body(h3_request, buf, sizeof(buf), &fin)) > 0) {
+        switch (mqvpn_capsule_reader_feed(&stream->capsules, &svr_capsule_handler, &ctx,
+                                          buf, (size_t)n)) {
+        case MQVPN_CAPSULE_OK: break;
+        case MQVPN_CAPSULE_NOMEM:
+            LOG_E(s, "server capsule buffer allocation failed, closing connection");
+            return -1;
+        default:
             /* An incomplete capsule fills the buffer. Dropping bytes would lose
              * the capsule framing for good, so fail the connection: xquic closes
              * it on a negative return. */
             LOG_E(s, "server capsule buffer overflow, closing connection");
             return -1;
         }
-    } while (1);
-
+    }
     return 0;
 }
 

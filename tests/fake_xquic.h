@@ -54,6 +54,9 @@ void fake_xqc_fire_handshake_finished(void);
 void fake_xqc_fire_ready_to_create_path(void);
 /* read notify: header 200 + ADDRESS_ASSIGN body + fin */
 void fake_xqc_fire_tunnel_response(void);
+/* The next tunnel response body starts with a capsule of a type the client
+ * does not handle, over as many reads as it takes. */
+void fake_xqc_script_unknown_capsule(uint32_t payload_len);
 /* stream close notifies, then h3_conn_close_notify */
 void fake_xqc_fire_peer_close(void);
 void fake_xqc_fire_path_removed(uint64_t id);

@@ -28,7 +28,7 @@
  *     xqc_h3_request_send_body  xqc_h3_request_recv_headers
  *     xqc_h3_request_recv_body  xqc_h3_stream_id
  *   real libxquic (pure functions of their arguments):
- *     xqc_engine_get_default_config  xqc_h3_ext_capsule_decode
+ *     xqc_engine_get_default_config
  *     xqc_h3_ext_connectip_parse_address_assign
  *     xqc_h3_ext_connectip_validate_route_advertisement
  *     xqc_h3_ext_masque_udp_mss  xqc_h3_ext_masque_unframe_udp

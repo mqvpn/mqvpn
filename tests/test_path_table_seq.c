@@ -945,6 +945,19 @@ seq_bootstrap_backup_mark_standby_fails(void)
     bootstrap_backup_marked_standby(0);
 }
 
+/* RFC 9297 §3.2: a capsule of a type the client does not handle is dropped
+ * whatever its size, so a large one before ADDRESS_ASSIGN does not fail the
+ * tunnel. */
+static void
+seq_large_unknown_capsule_skipped(void)
+{
+    mqvpn_client_t *c = start_client(MQVPN_SCHED_WLB, 1, NULL);
+    fake_xqc_script_unknown_capsule(3 * 65536);
+    bring_up(c);
+    mqvpn_client_destroy(c);
+    g_c = NULL;
+}
+
 int
 main(void)
 {
@@ -977,6 +990,7 @@ main(void)
          seq_path_id_watchdog_retries_both_passes},
         {"seq_path_id_watchdog_pending_refusal_skips_waiting",
          seq_path_id_watchdog_pending_refusal_skips_waiting},
+        {"seq_large_unknown_capsule_skipped", seq_large_unknown_capsule_skipped},
     };
     for (size_t i = 0; i < sizeof(seqs) / sizeof(seqs[0]); i++) {
         seqs[i].fn();

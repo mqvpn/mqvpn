@@ -6,7 +6,7 @@
  * capsule buffer overflowing.
  *
  * The server reassembles capsules from the CONNECT-IP request body in a
- * per-stream buffer bounded by MAX_CAPSULE_BUF. When a buffered incomplete
+ * per-stream buffer bounded by MQVPN_CAPSULE_MAX. When a buffered incomplete
  * capsule plus the next read would exceed that bound, svr_connect_ip_on_body
  * used to drop the chunk and return 0. The capsule framing is lost at that
  * point and cannot resynchronise, so the tunnel's control stream was dead
@@ -17,11 +17,11 @@
  * it with a raw xquic H3 client (the same plumbing as
  * test_server_double_connectip.c). After the tunnel is established, the
  * client sends:
- *   1. a capsule longer than MAX_CAPSULE_BUF of a type the server does not
- *      know, an ADDRESS_REQUEST that exactly fills MAX_CAPSULE_BUF and two
+ *   1. a capsule longer than MQVPN_CAPSULE_MAX of a type the server does not
+ *      know, an ADDRESS_REQUEST that exactly fills MQVPN_CAPSULE_MAX and two
  *      short ones: the first is skipped and the others fit, so the last
  *      request must be answered;
- *   2. an ADDRESS_REQUEST longer than MAX_CAPSULE_BUF, never completed: the connection
+ *   2. an ADDRESS_REQUEST longer than MQVPN_CAPSULE_MAX, never completed: the connection
  *      must be closed and the session released.
  *
  * No root, no TUN device: two loopback UDP sockets only.

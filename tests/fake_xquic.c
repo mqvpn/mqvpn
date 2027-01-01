@@ -73,6 +73,10 @@ static struct {
     uint64_t script_create_id;
     int script_close_path;   /* -1 unscripted, else ok */
     int script_mark_standby; /* -1 unscripted, else ok */
+
+    unsigned char unknown_hdr[5]; /* of the scripted unknown capsule */
+    uint64_t unknown_left;        /* its bytes still to read before the body */
+    uint64_t unknown_sent;
 } F;
 
 static struct xqc_engine_s fake_engine;
@@ -629,6 +633,18 @@ xqc_h3_request_recv_headers(xqc_h3_request_t *h3_request, uint8_t *fin)
     return &hdrs;
 }
 
+void
+fake_xqc_script_unknown_capsule(uint32_t payload_len)
+{
+    /* type 0x17 (reserved), 4-byte length varint, zero payload */
+    const unsigned char hdr[5] = {0x17, 0x80 | (uint8_t)(payload_len >> 24),
+                                  (uint8_t)(payload_len >> 16),
+                                  (uint8_t)(payload_len >> 8), (uint8_t)payload_len};
+    memcpy(F.unknown_hdr, hdr, sizeof(hdr));
+    F.unknown_left = sizeof(hdr) + (uint64_t)payload_len;
+    F.unknown_sent = 0;
+}
+
 /* One ADDRESS_ASSIGN capsule (RFC 9484 §4.7.1): request id 0, IPv4
  * 10.0.0.2/32 as the server sends it, with fin. */
 ssize_t
@@ -636,6 +652,15 @@ xqc_h3_request_recv_body(xqc_h3_request_t *h3_request, unsigned char *recv_buf,
                          size_t recv_buf_size, uint8_t *fin)
 {
     (void)h3_request;
+    if (F.unknown_left > 0) {
+        size_t n =
+            F.unknown_left < recv_buf_size ? (size_t)F.unknown_left : recv_buf_size;
+        for (size_t i = 0; i < n; i++, F.unknown_sent++)
+            recv_buf[i] = F.unknown_sent < 5 ? F.unknown_hdr[F.unknown_sent] : 0;
+        F.unknown_left -= n;
+        *fin = 0;
+        return (ssize_t)n;
+    }
     static const unsigned char body[] = {
         XQC_H3_CAPSULE_ADDRESS_ASSIGN, 7, 0, 4, 10, 0, 0, 2, 32};
     assert(recv_buf_size >= sizeof(body));

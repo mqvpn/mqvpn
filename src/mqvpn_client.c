@@ -42,6 +42,7 @@
 #include <xquic/xquic.h>
 #include <xquic/xqc_http3.h>
 
+#include "capsule_reader.h"
 #include "dgram_ctx.h"
 #include "dgram_frame.h"
 #include "flow_sched.h"
@@ -64,7 +65,6 @@
 
 /* ─── Constants ─── */
 
-#define MAX_CAPSULE_BUF           65536
 #define RECONNECT_BACKOFF_MAX_SEC 60
 /* Force-close the QUIC handshake if it doesn't progress past CONNECTING within
  * this window, so a dead first-listed path triggers reconnect (and primary_path_idx
@@ -186,9 +186,7 @@ struct cli_stream_s {
     cli_conn_t *conn;
     xqc_h3_request_t *h3_request;
     cli_stream_role_t role;
-    uint8_t *capsule_buf;
-    size_t capsule_len;
-    size_t capsule_cap;
+    mqvpn_capsule_reader_t capsules;
 };
 
 /* ─── Client handle (opaque mqvpn_client_t) ─── */
@@ -1734,31 +1732,6 @@ cli_tcp_lane_h3_close(void *h3_request)
 
 /* ─── Capsule parsing ─── */
 
-static int
-stream_append_capsules(cli_stream_t *s, const uint8_t *buf, size_t len)
-{
-    if (len == 0) return 0;
-    size_t need = s->capsule_len + len;
-    if (need > MAX_CAPSULE_BUF) return -1;
-    if (need > s->capsule_cap) {
-        size_t cap = s->capsule_cap ? s->capsule_cap * 2 : 4096;
-        while (cap < need) {
-            if (cap > SIZE_MAX / 2) {
-                cap = need;
-                break;
-            }
-            cap *= 2;
-        }
-        uint8_t *nb = realloc(s->capsule_buf, cap);
-        if (!nb) return -1;
-        s->capsule_buf = nb;
-        s->capsule_cap = cap;
-    }
-    memcpy(s->capsule_buf + s->capsule_len, buf, len);
-    s->capsule_len += len;
-    return 0;
-}
-
 /* Whether an ADDRESS_ASSIGN capsule payload is well formed (RFC 9484
  * §4.7.1): every Assigned Address parses to the end of the payload and has a
  * well-formed prefix (the platforms size the TUN netmask from it). 0 if well
@@ -1781,78 +1754,70 @@ mqvpn_address_assign_validate(const uint8_t *payload, size_t len)
     return 0;
 }
 
-/* Returns -1 on a malformed capsule (RFC 9484 §4.7.1 and §4.7.3); the caller
- * fails the connection. */
+/* One capsule of a handled type. Returns -1 on a malformed one (RFC 9484
+ * §4.7.1 and §4.7.3); the caller fails the connection. */
 static int
-process_capsules(cli_stream_t *stream)
+cli_on_capsule(void *ctx, uint64_t cap_type, const uint8_t *payload, size_t cap_len)
 {
-    cli_conn_t *conn = stream->conn;
+    cli_conn_t *conn = ((cli_stream_t *)ctx)->conn;
     mqvpn_client_t *c = conn->client;
+    xqc_int_t xret;
 
-    while (stream->capsule_len > 0) {
-        uint64_t cap_type;
-        const uint8_t *payload;
-        size_t cap_len, consumed;
-
-        xqc_int_t xret =
-            xqc_h3_ext_capsule_decode(stream->capsule_buf, stream->capsule_len, &cap_type,
-                                      &payload, &cap_len, &consumed);
-        if (xret != XQC_OK) break;
-
-        if (cap_type == XQC_H3_CAPSULE_ADDRESS_ASSIGN) {
-            if (mqvpn_address_assign_validate(payload, cap_len) != 0) {
-                LOG_E(c, "ADDRESS_ASSIGN validation failed");
-                return -1;
-            }
-            const uint8_t *ap = payload;
-            size_t aremain = cap_len;
-            while (aremain > 0) {
-                uint64_t req_id;
-                uint8_t ip_ver, ip_addr[16], prefix;
-                size_t ip_len = 16, aa_consumed;
-                xret = xqc_h3_ext_connectip_parse_address_assign(
-                    ap, aremain, &req_id, &ip_ver, ip_addr, &ip_len, &prefix,
-                    &aa_consumed);
-                if (xret != XQC_OK) break;
-
-                if (ip_ver == 4 && !conn->addr_assigned) {
-                    memcpy(conn->assigned_ip, ip_addr, 4);
-                    conn->assigned_prefix = prefix;
-                    conn->addr_assigned = 1;
-                    memcpy(c->assigned_ip, ip_addr, 4);
-                    c->assigned_prefix = prefix;
-                    LOG_I(c, "ADDRESS_ASSIGN: IPv4 %d.%d.%d.%d/%d", ip_addr[0],
-                          ip_addr[1], ip_addr[2], ip_addr[3], prefix);
-                } else if (ip_ver == 6 && !conn->addr6_assigned) {
-                    memcpy(conn->assigned_ip6, ip_addr, 16);
-                    conn->assigned_prefix6 = prefix;
-                    conn->addr6_assigned = 1;
-                    memcpy(c->assigned_ip6, ip_addr, 16);
-                    c->assigned_prefix6 = prefix;
-                    c->has_v6 = 1;
-                    char v6s[INET6_ADDRSTRLEN];
-                    inet_ntop(AF_INET6, ip_addr, v6s, sizeof(v6s));
-                    LOG_I(c, "ADDRESS_ASSIGN: IPv6 %s/%d", v6s, prefix);
-                }
-                ap += aa_consumed;
-                aremain -= aa_consumed;
-            }
-        } else if (cap_type == XQC_H3_CAPSULE_ROUTE_ADVERTISEMENT) {
-            xret = xqc_h3_ext_connectip_validate_route_advertisement(payload, cap_len);
-            if (xret != XQC_OK) {
-                LOG_E(c, "ROUTE_ADVERTISEMENT validation failed");
-                return -1;
-            }
-            /* routes are validated, not used */
+    if (cap_type == XQC_H3_CAPSULE_ADDRESS_ASSIGN) {
+        if (mqvpn_address_assign_validate(payload, cap_len) != 0) {
+            LOG_E(c, "ADDRESS_ASSIGN validation failed");
+            return -1;
         }
+        const uint8_t *ap = payload;
+        size_t aremain = cap_len;
+        while (aremain > 0) {
+            uint64_t req_id;
+            uint8_t ip_ver, ip_addr[16], prefix;
+            size_t ip_len = 16, aa_consumed;
+            xret = xqc_h3_ext_connectip_parse_address_assign(
+                ap, aremain, &req_id, &ip_ver, ip_addr, &ip_len, &prefix, &aa_consumed);
+            if (xret != XQC_OK) break;
 
-        if (consumed < stream->capsule_len)
-            memmove(stream->capsule_buf, stream->capsule_buf + consumed,
-                    stream->capsule_len - consumed);
-        stream->capsule_len -= consumed;
+            if (ip_ver == 4 && !conn->addr_assigned) {
+                memcpy(conn->assigned_ip, ip_addr, 4);
+                conn->assigned_prefix = prefix;
+                conn->addr_assigned = 1;
+                memcpy(c->assigned_ip, ip_addr, 4);
+                c->assigned_prefix = prefix;
+                LOG_I(c, "ADDRESS_ASSIGN: IPv4 %d.%d.%d.%d/%d", ip_addr[0], ip_addr[1],
+                      ip_addr[2], ip_addr[3], prefix);
+            } else if (ip_ver == 6 && !conn->addr6_assigned) {
+                memcpy(conn->assigned_ip6, ip_addr, 16);
+                conn->assigned_prefix6 = prefix;
+                conn->addr6_assigned = 1;
+                memcpy(c->assigned_ip6, ip_addr, 16);
+                c->assigned_prefix6 = prefix;
+                c->has_v6 = 1;
+                char v6s[INET6_ADDRSTRLEN];
+                inet_ntop(AF_INET6, ip_addr, v6s, sizeof(v6s));
+                LOG_I(c, "ADDRESS_ASSIGN: IPv6 %s/%d", v6s, prefix);
+            }
+            ap += aa_consumed;
+            aremain -= aa_consumed;
+        }
+    } else if (cap_type == XQC_H3_CAPSULE_ROUTE_ADVERTISEMENT) {
+        xret = xqc_h3_ext_connectip_validate_route_advertisement(payload, cap_len);
+        if (xret != XQC_OK) {
+            LOG_E(c, "ROUTE_ADVERTISEMENT validation failed");
+            return -1;
+        }
+        /* routes are validated, not used */
     }
     return 0;
 }
+
+static const uint64_t cli_capsule_types[] = {XQC_H3_CAPSULE_ADDRESS_ASSIGN,
+                                             XQC_H3_CAPSULE_ROUTE_ADVERTISEMENT};
+static const mqvpn_capsule_handler_t cli_capsule_handler = {
+    .types = cli_capsule_types,
+    .n_types = sizeof(cli_capsule_types) / sizeof(cli_capsule_types[0]),
+    .on_capsule = cli_on_capsule,
+};
 
 /* ─── H3 request callbacks ─── */
 
@@ -1905,7 +1870,7 @@ cb_request_close(xqc_h3_request_t *h3_request, void *user_data)
             mqvpn_tcp_lane_on_h3_closing(stream->conn->tcp_lane, stream);
         }
 #endif
-        free(stream->capsule_buf);
+        mqvpn_capsule_reader_free(&stream->capsules);
         free(stream);
     }
     return 0;
@@ -2133,8 +2098,10 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
     do {
         n = xqc_h3_request_recv_body(h3_request, buf, sizeof(buf), &fin);
         if (n <= 0) break;
-        if (stream_append_capsules(stream, buf, (size_t)n) < 0) return -1;
-        if (process_capsules(stream) < 0) {
+        mqvpn_capsule_status_t st = mqvpn_capsule_reader_feed(
+            &stream->capsules, &cli_capsule_handler, stream, buf, (size_t)n);
+        if (st == MQVPN_CAPSULE_TOO_LARGE || st == MQVPN_CAPSULE_NOMEM) return -1;
+        if (st == MQVPN_CAPSULE_REJECTED) {
             /* A malformed message is a stream error (RFC 9297 §3.3), and the
              * tunnel is this stream: fail the connection, which reconnects
              * or stops like any other close. */
