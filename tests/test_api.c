@@ -4240,6 +4240,203 @@ TEST(handshake_timeout_flag)
     mqvpn_client_destroy(c);
 }
 
+/* ── Server address list (mqvpn_client_set_server_addrs) ── */
+
+static struct sockaddr_storage
+loopback_ss(uint8_t last_octet)
+{
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+    struct sockaddr_in *sin = (struct sockaddr_in *)&ss;
+    sin->sin_family = AF_INET;
+    sin->sin_port = htons(1);
+    sin->sin_addr.s_addr = htonl(0x7f000000u | last_octet);
+    return ss;
+}
+
+/* last octet of the address the client dials */
+static int
+dialed_octet(const mqvpn_client_t *c)
+{
+    struct sockaddr_storage ss;
+    socklen_t len = 0;
+    ASSERT_EQ(mqvpn_client_get_server_addr(c, &ss, &len), MQVPN_OK);
+    ASSERT_EQ(len, (socklen_t)sizeof(struct sockaddr_in));
+    return (int)(ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr) & 0xff);
+}
+
+/* CONNECTING -> the handshake stalls -> RECONNECTING with the retry armed.
+ * Returns the armed delay in seconds. */
+static int
+fail_attempt(mqvpn_client_t *c)
+{
+    ASSERT_EQ(mqvpn_client_get_state(c), MQVPN_STATE_CONNECTING);
+    g_recovery_fake_now_us += STALL_THRESHOLD_US;
+    mqvpn_client_tick(c); /* the watchdog closes the connection */
+    for (int i = 0; i < 100 && mqvpn_client_get_state(c) == MQVPN_STATE_CONNECTING; i++) {
+        g_recovery_fake_now_us += 1000000;
+        mqvpn_client_tick(c); /* xquic drains the close */
+    }
+    ASSERT_EQ(mqvpn_client_get_state(c), MQVPN_STATE_RECONNECTING);
+    uint64_t due = mqvpn_client_test_get_reconnect_scheduled_us(c);
+    ASSERT_EQ(due > g_recovery_fake_now_us, 1);
+    return (int)((due - g_recovery_fake_now_us + 999999) / 1000000);
+}
+
+static void
+start_retry(mqvpn_client_t *c)
+{
+    g_recovery_fake_now_us = mqvpn_client_test_get_reconnect_scheduled_us(c);
+    mqvpn_client_tick(c);
+}
+
+/* Each failed attempt moves to the next address, and the delay doubles once
+ * per pass over the list, not once per attempt. */
+TEST(server_addrs_rotate_and_back_off_per_pass)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_clocked_connecting_client(&t, FAKE_ACCEPT_ALL);
+    struct sockaddr_storage two[2] = {loopback_ss(1), loopback_ss(2)};
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, two, 2), MQVPN_OK);
+    ASSERT_EQ(dialed_octet(c), 1);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+
+    static const int want_octet[] = {2, 1, 2, 1};
+    static const int want_delay[] = {5, 5, 10, 10};
+    for (int i = 0; i < 4; i++) {
+        ASSERT_EQ(fail_attempt(c), want_delay[i]);
+        ASSERT_EQ(dialed_octet(c), want_octet[i]);
+        start_retry(c);
+        ASSERT_EQ(dialed_octet(c), want_octet[i]); /* the attempt keeps it */
+    }
+    mqvpn_client_destroy(c);
+}
+
+/* One address: the delays are the ones before the list existed. */
+TEST(server_addr_single_backs_off_every_attempt)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_clocked_connecting_client(&t, FAKE_ACCEPT_ALL);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+    static const int want_delay[] = {5, 10, 20};
+    for (int i = 0; i < 3; i++) {
+        ASSERT_EQ(fail_attempt(c), want_delay[i]);
+        ASSERT_EQ(dialed_octet(c), 1);
+        start_retry(c);
+    }
+    mqvpn_client_destroy(c);
+}
+
+/* A list set while a connection is being made counts from the next attempt. */
+TEST(server_addrs_set_keeps_live_connection_address)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_clocked_connecting_client(&t, FAKE_ACCEPT_ALL);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+    struct sockaddr_storage moved = loopback_ss(9);
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, &moved, 1), MQVPN_OK);
+    ASSERT_EQ(dialed_octet(c), 1);
+    fail_attempt(c);
+    ASSERT_EQ(dialed_octet(c), 9);
+
+    /* refused lists change nothing */
+    struct sockaddr_storage bad;
+    memset(&bad, 0, sizeof(bad));
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, &bad, 1), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, &moved, 0), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, NULL, 1), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(dialed_octet(c), 9);
+    mqvpn_client_destroy(c);
+}
+
+static int g_prepare_calls;
+static mqvpn_client_t *g_prepare_answer_now; /* answer from inside the callback */
+
+static void
+mock_prepare_connect(void *u)
+{
+    (void)u;
+    g_prepare_calls++;
+    if (g_prepare_answer_now) mqvpn_client_connect_ready(g_prepare_answer_now);
+}
+
+static mqvpn_client_t *
+make_preparing_client(fake_transport_t **out)
+{
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    mqvpn_config_set_server(cfg, "127.0.0.1", 1);
+    g_recovery_fake_now_us = 1000000;
+    mqvpn_config_set_clock(cfg, recovery_fake_clock, NULL);
+    mqvpn_client_callbacks_t cbs = MQVPN_CLIENT_CALLBACKS_INIT;
+    cbs.tun_output = dummy_tun_output;
+    cbs.tunnel_config_ready = dummy_config_ready;
+    cbs.prepare_connect = mock_prepare_connect;
+    mqvpn_client_t *c = mqvpn_client_new(cfg, &cbs, NULL);
+    mqvpn_config_free(cfg);
+    fake_transport_t *t = next_fake();
+    t->mode = FAKE_ACCEPT_ALL;
+    *out = t;
+    struct sockaddr_storage one = loopback_ss(1);
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, &one, 1), MQVPN_OK);
+    ASSERT_NE(mqvpn_client_add_path(c, NULL, fake_path_ops(), t, NULL),
+              (mqvpn_path_handle_t)-1);
+    g_prepare_calls = 0;
+    g_prepare_answer_now = NULL;
+    return c;
+}
+
+/* With prepare_connect set, the retry waits for connect_ready() however
+ * long that takes, and the reconnect timer stays out of the interest. */
+TEST(prepare_connect_holds_the_retry)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_preparing_client(&t);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+    ASSERT_EQ(g_prepare_calls, 0); /* not for the first connect */
+
+    fail_attempt(c);
+    ASSERT_EQ(g_prepare_calls, 1);
+    g_recovery_fake_now_us += 120 * 1000000ull; /* far past the delay */
+    mqvpn_client_tick(c);
+    ASSERT_EQ(mqvpn_client_get_state(c), MQVPN_STATE_RECONNECTING);
+    mqvpn_interest_t in;
+    ASSERT_EQ(mqvpn_client_get_interest(c, &in), MQVPN_OK);
+    ASSERT_EQ(in.next_timer_ms > 1, 1); /* no busy wake while waiting */
+
+    /* the platform resolved a new address meanwhile */
+    struct sockaddr_storage moved = loopback_ss(7);
+    ASSERT_EQ(mqvpn_client_set_server_addrs(c, &moved, 1), MQVPN_OK);
+    ASSERT_EQ(dialed_octet(c), 7);
+    ASSERT_EQ(mqvpn_client_connect_ready(c), MQVPN_OK);
+    mqvpn_client_tick(c);
+    ASSERT_EQ(mqvpn_client_get_state(c), MQVPN_STATE_CONNECTING);
+    ASSERT_EQ(dialed_octet(c), 7);
+    ASSERT_EQ(g_prepare_calls, 1);
+    ASSERT_EQ(mqvpn_client_connect_ready(NULL), MQVPN_ERR_INVALID_ARG);
+    mqvpn_client_destroy(c);
+}
+
+/* An answer given inside the callback leaves the retry on its delay alone;
+ * a manual connect() from RECONNECTING does not wait for an answer. */
+TEST(prepare_connect_answered_at_once_and_manual_connect)
+{
+    fake_transport_t *t;
+    mqvpn_client_t *c = make_preparing_client(&t);
+    g_prepare_answer_now = c;
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+    fail_attempt(c);
+    ASSERT_EQ(g_prepare_calls, 1);
+    start_retry(c);
+    ASSERT_EQ(mqvpn_client_get_state(c), MQVPN_STATE_CONNECTING);
+
+    g_prepare_answer_now = NULL;
+    fail_attempt(c);
+    ASSERT_EQ(g_prepare_calls, 2);
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK); /* unanswered, still connects */
+    ASSERT_EQ(mqvpn_client_get_state(c), MQVPN_STATE_CONNECTING);
+    mqvpn_client_destroy(c);
+}
+
 /* The cause the path carries, read with the platform's getter. */
 static mqvpn_path_fail_t
 path_fail_of(const mqvpn_client_t *c, mqvpn_path_handle_t h)
@@ -6604,6 +6801,11 @@ main(void)
     run_tcp_501_latches_refused();
 #endif
     run_handshake_timeout_flag();
+    run_server_addrs_rotate_and_back_off_per_pass();
+    run_server_addr_single_backs_off_every_attempt();
+    run_server_addrs_set_keeps_live_connection_address();
+    run_prepare_connect_holds_the_retry();
+    run_prepare_connect_answered_at_once_and_manual_connect();
     run_path_fail_no_answer_on_stalled_primary();
     run_path_fail_send_before_active();
     run_stall_after_reported_failure_is_no_timeout();

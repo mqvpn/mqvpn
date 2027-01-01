@@ -60,6 +60,7 @@
 #include "reorder_rx.h"
 #include "reorder_tx.h"
 #include "redundant_tx.h"
+#include "server_addrs.h"
 #include "dgram_fq.h"
 #include "dgram_tx.h"
 
@@ -208,7 +209,9 @@ struct mqvpn_client_s {
     /* Connection (Level 2, NULL when disconnected) */
     cli_conn_t *conn;
 
-    /* Server address */
+    /* Every address the server may be dialed on, and the one in use: what
+     * the live connection sends to, or what the next attempt will. */
+    mqvpn_server_addrs_t server_addrs;
     struct sockaddr_storage server_addr;
     socklen_t server_addrlen;
 
@@ -280,6 +283,9 @@ struct mqvpn_client_s {
     /* Reconnect */
     int reconnect_attempts;
     uint64_t reconnect_scheduled_us;
+    /* prepare_connect was called and mqvpn_client_connect_ready() has not
+     * answered: the retry waits, even past reconnect_scheduled_us. */
+    int prepare_pending;
     int shutting_down;
     /* Set while a connect resets the slots and runs cli_start_connection,
      * which fire path_event with slots and conn mid-change; connect() and
@@ -1052,20 +1058,82 @@ client_reconnect_delay_sec(const mqvpn_client_t *c)
     int base = c->config.reconnect_interval_sec;
     if (!mqvpn_reconnect_interval_ok(base)) base = MQVPN_RECONNECT_INTERVAL_SEC_DEFAULT;
 
+    /* One step per pass over the server's addresses: with one address that
+     * is every attempt. */
+    int steps = c->reconnect_attempts / (c->server_addrs.n > 1 ? c->server_addrs.n : 1);
     int delay = base;
-    for (int i = 0; i < c->reconnect_attempts && delay < RECONNECT_BACKOFF_MAX_SEC; i++)
+    for (int i = 0; i < steps && delay < RECONNECT_BACKOFF_MAX_SEC; i++)
         delay *= 2;
     if (delay > RECONNECT_BACKOFF_MAX_SEC) delay = RECONNECT_BACKOFF_MAX_SEC;
     return delay;
 }
 
+/* Make the list's current address the one the client dials. The hybrid
+ * classifier keeps TCP to it RAW (client_server_addr in classifier.h). */
+static void
+client_apply_server_addr(mqvpn_client_t *c)
+{
+    const struct sockaddr_storage *cur = mqvpn_server_addrs_current(&c->server_addrs);
+    if (!cur) return;
+    c->server_addr = *cur;
+    c->server_addrlen = mqvpn_server_addr_len(cur);
+
+    if (cur->ss_family == AF_INET) {
+        mqvpn_dialed_server_learn(
+            4, (const uint8_t *)&((const struct sockaddr_in *)cur)->sin_addr,
+            c->config.hybrid.client_server_addr);
+    } else {
+        mqvpn_dialed_server_learn(
+            6, (const uint8_t *)&((const struct sockaddr_in6 *)cur)->sin6_addr,
+            c->config.hybrid.client_server_addr);
+    }
+}
+
+/* Paths a reconnect can start the handshake on (client_next_primary_idx). */
+static int
+client_count_dialable_paths(const mqvpn_client_t *c)
+{
+    int n = 0;
+    for (int i = 0; i < c->n_paths; i++)
+        if (c->paths[i].transport_attached && c->paths[i].status != MQVPN_PATH_CLOSED)
+            n++;
+    return n;
+}
+
+/* The connection attempt (or the tunnel) ended: the next one goes to the
+ * next server address, after the delay returned. */
 static int
 client_arm_reconnect_timer(mqvpn_client_t *c)
 {
     int delay = client_reconnect_delay_sec(c);
     c->reconnect_attempts++;
     c->reconnect_scheduled_us = client_now_us(c) + (uint64_t)delay * 1000000;
+    mqvpn_server_addrs_next(&c->server_addrs, client_count_dialable_paths(c));
+    client_apply_server_addr(c);
+    if (c->server_addrs.n > 1) {
+        char ip[INET6_ADDRSTRLEN] = "?";
+        if (c->server_addr.ss_family == AF_INET)
+            inet_ntop(AF_INET, &((struct sockaddr_in *)&c->server_addr)->sin_addr, ip,
+                      sizeof(ip));
+        else
+            inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&c->server_addr)->sin6_addr, ip,
+                      sizeof(ip));
+        LOG_I(c, "next attempt goes to server address %s (of %d)", ip, c->server_addrs.n);
+    }
     return delay;
+}
+
+/* Ask the platform to get ready for the armed retry, which then waits for
+ * mqvpn_client_connect_ready(). Call it last: the callback may answer, or
+ * disconnect, before it returns. */
+static void
+client_request_prepare(mqvpn_client_t *c)
+{
+    if (!c->cbs.prepare_connect) return;
+    /* a reconnect_scheduled callback may have disconnected */
+    if (c->state != MQVPN_STATE_RECONNECTING || c->reconnect_scheduled_us == 0) return;
+    c->prepare_pending = 1;
+    c->cbs.prepare_connect(c->user_ctx);
 }
 
 /* ================================================================
@@ -1473,6 +1541,7 @@ cb_h3_conn_close(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, void *user_data)
               c->reconnect_attempts);
         client_set_state(c, MQVPN_STATE_RECONNECTING);
         if (c->cbs.reconnect_scheduled) c->cbs.reconnect_scheduled(delay, c->user_ctx);
+        client_request_prepare(c);
         return 0;
     }
 
@@ -2231,6 +2300,7 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
         LOG_D(c, "firing tunnel_config_ready callback");
         c->cbs.tunnel_config_ready(&info, c->user_ctx);
         c->reconnect_attempts = 0;
+        mqvpn_server_addrs_connected(&c->server_addrs);
         if (c->config.request_server_scheduler) {
             const char *req = mqvpn_sched_to_name(c->config.scheduler);
             if (info.has_server_scheduler)
@@ -3398,6 +3468,7 @@ mqvpn_client_connect(mqvpn_client_t *c)
     int from_reconnecting = (c->state == MQVPN_STATE_RECONNECTING);
     if (from_reconnecting) {
         c->reconnect_scheduled_us = 0;
+        c->prepare_pending = 0; /* the caller says it is ready */
         client_reset_paths_for_reconnect(c);
     }
 
@@ -3431,6 +3502,7 @@ mqvpn_client_connect(mqvpn_client_t *c)
                   c->reconnect_attempts);
             if (c->cbs.reconnect_scheduled)
                 c->cbs.reconnect_scheduled(delay, c->user_ctx);
+            client_request_prepare(c);
         }
         return MQVPN_ERR_ENGINE;
     }
@@ -4153,6 +4225,7 @@ static void
 tick_reconnect(mqvpn_client_t *c)
 {
     if (c->state != MQVPN_STATE_RECONNECTING || c->reconnect_scheduled_us == 0) return;
+    if (c->prepare_pending) return;
 
     uint64_t t = client_now_us(c);
     if (t < c->reconnect_scheduled_us) return;
@@ -4174,6 +4247,7 @@ tick_reconnect(mqvpn_client_t *c)
         LOG_I(c, "reconnect failed, retrying in %ds (attempt %d)", delay,
               c->reconnect_attempts);
         if (c->cbs.reconnect_scheduled) c->cbs.reconnect_scheduled(delay, c->user_ctx);
+        client_request_prepare(c);
     } else {
         client_set_state(c, MQVPN_STATE_CONNECTING);
         xqc_engine_main_logic(c->engine);
@@ -4220,6 +4294,7 @@ tick_handshake_watchdog(mqvpn_client_t *c)
         /* no connection (cli_start_connection failed): reconnect directly */
         client_arm_reconnect_timer(c);
         client_set_state(c, MQVPN_STATE_RECONNECTING);
+        client_request_prepare(c);
     }
 }
 
@@ -4531,7 +4606,9 @@ mqvpn_client_get_interest(const mqvpn_client_t *c, mqvpn_interest_t *out)
      * becomes a 1 ms wake at the end. */
 
     /* During reconnect, wake up for the reconnect timer */
-    if (c->state == MQVPN_STATE_RECONNECTING && c->reconnect_scheduled_us > 0) {
+    /* (not while the platform prepares: its connect_ready() call is the wake) */
+    if (c->state == MQVPN_STATE_RECONNECTING && c->reconnect_scheduled_us > 0 &&
+        !c->prepare_pending) {
         uint64_t t = client_now_us(c);
         if (c->reconnect_scheduled_us > t) {
             int rms = (int)((c->reconnect_scheduled_us - t) / 1000);
@@ -4621,22 +4698,43 @@ mqvpn_client_set_server_addr(mqvpn_client_t *c, const struct sockaddr *addr,
      * address. */
     if (addrlen > sizeof(struct sockaddr_in6) || addrlen < sizeof(struct sockaddr_in))
         return MQVPN_ERR_INVALID_ARG;
-    memcpy(&c->server_addr, addr, addrlen);
-    c->server_addrlen = addrlen;
+    socklen_t need = addr->sa_family == AF_INET6 ? sizeof(struct sockaddr_in6)
+                                                 : sizeof(struct sockaddr_in);
+    if (addrlen < need) return MQVPN_ERR_INVALID_ARG;
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+    memcpy(&ss, addr, need);
+    return mqvpn_client_set_server_addrs(c, &ss, 1);
+}
 
-    /* The classifier keeps TCP to the dialed address RAW (client_server_addr
-     * in classifier.h); learned here so every platform and re-resolve keeps
-     * it current. */
-    const uint8_t *bytes = NULL;
-    uint8_t family = 0;
-    if (addr->sa_family == AF_INET) {
-        family = 4;
-        bytes = (const uint8_t *)&((const struct sockaddr_in *)addr)->sin_addr;
-    } else if (addrlen >= sizeof(struct sockaddr_in6) && addr->sa_family == AF_INET6) {
-        family = 6;
-        bytes = (const uint8_t *)&((const struct sockaddr_in6 *)addr)->sin6_addr;
-    }
-    mqvpn_dialed_server_learn(family, bytes, c->config.hybrid.client_server_addr);
+int
+mqvpn_client_set_server_addrs(mqvpn_client_t *c, const struct sockaddr_storage *addrs,
+                              int n)
+{
+    if (!c || !addrs) return MQVPN_ERR_INVALID_ARG;
+    if (mqvpn_server_addrs_set(&c->server_addrs, addrs, n) < 0)
+        return MQVPN_ERR_INVALID_ARG;
+    /* a live connection keeps the address it was made to */
+    if (!c->conn) client_apply_server_addr(c);
+    return MQVPN_OK;
+}
+
+int
+mqvpn_client_get_server_addr(const mqvpn_client_t *c, struct sockaddr_storage *out,
+                             socklen_t *out_len)
+{
+    if (!c || !out || !out_len || c->server_addrlen == 0) return MQVPN_ERR_INVALID_ARG;
+    *out = c->server_addr;
+    *out_len = c->server_addrlen;
+    return MQVPN_OK;
+}
+
+int
+mqvpn_client_connect_ready(mqvpn_client_t *c)
+{
+    if (!c) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    c->prepare_pending = 0;
     return MQVPN_OK;
 }
 
