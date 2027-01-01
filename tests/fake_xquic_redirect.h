@@ -20,7 +20,7 @@
  *     xqc_h3_engine_set_local_settings  xqc_h3_connect  xqc_h3_conn_close
  *     xqc_h3_conn_get_errno  xqc_h3_conn_get_xqc_conn  xqc_conn_close
  *     xqc_conn_create_path  xqc_conn_close_path  xqc_conn_get_stats
- *     xqc_conn_mark_path_standby
+ *     xqc_conn_mark_path_standby  xqc_conn_probe_path
  *     xqc_conn_set_dgram_flow_hash  xqc_h3_ext_datagram_get_mss
  *     xqc_h3_ext_datagram_set_user_data  xqc_h3_ext_datagram_send
  *     xqc_h3_ext_datagram_send_on_path  xqc_h3_request_create
@@ -57,6 +57,7 @@
 #define xqc_conn_close_path               fake_xqc_conn_close_path
 #define xqc_conn_get_stats                fake_xqc_conn_get_stats
 #define xqc_conn_mark_path_standby        fake_xqc_conn_mark_path_standby
+#define xqc_conn_probe_path               fake_xqc_conn_probe_path
 #define xqc_conn_set_dgram_flow_hash      fake_xqc_conn_set_dgram_flow_hash
 #define xqc_h3_ext_datagram_get_mss       fake_xqc_h3_ext_datagram_get_mss
 #define xqc_h3_ext_datagram_set_user_data fake_xqc_h3_ext_datagram_set_user_data
