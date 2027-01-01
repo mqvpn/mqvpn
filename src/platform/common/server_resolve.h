@@ -29,4 +29,11 @@
 int mqvpn_server_resolve(const char *host, uint16_t port, struct sockaddr_storage *out,
                          socklen_t *out_len, int max, int *gai_err);
 
+/* The copying half of mqvpn_server_resolve, on a list the caller owns:
+ * entries that are neither IPv4 nor IPv6 are skipped. Returns how many were
+ * written, 0 to max. */
+int mqvpn_server_addrs_from_addrinfo(const struct addrinfo *res,
+                                     struct sockaddr_storage *out, socklen_t *out_len,
+                                     int max);
+
 #endif /* MQVPN_SERVER_RESOLVE_H */

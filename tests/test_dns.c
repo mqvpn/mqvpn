@@ -787,6 +787,57 @@ test_resolve_sets_port_on_every_address(void)
     }
 }
 
+/* Every IPv4 and IPv6 entry of the resolver's list, in its order, cut at max. */
+static void
+test_resolve_keeps_resolver_order_up_to_max(void)
+{
+    struct sockaddr_in a4[2];
+    struct sockaddr_in6 a6;
+    struct sockaddr other;
+    memset(a4, 0, sizeof(a4));
+    memset(&a6, 0, sizeof(a6));
+    memset(&other, 0, sizeof(other));
+    a4[0].sin_family = a4[1].sin_family = AF_INET;
+    a4[0].sin_addr.s_addr = htonl(0xc0000201);
+    a4[1].sin_addr.s_addr = htonl(0xc0000202);
+    a6.sin6_family = AF_INET6;
+    a6.sin6_addr.s6_addr[15] = 1;
+    other.sa_family = AF_UNIX;
+
+    /* 192.0.2.1, (not an IP address), ::1, 192.0.2.2 */
+    struct addrinfo ai[4];
+    memset(ai, 0, sizeof(ai));
+    ai[0].ai_family = AF_INET;
+    ai[0].ai_addr = (struct sockaddr *)&a4[0];
+    ai[0].ai_addrlen = sizeof(a4[0]);
+    ai[1].ai_family = AF_UNIX;
+    ai[1].ai_addr = &other;
+    ai[1].ai_addrlen = sizeof(other);
+    ai[2].ai_family = AF_INET6;
+    ai[2].ai_addr = (struct sockaddr *)&a6;
+    ai[2].ai_addrlen = sizeof(a6);
+    ai[3].ai_family = AF_INET;
+    ai[3].ai_addr = (struct sockaddr *)&a4[1];
+    ai[3].ai_addrlen = sizeof(a4[1]);
+    for (int i = 0; i < 3; i++)
+        ai[i].ai_next = &ai[i + 1];
+
+    struct sockaddr_storage out[4];
+    socklen_t len[4];
+    ASSERT_EQ_INT(mqvpn_server_addrs_from_addrinfo(ai, out, len, 4), 3,
+                  "three IP entries");
+    ASSERT_TRUE(memcmp(&out[0], &a4[0], sizeof(a4[0])) == 0, "first stays first");
+    ASSERT_TRUE(memcmp(&out[1], &a6, sizeof(a6)) == 0, "second after the skipped one");
+    ASSERT_TRUE(memcmp(&out[2], &a4[1], sizeof(a4[1])) == 0, "third stays last");
+    ASSERT_EQ_INT((int)len[0], (int)sizeof(a4[0]), "IPv4 length");
+    ASSERT_EQ_INT((int)len[1], (int)sizeof(a6), "IPv6 length");
+
+    memset(out, 0, sizeof(out));
+    ASSERT_EQ_INT(mqvpn_server_addrs_from_addrinfo(ai, out, len, 2), 2, "cut at max");
+    ASSERT_EQ_INT(out[2].ss_family, 0, "nothing written past max");
+    ASSERT_EQ_INT(mqvpn_server_addrs_from_addrinfo(NULL, out, len, 4), 0, "empty list");
+}
+
 static void
 test_resolve_reports_gai_error(void)
 {
@@ -962,6 +1013,7 @@ main(void)
 
     /* server_resolve tests */
     test_resolve_sets_port_on_every_address();
+    test_resolve_keeps_resolver_order_up_to_max();
     test_resolve_reports_gai_error();
     test_resolve_ipv4_literal();
     test_resolve_localhost();

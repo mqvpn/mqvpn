@@ -7,6 +7,21 @@
 #include <string.h>
 
 int
+mqvpn_server_addrs_from_addrinfo(const struct addrinfo *res, struct sockaddr_storage *out,
+                                 socklen_t *out_len, int max)
+{
+    int n = 0;
+    for (const struct addrinfo *ai = res; ai && n < max; ai = ai->ai_next) {
+        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
+        memset(&out[n], 0, sizeof(out[n]));
+        memcpy(&out[n], ai->ai_addr, (size_t)ai->ai_addrlen);
+        out_len[n] = (socklen_t)ai->ai_addrlen;
+        n++;
+    }
+    return n;
+}
+
+int
 mqvpn_server_resolve(const char *host, uint16_t port, struct sockaddr_storage *out,
                      socklen_t *out_len, int max, int *gai_err)
 {
@@ -29,14 +44,7 @@ mqvpn_server_resolve(const char *host, uint16_t port, struct sockaddr_storage *o
         return -1;
     }
 
-    int n = 0;
-    for (const struct addrinfo *ai = res; ai && n < max; ai = ai->ai_next) {
-        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
-        memset(&out[n], 0, sizeof(out[n]));
-        memcpy(&out[n], ai->ai_addr, (size_t)ai->ai_addrlen);
-        out_len[n] = (socklen_t)ai->ai_addrlen;
-        n++;
-    }
+    int n = mqvpn_server_addrs_from_addrinfo(res, out, out_len, max);
     freeaddrinfo(res);
     return n > 0 ? n : -1;
 }
