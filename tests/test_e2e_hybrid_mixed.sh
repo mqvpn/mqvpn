@@ -7,7 +7,7 @@
 # MQVPN_HYBRID_TCP_EGRESS_BUILD): a lane-capable client against an
 # egress-less server.
 #   Phase 1 (Tcp=stream): the server answers connect-tcp with 501
-#     (svr_masque_send_501, its only responder in this build); the client
+#     (svr_masque_send_status, its only responder in this build); the client
 #     RSTs that one flow (mqvpn_tcp_lane_on_stream_rejected), stays up, and
 #     the tunnel still carries ping and RAW TCP. Server get_stats reports
 #     tcp_flows_total and tcp_flows_rejected as 0.

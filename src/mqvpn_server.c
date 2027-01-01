@@ -771,9 +771,9 @@ svr_check_session_invariants(const mqvpn_server_t *s)
 #  define svr_check_session_invariants(s) ((void)(s))
 #endif
 
-/* Return the tunnel's IPv4 address to the pool and forget its addresses and
- * stream: undoes svr_send_tunnel_200, svr_assign_client_ip and
- * svr_send_tunnel_capsules. */
+/* Return the tunnel's IPv4 address to the pool, forget its addresses and
+ * the tunnel stream id (undoes svr_assign_client_ip and
+ * svr_send_tunnel_capsules). */
 static void
 svr_unassign_tunnel(mqvpn_server_t *s, svr_conn_t *conn)
 {
