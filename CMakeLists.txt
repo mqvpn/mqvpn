@@ -246,6 +246,7 @@ set(MQVPN_LIB_SOURCES
     src/mqvpn_server.c
     src/capsule_reader.c
     src/addr_list.c
+    src/capsule_writer.c
     src/mqvpn_conn_settings.c
     src/mqvpn_engine_keys.c
     src/mqvpn_pin.c
@@ -1497,6 +1498,13 @@ if(BUILD_TESTING)
     target_include_directories(test_addr_list PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
     set_target_properties(test_addr_list PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_addr_list COMMAND test_addr_list)
+
+    # Capsule writer (links libmqvpn + xquic)
+    add_executable(test_capsule_writer tests/test_capsule_writer.c)
+    target_link_libraries(test_capsule_writer mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
+    target_include_directories(test_capsule_writer PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    set_target_properties(test_capsule_writer PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_capsule_writer COMMAND test_capsule_writer)
 
     # Model-based test of the client's path-slot glue: its own copies of
     # mqvpn_client.c (via tests/mbt_client_tu.c, against the scripted fake
