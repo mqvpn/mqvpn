@@ -169,7 +169,7 @@ mqvpn_addr_list_equal(const mqvpn_addr_list_t *a, const mqvpn_addr_list_t *b)
     if (!a->has_v4 != !b->has_v4 || !a->has_v6 != !b->has_v6) return 0;
     if (a->has_v4 && memcmp(a->v4, b->v4, 4) != 0) return 0;
     if (a->has_v6 && memcmp(a->v6, b->v6, 16) != 0) return 0;
-    return a->n_lan == b->n_lan && lans_subset(a, b) && lans_subset(b, a);
+    return lans_subset(a, b) && lans_subset(b, a);
 }
 
 static uint32_t

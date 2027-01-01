@@ -467,6 +467,11 @@ equal_ignores_order_not_content(void)
     b = a;
     b.lan[1] = b.lan[0]; /* a repeated LAN does not stand in for a missing one */
     assert(!mqvpn_addr_list_equal(&b, &a));
+
+    b = a;
+    b.lan[b.n_lan++] = a.lan[0]; /* the same set, one LAN listed twice */
+    assert(mqvpn_addr_list_equal(&a, &b));
+    assert(mqvpn_addr_list_equal(&b, &a));
 }
 
 static void
