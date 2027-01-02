@@ -297,7 +297,7 @@ jobs:
             ./fuzz_control_dispatch -max_total_time=60 ../fuzz/corpus/control_dispatch/
 
   # Tunnel e2e under the sanitizers: clients, NAT, kill switch, PMTUD, ICMP,
-  # inner TTL, reconnect, dropped sends and connect links.
+  # inner TTL, user routes, reconnect, dropped sends and connect links.
   sanitizer-e2e-tunnel:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -390,6 +390,12 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
           MQVPN_E2E_REQUIRE_FRR: 1
         run: sudo -E scripts/ci_e2e/run_inner_ttl_test.sh
+
+      - name: E2E user routes test, two site LANs without NAT (netns)
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: sudo -E scripts/ci_e2e/run_user_routes_test.sh
 
       - name: E2E reconnect test (netns)
         env:
