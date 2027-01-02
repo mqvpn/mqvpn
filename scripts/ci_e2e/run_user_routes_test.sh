@@ -256,6 +256,14 @@ ctl() { on S python3 "$PY" ctl "$1"; }
 session() { on S python3 "$PY" session "$1" "$2"; }
 flows() { on S python3 "$PY" flows; }
 
+# A failed read is text. In $((...)) that is an error which skips the whole
+# command, check included, and the script goes on.
+need_number() { # <what> <value>
+    case "$2" in
+        '' | *[!0-9]*) die "$1 is not a number: '$2'" ;;
+    esac
+}
+
 is_offline() { [ "$(session "$1" vpn_ip)" = none ]; }
 
 # A ping that runs while something else happens.
@@ -327,10 +335,13 @@ cap_sync() { # <client>...
     done
 }
 
-# Who sent what to whom, without the server's own packets (cap_sync).
+# Who sent what to whom, without cap_sync's pings and the ICMP redirects of S's
+# kernel, which forwards between two sites in and out of the same TUN.
 talkers() { # <namespace>
     local out
-    out=$(tcpdump -n -r "$(pcap "$1")" "ip and not host 10.0.0.1" 2>/dev/null | awk '
+    out=$(tcpdump -n -r "$(pcap "$1")" \
+        "ip and not (host 10.0.0.1 and (icmp[0] == 0 or icmp[0] == 8 or icmp[0] == 5))" \
+        2>/dev/null | awk '
         { sub(/:$/, "", $5); split($3, s, "."); split($5, d, ".")
           print s[1] "." s[2] "." s[3] "." s[4] ">" d[1] "." d[2] "." d[3] "." d[4],
                 /ICMP/ ? "icmp" : /Flags/ ? "tcp" : "udp" }' | sort -u | paste -sd, -)
@@ -393,7 +404,7 @@ server_start() { # <UserRoutes lines> [<[Hybrid] Enabled>]
 
 # Starts a client and waits for its tunnel; adds no route.
 client_run() { # <T|O|A> [<[Hybrid] Enabled>] [<ManageRoutes line>] [<user>]
-    local user="${4:-${USER_OF[$1]}}"
+    local user="${4:-${USER_OF[$1]}}" addr
     RUNS=$((RUNS + 1))
     LOG[$1]="${WORK_DIR}/${user}-${RUNS}.log"
     cat >"${WORK_DIR}/${user}.conf" <<EOF
@@ -412,7 +423,12 @@ EOF
     on_bg "$1" "$MQVPN" --config "${WORK_DIR}/${user}.conf" >"${LOG[$1]}" 2>&1 &
     PID[$1]=$!
     wait_for_log "${LOG[$1]}" "state: .*ESTABLISHED$" || die "$user did not connect"
-    ADDR[$1]="$(session "$user" vpn_ip)"
+    addr=$(session "$user" vpn_ip)
+    if [ "$1" = A ]; then
+        ADDR[A]=$addr # from the pool
+    else
+        check "$user has its fixed address" "$addr" "${ADDR[$1]}"
+    fi
 }
 
 client_start() { # as client_run
@@ -553,11 +569,13 @@ phase_end
 phase 3
 ping_start OL $E_IP
 check "OL -> E before the kill" "$(ping_state)" "nothing lost"
+log_lines=$(wc -l <"${LOG[S]}")
 kill -9 "${PID[T]}"
 wait "${PID[T]}" 2>/dev/null || true
 PID[T]=""
 client_start T
-wait_for_log "${LOG[S]}" "user tokyo reconnected: closing the previous session holding" 5 &&
+wait_for_log_after "${LOG[S]}" \
+    "user tokyo reconnected: closing the previous session holding" "$log_lines" 5 &&
     got=yes || got=no
 check "the server closed tokyo's old session" "$got" yes
 check "TL -> E: tcp" "$(ask TL tcp $E_IP)" "E $TL_IP"
@@ -594,11 +612,15 @@ server_start "$SITE_ROWS" true
 for n in T O A; do client_start "$n" true; done
 before=$(flows)
 check "A -> E: tcp, seen as the server" "$(ask A tcp $E_IP)" "E 172.20.50.1"
+need_number "tcp_flows_total before alice" "$before"
 after=$(flows)
+need_number "tcp_flows_total after alice" "$after"
 check "connect-tcp flows opened by alice" "$((after - before))" 1
 check "TL -> E: tcp" "$(ask TL tcp $E_IP)" "E $TL_IP"
 check "T -> E: tcp" "$(ask T tcp $E_IP)" "E ${ADDR[T]}"
-check "connect-tcp flows opened by tokyo" "$(($(flows) - after))" 0
+total=$(flows)
+need_number "tcp_flows_total after tokyo" "$total"
+check "connect-tcp flows opened by tokyo" "$((total - after))" 0
 check "A -> E: udp" "$(ask A udp $E_IP)" "E ${ADDR[A]}"
 check "TL -> E: udp" "$(ask TL udp $E_IP)" "E $TL_IP"
 for server_hybrid in true false; do
@@ -651,12 +673,15 @@ users=$(on S python3 "$PY" users)
 check "users before" "$users" "alice,osaka,tokyo"
 ping_start TL $E_IP
 check_site_user_kept() { # <description> <request> <reply>
-    local age
+    local age age_after
     age=$(session tokyo connected_sec)
+    need_number "tokyo's connected_sec before $1" "$age"
     check "$1" "$(ctl "$2")" "$3"
+    age_after=$(session tokyo connected_sec)
+    need_number "tokyo's connected_sec after $1" "$age_after"
     check "$1: users" "$(on S python3 "$PY" users)" "$users"
     check "$1: tokyo's session" \
-        "$(session tokyo endpoint) $([ "$(session tokyo connected_sec)" -ge "$age" ] && echo kept)" \
+        "$(session tokyo endpoint) $([ "$age_after" -ge "$age" ] && echo kept)" \
         "$endpoint kept"
     check "$1: TL -> E all the time" "$(ping_state)" "nothing lost"
 }
@@ -701,7 +726,7 @@ check "sanitizer reports" "$(grep -cE "$_SANITIZER_RE" "${WORK_DIR}/twice.log" |
 phase_end
 
 echo ""
-if [ "$FAIL" -ne 0 ]; then
+if [ "$FAIL" -ne 0 ] || [ "$SANITIZER_FAIL" -ne 0 ]; then
     echo "=== User routes test FAILED (${SECONDS}s) ==="
     exit 1
 fi
