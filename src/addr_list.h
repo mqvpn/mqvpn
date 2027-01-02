@@ -29,7 +29,7 @@
 
 typedef struct {
     uint8_t addr[4];
-    uint8_t prefix; /* 0..31 */
+    uint8_t prefix; /* 0..32 */
 } mqvpn_lan_prefix_t;
 
 typedef struct {
@@ -54,15 +54,18 @@ int mqvpn_addr_list_header_name(const void *name, size_t name_len);
 int mqvpn_addr_list_header_value_ok(const void *value, size_t value_len);
 
 /* ADDRESS_ASSIGN payload for the whole list. Entries, in this order:
- *  1. one per request, in request order, with the request's ID. Per family,
- *     the list's host goes to the first request whose address equals the
- *     host, else to the first request with the all-zero address; every other
- *     request of that family, and every request of a family the list lacks,
- *     gets the denial (all-zero address, maximum prefix length). The requested
- *     prefix length is not matched: the answer carries the assigned /32 or
- *     /128 (RFC 9484 §4.7.2).
+ *  1. one per request, in request order, with the request's ID. An IPv4
+ *     request whose address and prefix length both equal a LAN gets that LAN,
+ *     the first time it is asked for; it never gets the host. Per family, the
+ *     list's host goes to the first other request whose address equals the
+ *     host, else to the first one with the all-zero address; every remaining
+ *     request gets the denial (all-zero address, maximum prefix length). For
+ *     the host the requested prefix length is not matched: the answer carries
+ *     the assigned /32 or /128 (RFC 9484 §4.7.2).
  *  2. with ID 0: the IPv4 host if no request received it, the IPv6 host
- *     likewise, then every LAN in list order.
+ *     likewise, then every LAN no request received, in list order.
+ * With at least one LAN the IPv4 host's entry comes before all others, under
+ * the same ID: the decoder takes the first /32 for the host.
  * Returns the length, 0 if it does not fit in cap or a request ID is not a
  * varint (2^62 or more). */
 size_t mqvpn_addr_list_encode(const mqvpn_addr_list_t *l, const mqvpn_addr_req_t *reqs,
@@ -72,10 +75,12 @@ size_t mqvpn_addr_list_encode(const mqvpn_addr_list_t *l, const mqvpn_addr_req_t
  * §4.7.1). 0 if it is, -1 if not. */
 int mqvpn_address_assign_validate(const uint8_t *payload, size_t len);
 
-/* Parse a full-list ADDRESS_ASSIGN payload into *out. Denials are skipped.
+/* Parse a full-list ADDRESS_ASSIGN payload into *out. Denials are skipped; the
+ * first IPv4 /32 is the host and every other IPv4 entry, /32 or not, a LAN.
  * -1, with *out untouched, on: a malformed or truncated entry, host bits set,
- * two IPv4 /32, two IPv6 /128, an IPv6 prefix that is not /128, more than 16
- * LANs. An empty payload is 0 with an all-zero *out (everything withdrawn). */
+ * a LAN equal to the host, the same LAN twice, two IPv6 /128, an IPv6 prefix
+ * that is not /128, more than 16 LANs. An empty payload is 0 with an all-zero *out
+ * (everything withdrawn). */
 int mqvpn_addr_list_decode(const uint8_t *payload, size_t len, mqvpn_addr_list_t *out);
 
 /* Same hosts and the same set of LANs, in any order. */

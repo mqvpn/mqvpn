@@ -62,15 +62,32 @@ put_entry(uint8_t *p, size_t cap, uint64_t id, uint8_t ip_ver, const uint8_t *ad
     return alen + 3;
 }
 
+/* Index of the LAN with this address and prefix length, -1 if none. */
+static int
+find_lan(const mqvpn_addr_list_t *l, const uint8_t *addr, uint8_t prefix)
+{
+    for (int i = 0; i < l->n_lan; i++) {
+        if (l->lan[i].prefix == prefix && memcmp(l->lan[i].addr, addr, 4) == 0) return i;
+    }
+    return -1;
+}
+
+/* Index of the LAN a request names, -1 if none. */
+static int
+requested_lan(const mqvpn_addr_list_t *l, const mqvpn_addr_req_t *r)
+{
+    return r->ip_ver == 4 ? find_lan(l, r->addr, r->prefix) : -1;
+}
+
 /* Index of the request that receives host, -1 if none. */
 static int
-pick_request(const mqvpn_addr_req_t *reqs, int n_reqs, uint8_t ip_ver,
-             const uint8_t *host)
+pick_request(const mqvpn_addr_list_t *l, const mqvpn_addr_req_t *reqs, int n_reqs,
+             uint8_t ip_ver, const uint8_t *host)
 {
     const size_t alen = addr_len(ip_ver);
     int any = -1;
     for (int i = 0; i < n_reqs; i++) {
-        if (reqs[i].ip_ver != ip_ver) continue;
+        if (reqs[i].ip_ver != ip_ver || requested_lan(l, &reqs[i]) >= 0) continue;
         if (memcmp(reqs[i].addr, host, alen) == 0) return i;
         if (any < 0 && memcmp(reqs[i].addr, ZERO_ADDR, alen) == 0) any = i;
     }
@@ -81,20 +98,35 @@ size_t
 mqvpn_addr_list_encode(const mqvpn_addr_list_t *l, const mqvpn_addr_req_t *reqs,
                        int n_reqs, uint8_t *buf, size_t cap)
 {
-    const int w4 = l->has_v4 ? pick_request(reqs, n_reqs, 4, l->v4) : -1;
-    const int w6 = l->has_v6 ? pick_request(reqs, n_reqs, 6, l->v6) : -1;
+    const int w4 = l->has_v4 ? pick_request(l, reqs, n_reqs, 4, l->v4) : -1;
+    const int w6 = l->has_v6 ? pick_request(l, reqs, n_reqs, 6, l->v6) : -1;
+    /* The decoder takes the first /32 for the host, and a LAN can be a /32. */
+    const int host_first = l->has_v4 && l->n_lan > 0;
+    uint8_t lan_sent[MQVPN_ADDR_LIST_MAX_LAN] = {0};
     size_t n = 0, w;
 
+    if (host_first) {
+        n = put_entry(buf, cap, w4 >= 0 ? reqs[w4].id : 0, 4, l->v4, 32);
+        if (n == 0) return 0;
+    }
     for (int i = 0; i < n_reqs; i++) {
+        if (host_first && i == w4) continue;
         const uint8_t ver = reqs[i].ip_ver;
         const uint8_t *addr = ZERO_ADDR;
+        uint8_t prefix = max_prefix(ver);
+        const int lan = requested_lan(l, &reqs[i]);
+        if (lan >= 0 && !lan_sent[lan]) {
+            addr = l->lan[lan].addr;
+            prefix = l->lan[lan].prefix;
+            lan_sent[lan] = 1;
+        }
         if (ver == 4 && i == w4) addr = l->v4;
         if (ver == 6 && i == w6) addr = l->v6;
-        w = put_entry(buf + n, cap - n, reqs[i].id, ver, addr, max_prefix(ver));
+        w = put_entry(buf + n, cap - n, reqs[i].id, ver, addr, prefix);
         if (w == 0) return 0;
         n += w;
     }
-    if (l->has_v4 && w4 < 0) {
+    if (l->has_v4 && w4 < 0 && !host_first) {
         w = put_entry(buf + n, cap - n, 0, 4, l->v4, 32);
         if (w == 0) return 0;
         n += w;
@@ -105,6 +137,7 @@ mqvpn_addr_list_encode(const mqvpn_addr_list_t *l, const mqvpn_addr_req_t *reqs,
         n += w;
     }
     for (int i = 0; i < l->n_lan; i++) {
+        if (lan_sent[i]) continue;
         w = put_entry(buf + n, cap - n, 0, 4, l->lan[i].addr, l->lan[i].prefix);
         if (w == 0) return 0;
         n += w;
@@ -157,11 +190,12 @@ mqvpn_addr_list_decode(const uint8_t *payload, size_t len, mqvpn_addr_list_t *ou
             if (!host || l.has_v6) return -1;
             l.has_v6 = 1;
             memcpy(l.v6, addr, 16);
-        } else if (host) {
-            if (l.has_v4) return -1;
+        } else if (host && !l.has_v4) {
             l.has_v4 = 1;
             memcpy(l.v4, addr, 4);
         } else {
+            if (host && memcmp(addr, l.v4, 4) == 0) return -1;
+            if (find_lan(&l, addr, prefix) >= 0) return -1;
             if (l.n_lan == MQVPN_ADDR_LIST_MAX_LAN) return -1;
             memcpy(l.lan[l.n_lan].addr, addr, 4);
             l.lan[l.n_lan].prefix = prefix;

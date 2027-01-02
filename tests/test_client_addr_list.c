@@ -30,6 +30,7 @@ static int g_nready;       /* tunnel_config_ready calls */
 static int g_nclosed;      /* tunnel_closed calls */
 static int g_nassign_logs; /* "ADDRESS_ASSIGN: ..." lines the client logged */
 static int g_nlan_logs;    /* the "carries LAN prefixes" line */
+static int g_nlwip_fails;  /* the "lwIP ctx create failed" line */
 static mqvpn_tunnel_info_t g_info;
 
 static uint64_t
@@ -72,6 +73,7 @@ on_log(mqvpn_log_level_t level, const char *msg, void *ctx)
     if (strstr(msg, "] ADDRESS_ASSIGN:")) g_nassign_logs++;
     if (strstr(msg, "] this connection carries LAN prefixes; TCP is sent unterminated"))
         g_nlan_logs++;
+    if (strstr(msg, "lwIP ctx create failed")) g_nlwip_fails++;
 }
 
 /* ─── Harness ─── */
@@ -88,6 +90,7 @@ start_client(void (*tweak)(mqvpn_config_t *mc), size_t dgram_mss)
     g_nclosed = 0;
     g_nassign_logs = 0;
     g_nlan_logs = 0;
+    g_nlwip_fails = 0;
     fake_xqc_reset(1);
     if (dgram_mss) fake_xqc_set_dgram_mss(dgram_mss);
 
@@ -502,7 +505,7 @@ bad_first_list(void)
     const uint8_t v6_64[] = {0, 4, 10, 0, 0, 2, 32, 0, 6, 0xfd, 0, 0, 0,
                              0, 0, 0,  0, 0, 0, 0,  0, 0, 0,    0, 0, 64};
     bad_first_list_case(v6_64, sizeof(v6_64));
-    const uint8_t two_v4[] = {0, 4, 10, 0, 0, 2, 32, 0, 4, 10, 0, 0, 3, 32};
+    const uint8_t two_v4[] = {0, 4, 10, 0, 0, 2, 32, 0, 4, 10, 0, 0, 2, 32};
     bad_first_list_case(two_v4, sizeof(two_v4));
 }
 
@@ -729,12 +732,48 @@ lan_sources_pass(void)
     mqvpn_client_destroy(c);
 }
 
+/* /32 LANs in the first list and in the answer to the client's request: the
+ * client's own address stays the host. */
 static void
-lan_connection_has_no_lane(void)
+lan32_keeps_host_address(void)
+{
+    const uint8_t lan_b[4] = {172, 16, 5, 9};
+    mqvpn_addr_list_t l = list_v4();
+    l.n_lan = 2;
+    memcpy(l.lan[0].addr, LAN_SRC, 4);
+    memcpy(l.lan[1].addr, lan_b, 4);
+    l.lan[0].prefix = l.lan[1].prefix = 32;
+
+    for (uint64_t id = 0; id < 2; id++) { /* 1 = the client's own request */
+        mqvpn_client_t *c = start_client(tweak_hybrid, 0);
+        uint8_t body[64];
+        size_t len = 0;
+        put_list(body, sizeof(body), &len, &l, id);
+        respond_agreed(body, len);
+        assert(g_nready == 1);
+        assert(memcmp(g_info.assigned_ip, HOST4, 4) == 0);
+        assert(g_info.assigned_prefix == 32);
+        assert(mqvpn_client_set_tun_active(c, 1, -1) == MQVPN_OK);
+        assert(src_passes(c, HOST4) == 1);
+        assert(src_passes(c, LAN_SRC) == 1 && src_passes(c, lan_b) == 1);
+        assert(src_passes(c, OFF_LAN_SRC) == 0);
+        assert_lane(c, 0);
+
+        /* the list and its answer both reach a client that asked */
+        len = 0;
+        put_list(body, sizeof(body), &len, &l, !id);
+        fake_xqc_fire_tunnel_body(body, len);
+        assert(g_nready == 1 && g_nclosed == 0 && fake_xqc_cmds.conn_close == 0);
+        assert(mqvpn_client_get_state(c) == MQVPN_STATE_ESTABLISHED);
+        mqvpn_client_destroy(c);
+    }
+}
+
+static void
+no_lane_case(const mqvpn_addr_list_t *l)
 {
     mqvpn_client_t *c = start_client(tweak_hybrid, 0);
-    const mqvpn_addr_list_t l = list_lan(192, 168, 100, 24);
-    establish(c, &l, NULL, 0);
+    establish(c, l, NULL, 0);
     assert(mqvpn_client_test_conn_has_lane(c) == 0);
     assert(syn_goes_raw(c, LAN_SRC) == 1);
     assert(syn_goes_raw(c, HOST4) == 1);
@@ -753,16 +792,30 @@ lan_connection_has_no_lane(void)
     assert(after.pkts_lane_dgram == before.pkts_lane_dgram + 1);
     assert(after.pkts_lane_tcp == 0);
 
-    /* and through the whole TUN path: the SYN leaves as a datagram */
-    uint8_t syn[40];
-    make_syn(syn, LAN_SRC);
-    const unsigned sent = fake_xqc_cmds.dgram_send;
-    assert(mqvpn_client_on_tun_packet(c, syn, sizeof(syn)) == MQVPN_OK);
-    assert(fake_xqc_cmds.dgram_send == sent + 1);
+    /* and through the whole TUN path: each SYN leaves as a datagram */
+    const uint8_t *const srcs[] = {LAN_SRC, HOST4};
+    for (int i = 0; i < 2; i++) {
+        uint8_t syn[40];
+        make_syn(syn, srcs[i]);
+        const unsigned sent = fake_xqc_cmds.dgram_send;
+        assert(mqvpn_client_on_tun_packet(c, syn, sizeof(syn)) == MQVPN_OK);
+        assert(fake_xqc_cmds.dgram_send == sent + 1);
+    }
 
     assert(fake_xqc_cmds.h3_request_create == 1); /* no mqvpn-tcp request */
+    assert(g_nlwip_fails == 0);
     assert_hybrid_config(c, 1);
     mqvpn_client_destroy(c);
+}
+
+static void
+lan_connection_has_no_lane(void)
+{
+    mqvpn_addr_list_t l = list_lan(192, 168, 100, 24);
+    no_lane_case(&l);
+    memcpy(l.lan[0].addr, LAN_SRC, 4);
+    l.lan[0].prefix = 32;
+    no_lane_case(&l);
 }
 
 static void
@@ -804,6 +857,24 @@ legacy_lan_after_host(void)
     uint8_t body[sizeof(LEGACY_HOST) + sizeof(LEGACY_LAN)];
     memcpy(body, LEGACY_HOST, sizeof(LEGACY_HOST));
     memcpy(body + sizeof(LEGACY_HOST), LEGACY_LAN, sizeof(LEGACY_LAN));
+    establish(c, NULL, body, sizeof(body));
+    assert(memcmp(g_info.assigned_ip, HOST4, 4) == 0 && g_info.assigned_prefix == 32);
+    assert(src_passes(c, HOST4) == 1);
+    assert(src_passes(c, LAN_SRC) == 0);
+    assert_lane(c, 1);
+    assert(g_nlan_logs == 0);
+    mqvpn_client_destroy(c);
+}
+
+/* Without the agreement a second /32 after the host is no LAN either. */
+static void
+legacy_two_v4_32(void)
+{
+    mqvpn_client_t *c = start_client(tweak_hybrid, 0);
+    uint8_t body[2 * sizeof(LEGACY_HOST)];
+    memcpy(body, LEGACY_HOST, sizeof(LEGACY_HOST));
+    memcpy(body + sizeof(LEGACY_HOST), LEGACY_HOST, sizeof(LEGACY_HOST));
+    memcpy(body + 2 * sizeof(LEGACY_HOST) - 5, LAN_SRC, 4);
     establish(c, NULL, body, sizeof(body));
     assert(memcmp(g_info.assigned_ip, HOST4, 4) == 0 && g_info.assigned_prefix == 32);
     assert(src_passes(c, HOST4) == 1);
@@ -922,10 +993,12 @@ main(void)
     RUN(legacy_ignores_address_request);
     RUN(request_write_blocked_then_sent);
     RUN(lan_sources_pass);
+    RUN(lan32_keeps_host_address);
     RUN(lan_connection_has_no_lane);
     RUN(host_only_keeps_lane);
     RUN(slash0_passes_everything);
     RUN(legacy_lan_after_host);
+    RUN(legacy_two_v4_32);
     RUN(legacy_lan_before_host);
     RUN(normal_lan_normal);
     RUN(hybrid_disabled_lan);
