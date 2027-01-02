@@ -131,7 +131,9 @@ on_answer(evutil_socket_t fd, short what, void *arg)
         finish(r, 0); /* timed out, or never started */
         return;
     }
-    long n = (long)recv(fd, (char *)&r->answer + r->got, sizeof(r->answer) - r->got, 0);
+    /* Winsock takes the length as an int */
+    int left = (int)(sizeof(r->answer) - r->got);
+    long n = (long)recv(fd, (char *)&r->answer + r->got, left, 0);
     if (n < 0) {
         int err = evutil_socket_geterror(fd);
 #ifdef _WIN32
