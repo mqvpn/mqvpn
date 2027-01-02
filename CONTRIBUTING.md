@@ -53,7 +53,8 @@ Changes to the control API or the connection lifecycle also need the netns
 e2e suite in `scripts/ci_e2e/`. It needs Linux and root, plus the packages
 the `netns-tests` job in `.github/workflows/ci.yml` installs. For the
 control API run `run_control_api_test.sh`; for the connection lifecycle,
-`run_reconnect_test.sh`, `run_dellink_test.sh`, `run_8paths_dellink_test.sh`,
+`run_reconnect_test.sh`, `run_server_reresolve_test.sh`,
+`run_dellink_test.sh`, `run_8paths_dellink_test.sh`,
 `run_carrier_flap_test.sh`, `run_addr_del_failover_test.sh`,
 `run_admin_down_test.sh`, `run_validation_blackhole_test.sh` and
 `run_route_gate_test.sh`. If you cannot run them, say so under Validation
