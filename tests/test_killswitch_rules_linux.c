@@ -315,6 +315,38 @@ test_server_rule_follows_server(fake_cmd_env_t *e)
 }
 
 /* ================================================================
+ * 2c. a firewall reload took the chain, then the server moved: the chain put
+ *     back at tunnel-up is for the new address, and the next move starts there
+ * ================================================================ */
+static void
+test_server_rule_after_reload(fake_cmd_env_t *e)
+{
+    platform_ctx_t p, v6;
+    init_ctx_v4(&p);
+    init_ctx_v6(&v6);
+    struct sockaddr_storage v4_addr = p.server_addr;
+    ASSERT_EQ_INT(setup_killswitch(&p), 0, "setup rc");
+
+    p.server_addr = v6.server_addr;
+    fake_cmd_set_fail_substr("-I");
+    ASSERT_EQ_INT(killswitch_follow_server(&p), -1, "no chain to insert into");
+    fake_cmd_set_fail_substr("-C|OUTPUT");
+    ASSERT_EQ_INT(killswitch_allow_tun(&p), 0, "tunnel-up rc");
+    fake_cmd_clear_fail();
+
+    char log[8192], add[NEEDLE_MAX], del[NEEDLE_MAX];
+    on_chain(add, "iptables", "-I", V4_SERVER_RULE);
+    on_chain(del, "ip6tables", "-D", V6_SERVER_RULE);
+    const char *swap[] = {add, del};
+    fake_cmd_reset(e);
+    p.server_addr = v4_addr;
+    ASSERT_EQ_INT(killswitch_follow_server(&p), 0, "move back rc");
+    fake_cmd_read_log(e, log, sizeof(log));
+    assert_log_order(log, swap, 2, "moved back after a reload");
+    cleanup_killswitch(&p);
+}
+
+/* ================================================================
  * 3. the TUN's ACCEPT follows the TUN and nothing else moves
  * ================================================================ */
 static void
@@ -506,6 +538,7 @@ main(void)
     test_v4_server(&e);
     test_v6_server(&e);
     test_server_rule_follows_server(&e);
+    test_server_rule_after_reload(&e);
     test_tun_rule_follows_tun(&e);
     test_setup_failure_undoes(&e);
     test_gating_noops(&e);

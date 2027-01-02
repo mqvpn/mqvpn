@@ -220,6 +220,8 @@ killswitch_allow_tun(platform_ctx_t *p)
     if (ks_family_ensure(p, KS_IPV4) < 0 ||
         (p->ks_v6_active && ks_family_ensure(p, KS_IPV6) < 0))
         return -1;
+    /* a chain put back is for server_addr, which ks_server may not say yet */
+    if (killswitch_follow_server(p) < 0) return -1;
 
     snprintf(p->ks_tun, sizeof(p->ks_tun), "%s", p->tun.name);
     if (ks_tun_rule(p, KS_IPV4, "-I") < 0 ||
