@@ -312,7 +312,7 @@ ADDRESS_ASSIGN per address family, which a full-list reader takes as the
 withdrawal of the first family. Those per-family capsules remain only for a
 peer that does not declare the header.
 
-## §10 Build, test and small decisions (2026-04 – 2026-07)
+## §10 Build, test and small decisions (2026-04 – 2027-01)
 
 - `build.sh` forces `CMAKE_BUILD_TYPE=Release`, which defines `NDEBUG` and
   silently no-ops `assert()`-based unit tests. Never base a "tests pass"
@@ -343,10 +343,16 @@ peer that does not declare the header.
 - MTU config upper bound stays 9000 until `max_pkt_out_size` becomes
   configurable (then raise to 9216).
 - To add a config key:
-  - add one row to the config descriptor table in `src/config.c`;
-  - add one key to the parity test (`test_ini_json_scalar_parity` in
-    `tests/test_config.c`);
-  - add the key to the website configuration pages.
+  - a key with one value: add one row to the config descriptor table in
+    `src/config.c` and one key to the parity test
+    (`test_ini_json_scalar_parity` in `tests/test_config.c`);
+  - a repeatable key (`User`, `UserRoutes`): write its case in the INI and the
+    JSON parser by hand, with one function that both call to check and store
+    an entry, and a parity test over every reader
+    (`tests/test_config_parity.c`). A table row describes one scalar field; a
+    repeatable key appends to a list, and an entry can refer to another one
+    (`UserRoutes` names a `User`);
+  - either way, add the key to the website configuration pages.
 - Benchmark outputs: `ci_sweep_results/` is transient (gitignored);
   `bench_results/` is the tracked archive for results worth keeping.
 

@@ -106,10 +106,18 @@ in step 5, ends in the platform code that uses it instead of a setter call.
 1. `src/config.h`: the field in `mqvpn_file_config_t`, and a non-zero default
    in `mqvpn_config_defaults()` (`src/config.c`). `[Reorder]` and `[Hybrid]`
    keys go in the struct it embeds and in that struct's own default function.
-2. `src/config.c`: one row in the descriptor table, with the INI and the JSON
-   name. `tests/test_config.c`: the key in `test_ini_json_scalar_parity`.
+2. A key with one value: one row in the descriptor table of `src/config.c`,
+   with the INI and the JSON name, and the key in
+   `test_ini_json_scalar_parity` (`tests/test_config.c`).
+   A repeatable key (`User`, `UserRoutes`) has no row. It has a hand-written
+   case in the INI parser and in the CLI JSON parser of `src/config.c`, both
+   calling one function that checks and stores an entry, and a test in
+   `tests/test_config_parity.c` that gives the same config to
+   `mqvpn_config_load`, `mqvpn_config_load_json_filecfg` and, when the library
+   reads the key, `mqvpn_config_load_json`.
 3. `website/guide/configuration.md` and `website/ja/guide/configuration.md`:
-   both names. `scripts/lint/check_config_docs.sh` (CI) checks this.
+   both names. `scripts/lint/check_config_docs.sh` (CI) checks this. It finds
+   the keys of the table by itself; add a repeatable key to its list of names.
 4. The library: a `mqvpn_config_set_*()` setter that checks the value
    (`include/libmqvpn.h`, `src/mqvpn_config.c`), the field and its default in
    `struct mqvpn_config_s` (`src/mqvpn_internal.h`) and `mqvpn_config_new()`.
