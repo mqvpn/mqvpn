@@ -71,7 +71,8 @@ ks_family_remove(const char *ipt, const char *ks_chain, const char *ks_comment)
 }
 
 /* Append (op "-A"), insert ("-I"), delete ("-D") or look for ("-C") the ACCEPT
- * for a server address, in its family's chain. */
+ * for a server address, in its family's chain. Returns iptables' exit status,
+ * -1 if it did not run: "-C" exits with 1 when there is no such rule. */
 static int
 ks_server_rule(const platform_ctx_t *p, const char *op,
                const struct sockaddr_storage *server)
@@ -83,7 +84,10 @@ ks_server_rule(const platform_ctx_t *p, const char *op,
     snprintf(port, sizeof(port), "%d", p->server_port);
     const char *rule[] = {ipt, op,        p->ks_chain, "-p", "udp",    "-d",
                           dst, "--dport", port,        "-j", "ACCEPT", NULL};
-    return run_iptables_cmd(rule);
+    /* "-C" prints an error when there is no such rule, which is no error here */
+    helper_opts_t opts = {.stdout_fd = -1, .discard_output = strcmp(op, "-C") == 0};
+    pid_t pid = helper_spawn(rule, opts);
+    return pid < 0 ? -1 : helper_wait_status(pid);
 }
 
 /* Install one family's rules. The chain is complete, DROP included, before
@@ -162,11 +166,14 @@ killswitch_follow_server(platform_ctx_t *p)
 {
     if (!p->killswitch_active || mqvpn_sa_same_ip(&p->ks_server, &p->server_addr))
         return 0;
-    /* before the chain's DROP; the old one goes only once the new one is in */
-    if (ks_server_rule(p, "-I", &p->server_addr) < 0) return -1;
+    /* Before the chain's DROP; the old one goes only once the new one is in.
+     * An earlier try that could not be undone may have left it in. */
+    if (ks_server_rule(p, "-C", &p->server_addr) != 0 &&
+        ks_server_rule(p, "-I", &p->server_addr) != 0)
+        return -1;
     /* a delete also fails on a rule that is already gone, which is fine */
-    if (ks_server_rule(p, "-D", &p->ks_server) < 0 &&
-        ks_server_rule(p, "-C", &p->ks_server) == 0) {
+    if (ks_server_rule(p, "-D", &p->ks_server) != 0 &&
+        ks_server_rule(p, "-C", &p->ks_server) != 1) {
         (void)ks_server_rule(p, "-D", &p->server_addr);
         return -1;
     }

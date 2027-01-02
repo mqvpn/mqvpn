@@ -74,11 +74,19 @@ static void
 setup_fixture(fake_cmd_env_t *e)
 {
     /* "-S <chain>" asks whether the chain is still there. It exits with
-     * KS_FAKE_LIST_STATUS, by default 1: no such chain. */
+     * KS_FAKE_LIST_STATUS, by default 1: no such chain. "-C" of a server
+     * ACCEPT exits with KS_FAKE_V4_RULE_STATUS or KS_FAKE_V6_RULE_STATUS, by
+     * default 1: no such rule. */
     fake_cmd_install(e, "iptables",
-                     "if [ \"$1\" = -S ]; then exit ${KS_FAKE_LIST_STATUS:-1}; fi");
+                     "case \"$*\" in\n"
+                     "-S*) exit ${KS_FAKE_LIST_STATUS:-1} ;;\n"
+                     "-C*udp*) exit ${KS_FAKE_V4_RULE_STATUS:-1} ;;\n"
+                     "esac");
     fake_cmd_install(e, "ip6tables",
-                     "if [ \"$1\" = -S ]; then exit ${KS_FAKE_LIST_STATUS:-1}; fi");
+                     "case \"$*\" in\n"
+                     "-S*) exit ${KS_FAKE_LIST_STATUS:-1} ;;\n"
+                     "-C*udp*) exit ${KS_FAKE_V6_RULE_STATUS:-1} ;;\n"
+                     "esac");
 }
 
 static void
@@ -262,12 +270,33 @@ test_server_rule_follows_server(fake_cmd_env_t *e)
     char undo[NEEDLE_MAX];
     on_chain(undo, "ip6tables", "-D", V6_SERVER_RULE);
     const char *undone[] = {add, del, undo};
+    const char *not_gone[] = {"0", "4"}; /* there, and could not look */
+    for (int i = 0; i < 2; i++) {
+        fake_cmd_reset(e);
+        fake_cmd_set_fail_substr("iptables|-D");
+        setenv("KS_FAKE_V4_RULE_STATUS", not_gone[i], 1);
+        ASSERT_EQ_INT(killswitch_follow_server(&p), -1, "failed delete rc");
+        fake_cmd_clear_fail();
+        unsetenv("KS_FAKE_V4_RULE_STATUS");
+        fake_cmd_read_log(e, log, sizeof(log));
+        assert_log_order(log, undone, 3, "failed delete undoes the insert");
+    }
+
+    /* the undo failed too: the new ACCEPT is there, no second copy */
+    platform_ctx_t again = p;
     fake_cmd_reset(e);
-    fake_cmd_set_fail_substr("iptables|-D");
-    ASSERT_EQ_INT(killswitch_follow_server(&p), -1, "failed delete rc");
-    fake_cmd_clear_fail();
+    setenv("KS_FAKE_V6_RULE_STATUS", "0", 1);
+    ASSERT_EQ_INT(killswitch_follow_server(&again), 0, "swap rc, new one left in");
+    unsetenv("KS_FAKE_V6_RULE_STATUS");
     fake_cmd_read_log(e, log, sizeof(log));
-    assert_log_order(log, undone, 3, "failed delete undoes the insert");
+    ASSERT_TRUE(strstr(log, "|-I|") == NULL && strstr(log, del) != NULL,
+                "new ACCEPT left in: only the old one goes");
+
+    /* the old ACCEPT is already gone, as after a flush from outside */
+    again = p;
+    fake_cmd_set_fail_substr("iptables|-D");
+    ASSERT_EQ_INT(killswitch_follow_server(&again), 0, "swap rc, old one gone");
+    fake_cmd_clear_fail();
 
     fake_cmd_reset(e);
     ASSERT_EQ_INT(killswitch_follow_server(&p), 0, "swap rc, after a failed one");
