@@ -975,7 +975,8 @@ svr_send_capsule(mqvpn_server_t *s, svr_stream_t *stream, xqc_h3_request_t *h3_r
     return -1;
 }
 
-/* End the tunnel stream only, for a peer that sent a malformed capsule.
+/* End the tunnel stream only, for a peer that sent a malformed capsule (RFC 9297
+ * §3.3: a malformed message, so H3_MESSAGE_ERROR per RFC 9114 §4.1.2).
  * Everything else goes first: the close can free the stream before it
  * returns. */
 static void
@@ -989,7 +990,7 @@ svr_end_tunnel_stream(mqvpn_server_t *s, svr_stream_t *stream,
     /* No longer the tunnel stream: its close must not release a tunnel the
      * connection set up in the meantime. */
     stream->role = SVR_STREAM_ROLE_UNKNOWN;
-    xqc_int_t rc = xqc_h3_request_close(h3_request);
+    xqc_int_t rc = xqc_h3_request_close_with_error(h3_request, H3_MESSAGE_ERROR);
     if (rc != XQC_OK) LOG_W(s, "closing the tunnel stream: %d", (int)rc);
 }
 

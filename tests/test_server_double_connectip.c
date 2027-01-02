@@ -68,6 +68,7 @@ static int g_handshake_finished = 0;
 typedef struct {
     int status;          /* :status captured from the response, -1 = not yet seen */
     int closed;          /* h3_request_close_notify fired */
+    int reset_code;      /* error code of the peer's RESET_STREAM, 0 = none */
     char sched_echo[16]; /* mqvpn-scheduler value from the response, "" = absent */
     int dedup_echo;      /* response carried the mqvpn-dedup echo */
     char hdrs[8][64];    /* every response header, as "name: value" */
@@ -292,6 +293,14 @@ cli_send_connect_ip(xqc_h3_request_t *req, int svr_port, const cli_opts_t *o)
 
     /* fin=0: a connect-ip tunnel keeps the stream open for capsules. */
     return xqc_h3_request_send_headers(req, &headers, 0) < 0 ? -1 : 0;
+}
+
+static void
+cli_h3_request_closing(xqc_h3_request_t *h3_request, xqc_int_t err, void *user_data)
+{
+    (void)h3_request;
+    cli_req_ctx_t *ctx = user_data;
+    if (ctx) ctx->reset_code = err;
 }
 
 static int
@@ -781,6 +790,7 @@ cli_engine_new(void)
         .h3r_cbs =
             {
                 .h3_request_close_notify = cli_h3_request_close,
+                .h3_request_closing_notify = cli_h3_request_closing,
                 .h3_request_read_notify = cli_h3_request_read,
             },
         .h3_ext_dgram_cbs = {.dgram_read_notify = cli_dgram_read},
@@ -1252,6 +1262,7 @@ ends_stream(const env_t *e, uint64_t type, const uint8_t *payload, size_t len,
     WAIT(e, g_al.closed && mqvpn_server_get_n_clients(e->svr) == 0);
     rc |= check(g_al.closed && mqvpn_server_get_n_clients(e->svr) == 0, what);
     rc |= check(g_end_stream_logs == ends + 1, "one stream-end line");
+    rc |= check(g_al.reset_code == H3_MESSAGE_ERROR, "reset with H3_MESSAGE_ERROR");
     return rc;
 }
 
@@ -1281,6 +1292,7 @@ fin_inside_capsule(const env_t *e, int fin_alone, const char *what)
     rc |= check(g_al.closed && mqvpn_server_get_n_clients(e->svr) == 0 &&
                     g_end_stream_logs == ends + 1,
                 what);
+    rc |= check(g_al.reset_code == H3_MESSAGE_ERROR, "reset with H3_MESSAGE_ERROR");
     return rc;
 }
 
