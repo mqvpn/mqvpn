@@ -997,7 +997,8 @@ DropLike(i, ev) ==
                /\ UNCHANGED closing
           ELSE /\ UNCHANGED <<pendingXqcRemoval, idleSpent, xqcSideActive>>
                /\ closing' = (closing \/ due)
-  /\ Fire(i, ev, NoCtx)
+  /\ slot' = [slot EXCEPT ![i] = Fsm!DropLikeStep(@, ev, NoCtx, conn \in ConnUp)]
+  /\ lastInc' = [lastInc EXCEPT ![i] = inc[i]]
   /\ releaseObligations' = IF opsSet[i] /\ ~slot[i].released
                            THEN releaseObligations \cup {<<i, inc[i]>>}
                            ELSE releaseObligations

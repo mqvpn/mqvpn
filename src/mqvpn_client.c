@@ -1075,6 +1075,14 @@ client_reset_path_runtime(mqvpn_client_t *c, path_entry_t *p)
     path_on_event(c, p, PATH_EVENT_CONN_RESET, &ctx);
 }
 
+/* After a drop or remove between connections: xquic holds no path then, and
+ * no removal will come to let the released slot be reused before the retry. */
+static void
+client_forget_dead_conn_path(mqvpn_client_t *c, path_entry_t *p)
+{
+    if (!c->conn) client_reset_path_runtime(c, p);
+}
+
 static void
 client_reset_paths_for_reconnect(mqvpn_client_t *c)
 {
@@ -3880,6 +3888,7 @@ mqvpn_client_remove_path(mqvpn_client_t *c, mqvpn_path_handle_t path)
 
     path_event_ctx_t ctx = {.now_us = client_now_us(c)};
     path_on_event(c, p, PATH_EVENT_REMOVE_API, &ctx);
+    client_forget_dead_conn_path(c, p);
     return MQVPN_OK;
 }
 
@@ -3916,6 +3925,7 @@ mqvpn_client_on_platform_path_dropped(mqvpn_client_t *c, mqvpn_path_handle_t han
     p->drop_reason = info ? info->reason : MQVPN_PLATFORM_REASON_UNKNOWN;
     path_event_ctx_t ctx = {.now_us = client_now_us(c)};
     path_on_event(c, p, PATH_EVENT_PLATFORM_DROP, &ctx);
+    client_forget_dead_conn_path(c, p);
     return MQVPN_OK;
 }
 

@@ -157,7 +157,8 @@ OnManualReactivate(s, ctx) ==
   ELSE NoOp(s)
 
 \* PLATFORM_DROP and REMOVE_API: same field effects, different reason code.
-\* The xquic fields are left for the lazy cleanup.
+\* The xquic fields are left for the lazy cleanup, or without a connection
+\* for the CONN_RESET the caller dispatches next (DropLikeStep).
 OnDropLike(s) ==
   IF s.state \in {"ClosedDropped", "ClosedFree"} THEN NoOp(s)
   ELSE R([s EXCEPT !.attached = FALSE, !.retryArmed = FALSE,
@@ -208,5 +209,11 @@ Step(s, ev, ctx) ==
       retryUpd   |-> h.retryUpd,
       stableUpd  |-> h.stableUpd,
       retriesUpd |-> h.retriesUpd]
+
+\* The slot after a drop or remove (ev): without a connection the client
+\* follows it with CONN_RESET (client_forget_dead_conn_path, mqvpn_client.c).
+DropLikeStep(s, ev, ctx, connUp) ==
+  LET d == Step(s, ev, ctx).slot
+  IN IF connUp THEN d ELSE Step(d, "CONN_RESET", ctx).slot
 
 ================================================================================

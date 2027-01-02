@@ -474,7 +474,8 @@ ApiAdd ==
 \* (mqvpn_client.c): a live path is abandoned first, only when a
 \* connection exists; xqc_conn_close_path may fail (multipath off, only
 \* active path, closing: xqc_multipath.c) and the caller ignores
-\* that. A failed abandon leaves the xquic path as it was. Then the event;
+\* that. A failed abandon leaves the xquic path as it was. Then the event,
+\* and without a connection CONN_RESET (DropLikeStep);
 \* the platform now owes the release of an installed transport.
 \*
 \* Departure from the code: the abandon may succeed on the slot's
@@ -492,7 +493,8 @@ DropLike(ev) ==
        THEN /\ pendingXqcRemoval' = pendingXqcRemoval \cup {<<slot.xqcId, inc>>}
             /\ xqcSideActive' = FALSE
        ELSE UNCHANGED <<pendingXqcRemoval, xqcSideActive>>
-  /\ Fire(ev, NoCtx)
+  /\ slot' = Fsm!DropLikeStep(slot, ev, NoCtx, conn \in ConnUp)
+  /\ lastTrigger' = <<ev, inc>>
   /\ releaseObligations' = IF opsSet /\ ~slot.released
                            THEN releaseObligations \cup {inc}
                            ELSE releaseObligations

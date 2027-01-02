@@ -143,7 +143,10 @@ The drop contract, end to end:
    xqc_path_id==0`. Two independent async completions each check the gate:
    the release above, and the `PATH_ABANDON` landing as
    `PATH_EVENT_XQUIC_REMOVED` (which clears the xquic-side fields). Whichever
-   lands last moves the slot to `CLOSED_FREE`.
+   lands last moves the slot to `CLOSED_FREE`. Between connections xquic holds
+   no path and no removal will come, so the drop or remove clears those fields
+   itself and the release alone frees the slot: a platform can then replace
+   every socket of a full table before the retry.
 
 `remove_path()` uses the same close-then-dispatch pattern. Both drop and
 remove send `PATH_ABANDON`, which frees the CID/path_id slot for reuse
