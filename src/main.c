@@ -643,6 +643,13 @@ merge_settings(const struct cli_args *cli, const mqvpn_file_config_t *f,
                                                  : (f->auth_key[0] ? f->auth_key : NULL));
 
     if (cli->n_users > 0) {
+        for (int i = 0; i < f->n_users; i++) {
+            if (!f->users[i].n_routes) continue;
+            snprintf(err, errlen,
+                     "--user replaces the users of the config file, which has "
+                     "UserRoutes; put the user in the file");
+            return -1;
+        }
         eff->users = cli->users;
         eff->n_users = cli->n_users;
     } else {

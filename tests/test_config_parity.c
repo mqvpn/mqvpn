@@ -21,11 +21,15 @@
 #include "mqvpn_config_rules.h"
 #include "mqvpn_internal.h"
 #include "mqvpn_sched_names.h"
+#include "vpn_server.h"
 
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
 
 static int g_pass = 0, g_fail = 0;
 
@@ -336,6 +340,95 @@ test_defaults_agree(void)
     mqvpn_config_free(l);
 }
 
+/* ---- UserRoutes ---- */
+
+/* Compared with a literal list, so a reader that ignores the key fails even
+ * when the others do too. */
+static void
+check_routed_users(const mqvpn_config_t *l, const char *reader)
+{
+    static const struct {
+        const char *name, *key, *ip;
+        int n_routes;
+        mqvpn_lan_prefix_t routes[2];
+    } want[] = {
+        {"tokyo", "kt", "10.0.0.2", 2, {{{192, 168, 10, 0}, 24}, {{172, 16, 5, 9}, 32}}},
+        {"osaka", "ko", "10.0.0.3", 1, {{{10, 64, 0, 0}, 10}}},
+    };
+    check(l->n_users == 2, reader, "n_users", l->n_users);
+    for (int i = 0; i < 2; i++) {
+        check(strcmp(l->users[i].name, want[i].name) == 0, reader, "name", i);
+        check(strcmp(l->users[i].key, want[i].key) == 0, reader, "key", i);
+        check(l->users[i].ip4 == inet_addr(want[i].ip), reader, "ip4", i);
+        check(l->users[i].n_routes == want[i].n_routes, reader, "n_routes",
+              l->users[i].n_routes);
+        for (int j = 0; j < want[i].n_routes; j++) {
+            const mqvpn_lan_prefix_t *got = &l->users[i].routes[j];
+            check(memcmp(got->addr, want[i].routes[j].addr, 4) == 0 &&
+                      got->prefix == want[i].routes[j].prefix,
+                  reader, want[i].name, j);
+        }
+    }
+}
+
+static void
+check_routed_users_bridged(const mqvpn_file_config_t *f, const char *reader)
+{
+    mqvpn_server_cfg_t s = {
+        .listen_addr = "0.0.0.0",
+        .listen_port = 443,
+        .subnet = "10.0.0.0/24",
+        .users = f->users,
+        .n_users = f->n_users,
+        .max_clients = f->max_clients,
+        .scheduler = MQVPN_SCHEDULER_DEFAULT,
+        .reinj_srtt_factor_pct = f->reinjection_srtt_factor_pct,
+        .reinj_hard_deadline_ms = f->reinjection_hard_deadline_ms,
+        .reinj_deadline_lower_bound_ms = f->reinjection_deadline_lower_bound_ms,
+        .reorder = f->reorder,
+        .hybrid = f->hybrid,
+    };
+    mqvpn_config_t *l = mqvpn_config_new();
+    check(mqvpn_platform_apply_server_config(l, &s) == MQVPN_OK, reader, "bridge", 0);
+    check_routed_users(l, reader);
+    mqvpn_config_free(l);
+}
+
+static void
+test_user_routes_three_readers(void)
+{
+    static const char ini[] = "[Auth]\n"
+                              "User = tokyo:kt:10.0.0.2\n"
+                              "User = osaka:ko:10.0.0.3\n"
+                              "UserRoutes = tokyo:192.168.10.0/24\n"
+                              "UserRoutes = osaka:10.64.0.0/10\n"
+                              "UserRoutes = tokyo:172.16.5.9/32\n";
+    static const char json[] =
+        "{\"users\":[\"tokyo:kt:10.0.0.2\",\"osaka:ko:10.0.0.3\"],"
+        "\"user_routes\":[\"tokyo:192.168.10.0/24\",\"osaka:10.64.0.0/10\","
+        "\"tokyo:172.16.5.9/32\"]}";
+    static mqvpn_file_config_t f;
+
+    char path[] = "/tmp/test_config_parity_XXXXXX";
+    int fd = mkstemp(path);
+    check(fd >= 0 && write(fd, ini, sizeof(ini) - 1) == (ssize_t)(sizeof(ini) - 1), "INI",
+          "temporary file", 0);
+    if (fd >= 0) close(fd);
+    mqvpn_config_defaults(&f);
+    check(mqvpn_config_load(&f, path) == 0, "INI", "load", 0);
+    unlink(path);
+    check_routed_users_bridged(&f, "INI");
+
+    mqvpn_config_defaults(&f);
+    check(mqvpn_config_load_json_filecfg(&f, json) == 0, "file JSON", "load", 0);
+    check_routed_users_bridged(&f, "file JSON");
+
+    mqvpn_config_t *l = mqvpn_config_new();
+    check(mqvpn_config_load_json(l, json) == MQVPN_OK, "library JSON", "load", 0);
+    check_routed_users(l, "library JSON");
+    mqvpn_config_free(l);
+}
+
 int
 main(void)
 {
@@ -345,6 +438,7 @@ main(void)
     test_int_ranges_agree();
     test_u64_ranges_agree();
     test_defaults_agree();
+    test_user_routes_three_readers();
 
     printf("test_config_parity: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

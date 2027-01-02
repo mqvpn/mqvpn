@@ -271,6 +271,118 @@ TEST(config_users_json_ip)
     mqvpn_config_free(cfg);
 }
 
+/* Each refused call must leave the whole config as it was. */
+#define ASSERT_REFUSED(cfg, call)                               \
+    do {                                                        \
+        mqvpn_config_t before_ = *(cfg);                        \
+        ASSERT_EQ(call, MQVPN_ERR_INVALID_ARG);                 \
+        ASSERT_EQ(memcmp(&before_, (cfg), sizeof(before_)), 0); \
+    } while (0)
+
+TEST(config_add_user_route)
+{
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    ASSERT_NOT_NULL(cfg);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "tokyo", "kt", "10.0.0.2"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "osaka", "ko", "10.0.0.3"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user_route(cfg, "osaka", "192.168.10.0/24"), MQVPN_OK);
+    ASSERT_EQ(cfg->users[0].n_routes, 0);
+    ASSERT_EQ(cfg->users[1].n_routes, 1);
+    ASSERT_EQ(cfg->users[1].routes[0].prefix, 24);
+    static const uint8_t net[4] = {192, 168, 10, 0};
+    ASSERT_EQ(memcmp(cfg->users[1].routes[0].addr, net, 4), 0);
+
+    static const char *const bad[] = {
+        "192.168.20.1/24",
+        "192.168.20.0",
+        "192.168.20.0/33",
+        "0.0.0.0/32",
+        "fd00::/64",
+        "nonsense/24",
+        "",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        ASSERT_REFUSED(cfg, mqvpn_config_add_user_route(cfg, "osaka", bad[i]));
+    ASSERT_REFUSED(cfg, mqvpn_config_add_user_route(cfg, "osaka", NULL));
+    ASSERT_REFUSED(cfg, mqvpn_config_add_user_route(cfg, NULL, "10.1.0.0/16"));
+    ASSERT_REFUSED(cfg, mqvpn_config_add_user_route(cfg, "kyoto", "10.1.0.0/16"));
+    ASSERT_EQ(mqvpn_config_add_user_route(NULL, "osaka", "10.1.0.0/16"),
+              MQVPN_ERR_INVALID_ARG);
+
+    char cidr[32];
+    for (int i = 1; i < MQVPN_USER_ROUTES_MAX; i++) {
+        snprintf(cidr, sizeof(cidr), "10.%d.0.0/16", i);
+        ASSERT_EQ(mqvpn_config_add_user_route(cfg, "osaka", cidr), MQVPN_OK);
+    }
+    ASSERT_EQ(cfg->users[1].n_routes, 16);
+    ASSERT_REFUSED(cfg, mqvpn_config_add_user_route(cfg, "osaka", "10.99.0.0/16"));
+
+    /* A user with routes cannot be redefined, nor a redefined one get routes. */
+    ASSERT_REFUSED(cfg, mqvpn_config_add_user(cfg, "osaka", "other"));
+    ASSERT_REFUSED(cfg, mqvpn_config_add_user_ip(cfg, "osaka", "other", "10.0.0.9"));
+    ASSERT_EQ(mqvpn_config_add_user(cfg, "tokyo", "kt2"), MQVPN_OK);
+    ASSERT_REFUSED(cfg, mqvpn_config_add_user_route(cfg, "tokyo", "10.99.0.0/16"));
+
+    /* New entries reuse the bytes of removed ones. */
+    ASSERT_EQ(mqvpn_config_remove_user(cfg, "osaka"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user(cfg, "nagoya", "kn"), MQVPN_OK);
+    ASSERT_STR_EQ(cfg->users[1].name, "nagoya");
+    ASSERT_EQ(cfg->users[1].n_routes, 0);
+    ASSERT_EQ(mqvpn_config_remove_user(cfg, "nagoya"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_remove_user(cfg, "tokyo"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user(cfg, "kobe", "kk"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user_route(cfg, "kobe", "10.99.0.0/16"), MQVPN_OK);
+    mqvpn_config_free(cfg);
+}
+
+TEST(config_user_routes_json)
+{
+#define USERS "\"users\":[\"tokyo:kt:10.0.0.2\",\"osaka:ko:10.0.0.3\"]"
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    ASSERT_NOT_NULL(cfg);
+    ASSERT_EQ(mqvpn_config_load_json(cfg, "{\"user_routes\":[\"tokyo:192.168.10.0/24\","
+                                          "\" osaka : 10.1.0.0/16 \"]," USERS "}"),
+              MQVPN_OK);
+    ASSERT_EQ(cfg->n_users, 2);
+    ASSERT_EQ(cfg->users[0].n_routes, 1);
+    ASSERT_EQ(cfg->users[0].routes[0].prefix, 24);
+    ASSERT_EQ(cfg->users[1].n_routes, 1);
+    ASSERT_EQ(cfg->users[1].routes[0].prefix, 16);
+
+    static const char *const bad[] = {
+        "{" USERS ",\"user_routes\":\"tokyo:192.168.10.0/24\"}",
+        "{" USERS ",\"user_routes\":[5]}",
+        "{" USERS ",\"user_routes\":[{\"tokyo\":\"192.168.10.0/24\"}]}",
+        "{" USERS ",\"user_routes\":[\"192.168.10.0/24\"]}",
+        "{" USERS ",\"user_routes\":[\":192.168.10.0/24\"]}",
+        "{" USERS ",\"user_routes\":[\"tokyo:\"]}",
+        "{" USERS ",\"user_routes\":[\"kyoto:192.168.10.0/24\"]}",
+        "{" USERS ",\"user_routes\":[\"tokyo:192.168.10.1/24\"]}",
+        "{" USERS ",\"user_routes\":[\"tokyo:192.168.10.0/33\"]}",
+        "{" USERS ",\"user_routes\":[\"tokyo:192.168.10.0\"]}",
+        "{" USERS ",\"user_routes\":[\"tokyo:0.0.0.0/32\"]}",
+        "{" USERS ",\"user_routes\":[\"tokyo:fd00::/64\"]}",
+        "{" USERS ",\"user_routes\":[\"tokyo:192.168.100.0/00024\"]}",
+        "{\"users\":[\"tokyo:k1\",\"tokyo:k2\"],"
+        "\"user_routes\":[\"tokyo:192.168.10.0/24\"]}",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        ASSERT_EQ(mqvpn_config_load_json(cfg, bad[i]), MQVPN_ERR_INVALID_ARG);
+
+    for (int n = 16; n <= 17; n++) {
+        char json[1024];
+        size_t len = (size_t)snprintf(json, sizeof(json), "{" USERS ",\"user_routes\":[");
+        for (int i = 0; i < n; i++)
+            len += (size_t)snprintf(json + len, sizeof(json) - len,
+                                    "%s\"tokyo:10.%d.0.0/16\"", i ? "," : "", i);
+        snprintf(json + len, sizeof(json) - len, "]}");
+        ASSERT_EQ(mqvpn_config_load_json(cfg, json),
+                  n == 16 ? MQVPN_OK : MQVPN_ERR_INVALID_ARG);
+    }
+    mqvpn_config_free(cfg);
+#undef USERS
+}
+
 TEST(config_add_user_max_capacity)
 {
     mqvpn_config_t *cfg = mqvpn_config_new();
@@ -6770,6 +6882,8 @@ main(void)
     run_config_add_user_rejects_long_name();
     run_config_users_json_long_name();
     run_config_users_json_ip();
+    run_config_add_user_route();
+    run_config_user_routes_json();
     run_config_add_user_max_capacity();
     run_config_username_length();
     run_config_load_json();

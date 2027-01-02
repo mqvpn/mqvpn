@@ -645,6 +645,12 @@ MQVPN_API int mqvpn_config_add_user(mqvpn_config_t *cfg, const char *username,
  * returns MQVPN_ERR_INVALID_ARG and changes nothing. */
 MQVPN_API int mqvpn_config_add_user_ip(mqvpn_config_t *cfg, const char *username,
                                        const char *key, const char *ip);
+/* Gives a user a LAN prefix behind its client: "a.b.c.d/len", IPv4, length 0-32, no
+ * host bits, not 0.0.0.0/32. At most 16 per user. The user must exist, have been added
+ * once, and get a fixed address; mqvpn_server_new makes the checks that need the whole
+ * config. Returns MQVPN_ERR_INVALID_ARG and changes nothing on error. */
+MQVPN_API int mqvpn_config_add_user_route(mqvpn_config_t *cfg, const char *username,
+                                          const char *cidr);
 MQVPN_API int mqvpn_config_remove_user(mqvpn_config_t *cfg, const char *username);
 MQVPN_API int mqvpn_config_load_json(mqvpn_config_t *cfg, const char *json_text);
 MQVPN_API int mqvpn_config_set_insecure(mqvpn_config_t *cfg, int insecure);

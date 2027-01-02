@@ -275,7 +275,11 @@ test_server_all_fields_forwarded(void)
 {
     static const mqvpn_user_spec_t users[] = {
         {.name = "alice", .key = "ka", .ip = ""},
-        {.name = "bob", .key = "kb", .ip = "10.0.0.9"},
+        {.name = "bob",
+         .key = "kb",
+         .ip = "10.0.0.9",
+         .n_routes = 2,
+         .routes = {"192.168.10.0/24", "172.16.5.9/32"}},
     };
     mqvpn_server_cfg_t cfg;
     scfg_zero(&cfg);
@@ -331,6 +335,13 @@ test_server_all_fields_forwarded(void)
     ASSERT_EQ_INT(lc->users[0].ip4, 0, "users[0] from the pool");
     ASSERT_EQ_STR(lc->users[1].name, "bob", "users[1].name");
     ASSERT_EQ_INT(lc->users[1].ip4 != 0, 1, "users[1] fixed IP");
+    static const uint8_t net0[4] = {192, 168, 10, 0}, net1[4] = {172, 16, 5, 9};
+    ASSERT_EQ_INT(lc->users[0].n_routes, 0, "users[0] has no routes");
+    ASSERT_EQ_INT(lc->users[1].n_routes, 2, "users[1].n_routes");
+    ASSERT_EQ_INT(memcmp(lc->users[1].routes[0].addr, net0, 4), 0, "route 0 net");
+    ASSERT_EQ_INT(lc->users[1].routes[0].prefix, 24, "route 0 length");
+    ASSERT_EQ_INT(memcmp(lc->users[1].routes[1].addr, net1, 4), 0, "route 1 net");
+    ASSERT_EQ_INT(lc->users[1].routes[1].prefix, 32, "route 1 length");
     ASSERT_EQ_INT(lc->max_clients, 7, "max_clients");
     ASSERT_EQ_INT(lc->scheduler, MQVPN_SCHED_MINRTT, "server scheduler");
     ASSERT_EQ_INT(lc->allow_client_scheduler, 1, "allow_client_scheduler");
@@ -381,6 +392,8 @@ static void
 test_server_each_refusal_reported(void)
 {
     static const mqvpn_user_spec_t bad_user[] = {{.name = "a\"b", .key = "k", .ip = ""}};
+    static const mqvpn_user_spec_t bad_route[] = {
+        {.name = "bob", .key = "k", .n_routes = 1, .routes = {"192.168.10.1/24"}}};
     mqvpn_log_fn old_fn;
     void *old_ctx;
     mqvpn_log_swap_sink(capture_sink, NULL, &old_fn, &old_ctx);
@@ -407,6 +420,11 @@ test_server_each_refusal_reported(void)
             break;
         case 9: expect = "invalid TUN MTU;", cfg.tun_mtu = 100; break;
         case 10: expect = "invalid path MTU;", cfg.path_mtu = 100; break;
+        case 11:
+            expect = "invalid UserRoutes '192.168.10.1/24' for user 'bob' (IPv4 prefix "
+                     "/0-/32 without host bits, not 0.0.0.0/32)",
+            cfg.users = bad_route, cfg.n_users = 1;
+            break;
         default: mqvpn_log_swap_sink(old_fn, old_ctx, NULL, NULL); return;
         }
         g_last_err[0] = '\0';

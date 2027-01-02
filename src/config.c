@@ -6,13 +6,14 @@
  *
  * Scalar keys are described ONCE in cfg_keys[]; both the INI and JSON
  * parsers walk that table. To add a scalar key: add one table row (and a
- * test in tests/test_config.c). Complex keys (DNS/User/Path/ReorderRule)
- * are hand-written in both parsers.
+ * test in tests/test_config.c). Complex keys (DNS/User/UserRoutes/Path/
+ * ReorderRule) are hand-written in both parsers.
  */
 #include "config.h"
 #include "mqvpn_config_rules.h"
 #include "mqvpn_sched_names.h"
 #include "json_util.h"
+#include "user_routes.h"
 #include "user_spec.h"
 #include "libmqvpn.h"
 #include "log.h"
@@ -220,6 +221,7 @@ add_user_entry(mqvpn_file_config_t *cfg, const char *name, const char *key,
         if (strcmp(cfg->users[i].name, name) == 0) {
             snprintf(cfg->users[i].key, sizeof(cfg->users[i].key), "%s", key);
             if (ip) snprintf(cfg->users[i].ip, sizeof(cfg->users[i].ip), "%s", ip);
+            cfg->users[i].redefined = 1;
             return;
         }
     }
@@ -236,7 +238,44 @@ add_user_entry(mqvpn_file_config_t *cfg, const char *name, const char *key,
              key);
     snprintf(cfg->users[cfg->n_users].ip, sizeof(cfg->users[cfg->n_users].ip), "%s",
              ip ? ip : "");
+    /* A reused config holds the previous entry's bytes. */
+    cfg->users[cfg->n_users].redefined = 0;
+    cfg->users[cfg->n_users].n_routes = 0;
     cfg->n_users++;
+}
+
+/* Gives a user the route of one "NAME:CIDR". Every user must already be in cfg.
+ * Returns -1 (the load must fail) when the route is not added. */
+static int
+add_user_route(mqvpn_file_config_t *cfg, const char *spec, int lineno, const char *path)
+{
+    char buf[128], *name, *cidr;
+    if (mqvpn_user_route_split(spec, buf, &name, &cidr) < 0) {
+        LOG_ERR("%s:%d: invalid UserRoutes '%s': use NAME:CIDR with an IPv4 prefix", path,
+                lineno, spec);
+        return -1;
+    }
+
+    for (int i = 0; i < cfg->n_users; i++) {
+        mqvpn_user_spec_t *u = &cfg->users[i];
+        if (strcmp(u->name, name) != 0) continue;
+        if (u->redefined) {
+            LOG_ERR("%s:%d: invalid UserRoutes '%s': user '%s' is defined more than once",
+                    path, lineno, spec, name);
+            return -1;
+        }
+        if (u->n_routes >= MQVPN_USER_ROUTES_MAX) {
+            LOG_ERR("%s:%d: invalid UserRoutes '%s': a user can have at most %d", path,
+                    lineno, spec, MQVPN_USER_ROUTES_MAX);
+            return -1;
+        }
+        snprintf(u->routes[u->n_routes++], sizeof(u->routes[0]), "%s", cidr);
+        return 0;
+    }
+
+    LOG_ERR("%s:%d: invalid UserRoutes '%s': there is no user '%s'", path, lineno, spec,
+            name);
+    return -1;
 }
 
 /* Returns -1 when the fixed address is not IPv4 (a load error), 0 otherwise; other
@@ -311,6 +350,12 @@ json_read_users(mqvpn_file_config_t *cfg, yyjson_val *v)
     if (!cfg || !yyjson_is_arr(v)) return -1;
     cfg->n_users = 0;
     return mqvpn_json_parse_users(v, cfg, json_add_user_cb);
+}
+
+static int
+json_add_user_route_cb(void *ctx, const char *spec)
+{
+    return add_user_route((mqvpn_file_config_t *)ctx, spec, 0, "json");
 }
 
 /* Parse the "reorder_rules" JSON array of {proto, port, profile} objects into
@@ -1012,11 +1057,20 @@ json_read_reorder_rules(mqvpn_file_config_t *cfg, yyjson_val *arr)
     return 0;
 }
 
+/* The UserRoutes lines of an INI file, resolved once every User is known. */
+typedef struct {
+    int n;
+    struct {
+        const char *val; /* into the file buffer */
+        int lineno;
+    } line[MQVPN_ROUTE_TABLE_ROWS];
+} user_route_lines_t;
+
 /* Handle a key=value pair in the given section; sets *bad on a value that
  * must fail the load. */
 static void
 handle_kv(mqvpn_file_config_t *cfg, int section, const char *key, const char *val,
-          int lineno, const char *path, int *bad)
+          int lineno, const char *path, user_route_lines_t *routes, int *bad)
 {
     /* A Pin outside [Server] would be dropped as an unknown key and the
      * client would connect unpinned: fail the load instead. */
@@ -1037,6 +1091,17 @@ handle_kv(mqvpn_file_config_t *cfg, int section, const char *key, const char *va
     case SEC_AUTH:
         if (strcasecmp(key, "User") == 0) {
             if (parse_user_pair(cfg, val, lineno, path) < 0) *bad = 1;
+            return;
+        }
+        if (strcasecmp(key, "UserRoutes") == 0) {
+            if (routes->n >= MQVPN_ROUTE_TABLE_ROWS) {
+                LOG_ERR("%s:%d: invalid UserRoutes '%s': at most %d lines are supported",
+                        path, lineno, val, MQVPN_ROUTE_TABLE_ROWS);
+                *bad = 1;
+                return;
+            }
+            routes->line[routes->n].val = val;
+            routes->line[routes->n++].lineno = lineno;
             return;
         }
         break;
@@ -1285,6 +1350,12 @@ mqvpn_config_load_json_filecfg(mqvpn_file_config_t *cfg, const char *json_text)
         goto out;
     }
 
+    v = yyjson_obj_get(root, "user_routes");
+    if (v && mqvpn_json_parse_user_routes(v, cfg, json_add_user_route_cb) < 0) {
+        LOG_ERR("config: invalid \"user_routes\": use an array of \"name:CIDR\" strings");
+        goto out;
+    }
+
     v = yyjson_obj_get(root, "reorder_rules");
     if (v && json_read_reorder_rules(cfg, v) < 0) goto out;
 
@@ -1469,6 +1540,8 @@ mqvpn_config_load(mqvpn_file_config_t *cfg, const char *path)
     int lineno = 0;
     int section = SEC_NONE;
     int bad = 0;
+    user_route_lines_t routes;
+    routes.n = 0;
     for (char *line = start, *next; line; line = next) {
         next = strchr(line, '\n');
         if (next) *next++ = '\0';
@@ -1513,8 +1586,11 @@ mqvpn_config_load(mqvpn_file_config_t *cfg, const char *path)
             continue;
         }
         *eq = '\0';
-        handle_kv(cfg, section, trim(t), trim(eq + 1), lineno, path, &bad);
+        handle_kv(cfg, section, trim(t), trim(eq + 1), lineno, path, &routes, &bad);
     }
+    for (int i = 0; i < routes.n; i++)
+        if (add_user_route(cfg, routes.line[i].val, routes.line[i].lineno, path) < 0)
+            bad = 1;
 
     free(buf);
     return bad ? -1 : 0;

@@ -40,6 +40,13 @@ mqvpn_platform_apply_server_config(mqvpn_config_t *lib_cfg, const mqvpn_server_c
         rc = mqvpn_config_add_user_ip(lib_cfg, u->name, u->key, uip);
         if (rc != MQVPN_OK)
             LOG_ERR("invalid user '%s' (fixed IP %s)", u->name, uip ? uip : "none");
+        for (int r = 0; r < u->n_routes && rc == MQVPN_OK; r++) {
+            rc = mqvpn_config_add_user_route(lib_cfg, u->name, u->routes[r]);
+            if (rc != MQVPN_OK)
+                LOG_ERR("invalid UserRoutes '%s' for user '%s' (IPv4 prefix /0-/32 "
+                        "without host bits, not 0.0.0.0/32)",
+                        u->routes[r], u->name);
+        }
     }
     SET("max_clients", mqvpn_config_set_max_clients(lib_cfg, cfg->max_clients));
     /* main.c fills scheduler from the name table; the setter rejects others. */
