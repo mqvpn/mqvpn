@@ -153,7 +153,7 @@ wfp_add_server_permit(platform_win_ctx_t *p)
 
         f.filterCondition = conds;
         f.numFilterConditions = 3;
-        return add_filter(p, &f, NULL);
+        return add_filter(p, &f, &p->wfp_server_filter_id);
     }
 
     if (p->server_addr.ss_family == AF_INET6) {
@@ -178,7 +178,7 @@ wfp_add_server_permit(platform_win_ctx_t *p)
 
         f.filterCondition = conds;
         f.numFilterConditions = 3;
-        return add_filter(p, &f, NULL);
+        return add_filter(p, &f, &p->wfp_server_filter_id);
     }
 
     return 0; /* unknown family — skip */
@@ -278,41 +278,55 @@ wfp_add_icmp6_permit(platform_win_ctx_t *p)
     return add_filter(p, &f, NULL);
 }
 
-/* The TUN permits match the adapter's LUID, and a reconnect creates a new
- * adapter. Swap them in one transaction; everything else, the block included,
- * stays as it is. */
+/* Replace the n permits in ids with the ones add() adds (and stores there),
+ * in one transaction; everything else, the block included, stays as it is. */
 static int
-wfp_rekey_tun(platform_win_ctx_t *p)
+wfp_swap_permits(platform_win_ctx_t *p, UINT64 *ids, int n,
+                 int (*add)(platform_win_ctx_t *p))
 {
+    UINT64 old_ids[2];
+    memcpy(old_ids, ids, (size_t)n * sizeof(*ids));
+    int n_filters = p->n_wfp_filters;
+
     DWORD err = FwpmTransactionBegin0(p->wfp_engine, 0);
     if (err != ERROR_SUCCESS) {
         LOG_ERR("FwpmTransactionBegin0: error %lu", err);
         return -1;
     }
 
-    int n = p->n_wfp_filters;
-    for (int i = 0; i < 2; i++) {
-        err = FwpmFilterDeleteById0(p->wfp_engine, p->wfp_tun_filter_ids[i]);
+    for (int i = 0; i < n; i++) {
+        err = FwpmFilterDeleteById0(p->wfp_engine, ids[i]);
         if (err != ERROR_SUCCESS && err != FWP_E_FILTER_NOT_FOUND) {
             LOG_ERR("FwpmFilterDeleteById0: error %lu", err);
             goto rollback;
         }
     }
-    p->n_wfp_filters -= 2;
-    if (wfp_add_iface_permit(p) < 0) goto rollback;
+    p->n_wfp_filters -= n;
+    if (add(p) < 0) goto rollback;
 
     err = FwpmTransactionCommit0(p->wfp_engine);
     if (err != ERROR_SUCCESS) {
         LOG_ERR("FwpmTransactionCommit0: error %lu", err);
         goto rollback;
     }
-    LOG_INF("kill switch follows the new TUN");
     return 0;
 
 rollback:
     FwpmTransactionAbort0(p->wfp_engine);
-    p->n_wfp_filters = n;
+    p->n_wfp_filters = n_filters;
+    memcpy(ids, old_ids, (size_t)n * sizeof(*ids)); /* still the live ones */
     return -1;
+}
+
+/* The TUN permits match the adapter's LUID, and a reconnect creates a new
+ * adapter. */
+static int
+wfp_rekey_tun(platform_win_ctx_t *p)
+{
+    if (wfp_swap_permits(p, p->wfp_tun_filter_ids, 2, wfp_add_iface_permit) < 0)
+        return -1;
+    LOG_INF("kill switch follows the new TUN");
+    return 0;
 }
 
 /* BLOCK all other outbound (IPv4 + IPv6) */
@@ -421,7 +435,21 @@ win_setup_killswitch(platform_win_ctx_t *p)
     }
 
     p->killswitch_active = 1;
+    p->ks_server = p->server_addr;
     LOG_INF("kill switch active (%d WFP filters)", p->n_wfp_filters);
+    return 0;
+}
+
+int
+win_killswitch_follow_server(platform_win_ctx_t *p)
+{
+    /* the whole sockaddr: an extra swap does no harm */
+    if (!p->killswitch_active ||
+        memcmp(&p->ks_server, &p->server_addr, sizeof(p->ks_server)) == 0)
+        return 0;
+    if (wfp_swap_permits(p, &p->wfp_server_filter_id, 1, wfp_add_server_permit) < 0)
+        return -1;
+    p->ks_server = p->server_addr;
     return 0;
 }
 

@@ -261,6 +261,7 @@ setup_killswitch(platform_ctx_t *p)
                     MQVPN_PF_ANCHOR);
             return -1;
         }
+        p->ks_server = p->server_addr;
         LOG_INF("kill switch rules reloaded for %s", p->tun.name);
         return 0;
     }
@@ -315,8 +316,17 @@ setup_killswitch(platform_ctx_t *p)
     }
 
     p->killswitch_active = 1;
+    p->ks_server = p->server_addr;
     LOG_INF("kill switch enabled (pf anchor %s)", MQVPN_PF_ANCHOR);
     return 0;
+}
+
+int
+killswitch_follow_server(platform_ctx_t *p)
+{
+    if (!p->killswitch_active || mqvpn_sa_same_ip(&p->ks_server, &p->server_addr))
+        return 0;
+    return setup_killswitch(p); /* active: swaps the ruleset in one step */
 }
 
 void

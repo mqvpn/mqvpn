@@ -59,4 +59,7 @@ const char *mqvpn_sa_ntop(const struct sockaddr_storage *ss, char *buf, size_t b
 /* Return host prefix length: 32 for IPv4, 128 for IPv6, 0 for unknown. */
 int mqvpn_sa_host_prefix(const struct sockaddr_storage *ss);
 
+/* Whether both hold the same IPv4 or IPv6 address; ports are not compared. */
+int mqvpn_sa_same_ip(const struct sockaddr_storage *a, const struct sockaddr_storage *b);
+
 #endif /* MQVPN_DNS_H */

@@ -92,8 +92,7 @@ init_ctx_v4(platform_ctx_t *p)
     socklen_t out_len = 0;
     mqvpn_server_resolve("203.0.113.9", 51820, &p->server_addr, &out_len, 1, NULL);
     p->server_addrlen = out_len;
-    /* server_ip_str stays empty on purpose: setup_routes() fills it, and the
-     * kill switch is up before any route is. */
+    /* server_ip_str stays empty on purpose: the rules come from server_addr */
 }
 
 static void
@@ -228,6 +227,51 @@ test_v6_server(fake_cmd_env_t *e)
     assert_family_installed(log, "iptables", NULL, "v6 server: iptables");
     assert_family_installed(log, "ip6tables", V6_SERVER_RULE, "v6 server: ip6tables");
     cleanup_killswitch(&p);
+}
+
+/* ================================================================
+ * 2b. the server's ACCEPT follows the address, across families; the new one
+ *     is in before the old one goes, and the DROP is never touched
+ * ================================================================ */
+static void
+test_server_rule_follows_server(fake_cmd_env_t *e)
+{
+    platform_ctx_t p, v6;
+    init_ctx_v4(&p);
+    init_ctx_v6(&v6);
+    ASSERT_EQ_INT(setup_killswitch(&p), 0, "setup rc");
+
+    char log[8192], add[NEEDLE_MAX], del[NEEDLE_MAX];
+    fake_cmd_reset(e);
+    ASSERT_EQ_INT(killswitch_follow_server(&p), 0, "same address rc");
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(log[0] == '\0', "same address runs nothing");
+
+    on_chain(add, "ip6tables", "-I", V6_SERVER_RULE);
+    on_chain(del, "iptables", "-D", V4_SERVER_RULE);
+    const char *swap[] = {add, del};
+    p.server_addr = v6.server_addr;
+
+    fake_cmd_set_fail_substr("-I");
+    ASSERT_EQ_INT(killswitch_follow_server(&p), -1, "failed insert rc");
+    fake_cmd_clear_fail();
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(strstr(log, "|-D|") == NULL, "failed insert keeps the old ACCEPT");
+
+    fake_cmd_reset(e);
+    ASSERT_EQ_INT(killswitch_follow_server(&p), 0, "swap rc, after a failed one");
+    fake_cmd_read_log(e, log, sizeof(log));
+    assert_log_order(log, swap, 2, "server moved: new ACCEPT, then the old one out");
+    ASSERT_TRUE(strstr(log, "|DROP") == NULL && strstr(log, "|OUTPUT|") == NULL,
+                "server moved: the block stays as it is");
+    cleanup_killswitch(&p);
+
+    fake_cmd_reset(e);
+    p.server_addr = p.ks_server;
+    p.server_addr.ss_family = AF_INET;
+    ASSERT_EQ_INT(killswitch_follow_server(&p), 0, "inactive rc");
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(log[0] == '\0', "inactive runs nothing");
 }
 
 /* ================================================================
@@ -421,6 +465,7 @@ main(void)
 
     test_v4_server(&e);
     test_v6_server(&e);
+    test_server_rule_follows_server(&e);
     test_tun_rule_follows_tun(&e);
     test_setup_failure_undoes(&e);
     test_gating_noops(&e);

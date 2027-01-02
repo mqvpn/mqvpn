@@ -17,6 +17,7 @@
 #  include "tun_wintun.h"
 #  include "../common/mgmt_obs.h"
 #  include "mgmt_win_charset.h"
+#  include "vpn_client.h"
 
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
@@ -56,6 +57,7 @@ typedef struct platform_path {
     char iface[MQVPN_WIN_IFNAME_MAX];
     int backup;                 /* MQVPN_PATH_FLAG_BACKUP; kept across drops */
     SOCKET sock;                /* INVALID_SOCKET = the platform holds no open socket */
+    ADDRESS_FAMILY af;          /* the family sock was opened in */
     struct event *ev;           /* read event; non-NULL implies a socket */
     mqvpn_path_handle_t handle; /* last successfully registered incarnation */
     void *bind_ctx;             /* current transport ctx; NULL once finalised */
@@ -92,8 +94,10 @@ struct platform_win_ctx {
     int tun_up;
 
     /* Server address */
-    struct sockaddr_storage server_addr;
+    struct sockaddr_storage server_addr; /* in use, or the next attempt's */
     socklen_t server_addrlen;
+    char server_host[256];             /* as configured: a name or an IP literal */
+    struct mqvpn_reresolve *reresolve; /* server_follow.c; NULL = none running */
 
     /* Split tunneling state */
     int manage_routes; /* 1=run win_setup_routes/win_cleanup_routes */
@@ -116,6 +120,8 @@ struct platform_win_ctx {
     GUID wfp_sublayer_key;
     int n_wfp_filters;
     UINT64 wfp_tun_filter_ids[2]; /* the TUN permits, replaced on reconnect */
+    UINT64 wfp_server_filter_id;  /* the server permit, and the address it permits */
+    struct sockaddr_storage ks_server;
     int killswitch_active;
     int killswitch_enabled;
     /* FwpmEngineClose0 failed: the dynamic session may still hold its
@@ -164,6 +170,23 @@ void win_cleanup_routes(platform_win_ctx_t *p);
 /* firewall.c */
 int win_setup_killswitch(platform_win_ctx_t *p);
 void win_cleanup_killswitch(platform_win_ctx_t *p);
+
+/* Let p->server_addr through in place of the address let through so far; the
+ * block stays up meanwhile. 0 when done or nothing to do, else -1. */
+int win_killswitch_follow_server(platform_win_ctx_t *p);
+
+/* server_follow.c — the address side of a (re)connect. */
+
+/* Resolve cfg's server for the first connect, blocking: fills addrs (room
+ * for MQVPN_SERVER_ADDRS_MAX) and p's server fields. How many, or -1 (logged). */
+int win_server_resolve(platform_win_ctx_t *p, const mqvpn_client_cfg_t *cfg,
+                       struct sockaddr_storage *addrs);
+
+/* The client's prepare_connect callback; user_ctx is the platform_win_ctx_t. */
+void win_prepare_connect(void *user_ctx);
+
+/* Forget a resolution still running. At teardown, before the event base goes. */
+void win_server_follow_stop(platform_win_ctx_t *p);
 
 /* dns.c */
 int win_setup_dns(platform_win_ctx_t *p);

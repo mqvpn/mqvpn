@@ -82,6 +82,10 @@ void netmon_try_reactivate_by_ifname(platform_ctx_t *p, const char *ifname);
  * gone (path_readd.h). Returns 1 if a path was re-added. */
 int netmon_try_readd_removed_path(platform_ctx_t *p, const char *ifname);
 
+/* Between connections: reopen each path socket that is not of the server
+ * address's family, and re-add the slots without one that can be. */
+void netmon_paths_follow_family(platform_ctx_t *p);
+
 /* Shared decision tail of the DELADDR handlers: drop `ifname`'s paths as
  * ADDR_REMOVED iff it is tracked, still up-and-running (a link event owns
  * the drop otherwise) and definitely has no usable address left. */

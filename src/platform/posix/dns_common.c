@@ -33,6 +33,19 @@ mqvpn_sa_host_prefix(const struct sockaddr_storage *ss)
 }
 
 int
+mqvpn_sa_same_ip(const struct sockaddr_storage *a, const struct sockaddr_storage *b)
+{
+    if (a->ss_family != b->ss_family) return 0;
+    if (a->ss_family == AF_INET)
+        return memcmp(&((const struct sockaddr_in *)a)->sin_addr,
+                      &((const struct sockaddr_in *)b)->sin_addr,
+                      sizeof(struct in_addr)) == 0;
+    return memcmp(&((const struct sockaddr_in6 *)a)->sin6_addr,
+                  &((const struct sockaddr_in6 *)b)->sin6_addr,
+                  sizeof(struct in6_addr)) == 0;
+}
+
+int
 mqvpn_dns_add_server(mqvpn_dns_t *dns, const char *addr)
 {
     if (dns->n_servers >= MQVPN_DNS_MAX_SERVERS) {

@@ -323,7 +323,8 @@ try_reactivate_by_ifname(platform_win_ctx_t *p, const char *ifname)
  * ================================================================ */
 
 /* Open the slot's replacement socket, commit it to the slot, and pin it to
- * ifname (after bind, as at startup). The transport ctx sets the buffers.
+ * ifname (after bind, as at startup; an "any" slot has nothing to pin to, and
+ * ifname is only its name in the log). The transport ctx sets the buffers.
  * Returns 0, or -1 (logged; a committed socket is closed again). */
 static int
 readd_open_socket(platform_win_ctx_t *p, platform_path_t *s, const char *ifname)
@@ -343,8 +344,9 @@ readd_open_socket(platform_win_ctx_t *p, platform_path_t *s, const char *ifname)
         return -1;
     }
     s->sock = sock; /* committed: from here only platform_path_close_socket() closes it */
+    s->af = af;
 
-    if (win_pin_socket_to_iface(sock, ifname, af) < 0) {
+    if (s->iface[0] && win_pin_socket_to_iface(sock, ifname, af) < 0) {
         LOG_WRN("netmon: iface pin for re-add %s failed", ifname);
         platform_path_close_socket(s);
         return -1;
@@ -427,6 +429,46 @@ recovery_rollback(platform_win_ctx_t *p, platform_path_t *s,
     }
 }
 
+/* Give a slot without a socket a new one and register it. 1, or 0 with the
+ * slot without a socket again (logged). */
+static int
+readd_slot(platform_win_ctx_t *p, platform_path_t *s, const char *ifname)
+{
+    if (readd_open_socket(p, s, ifname) < 0) return 0;
+
+    void *tctx = recovery_transport_create(p, s->sock, ifname);
+    if (!tctx) {
+        platform_path_close_socket(s);
+        return 0;
+    }
+
+    mqvpn_add_path_outcome_t outcome = MQVPN_ADD_PATH_OK;
+    mqvpn_path_handle_t new_h = recovery_register_with_lib(p, s, tctx, ifname, &outcome);
+    if (new_h < 0) {
+        mqvpn_bind_winsock_path_free(tctx); /* add failed: still ours */
+        platform_path_close_socket(s);
+        return 0;
+    }
+
+    if (outcome != MQVPN_ADD_PATH_OK) {
+        recovery_rollback(p, s, outcome);
+        return 0;
+    }
+
+    /* Without a read event the path would have no RX: roll it back. */
+    if (platform_path_arm(s) < 0) {
+        LOG_WRN("netmon: read event setup failed on %s; path rolled back", ifname);
+        mqvpn_client_remove_path(p->client, s->handle);
+        release_transport(p, s);
+        s->recover_failures++;
+        return 0;
+    }
+
+    s->recover_failures = 0; /* success resets the budget */
+    LOG_INF("netmon: path %s re-added (handle=%lld)", ifname, (long long)new_h);
+    return 1;
+}
+
 /* Re-add slots on ifname that have no socket and whose previous library
  * incarnation is gone: CLOSED, or no longer listed (path_readd.h). add_path
  * reuses only a CLOSED_FREE library slot and appends otherwise, so this can
@@ -458,42 +500,28 @@ try_readd_removed_path(platform_win_ctx_t *p, const char *ifname)
          * passes (fail open). */
         if (iface_has_route_to_server(ifname, &p->server_addr) == 0) return 0;
 
-        if (readd_open_socket(p, s, ifname) < 0) return 0;
-
-        void *tctx = recovery_transport_create(p, s->sock, ifname);
-        if (!tctx) {
-            platform_path_close_socket(s);
-            return 0;
-        }
-
-        mqvpn_add_path_outcome_t outcome = MQVPN_ADD_PATH_OK;
-        mqvpn_path_handle_t new_h =
-            recovery_register_with_lib(p, s, tctx, ifname, &outcome);
-        if (new_h < 0) {
-            mqvpn_bind_winsock_path_free(tctx); /* add failed: still ours */
-            platform_path_close_socket(s);
-            return 0;
-        }
-
-        if (outcome != MQVPN_ADD_PATH_OK) {
-            recovery_rollback(p, s, outcome);
-            return 0;
-        }
-
-        /* Without a read event the path would have no RX: roll it back. */
-        if (platform_path_arm(s) < 0) {
-            LOG_WRN("netmon: read event setup failed on %s; path rolled back", ifname);
-            mqvpn_client_remove_path(p->client, s->handle);
-            release_transport(p, s);
-            s->recover_failures++;
-            return 0;
-        }
-
-        s->recover_failures = 0; /* success resets the budget */
-        LOG_INF("netmon: path %s re-added (handle=%lld)", ifname, (long long)new_h);
-        return 1;
+        return readd_slot(p, s, ifname);
     }
     return 0;
+}
+
+/* Contract in net_mon.h. */
+void
+netmon_paths_follow_family(platform_win_ctx_t *p)
+{
+    for (int i = 0; i < p->n_paths; i++) {
+        platform_path_t *s = &p->paths[i];
+        if (s->sock != INVALID_SOCKET && s->af != p->server_addr.ss_family) {
+            mqvpn_client_remove_path(p->client, s->handle);
+            release_transport(p, s);
+            /* as at startup, whatever addresses the adapter has now */
+            readd_slot(p, s, s->iface[0] ? s->iface : "(any)");
+        } else if (s->sock == INVALID_SOCKET && !s->iface[0]) {
+            readd_slot(p, s, "(any)"); /* failed before; the poll skips "any" */
+        } else if (s->sock == INVALID_SOCKET) {
+            try_readd_removed_path(p, s->iface);
+        }
+    }
 }
 
 /* ================================================================

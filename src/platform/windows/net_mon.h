@@ -21,5 +21,9 @@
 /* 3s poll timer callback: drop dead paths, re-add/reactivate recovered ones. */
 void recover_dropped_paths_cb(evutil_socket_t fd, short what, void *arg);
 
+/* Between connections: reopen each path socket that is not of the server
+ * address's family, and re-add the slots without one that can be. */
+void netmon_paths_follow_family(platform_win_ctx_t *p);
+
 #endif /* _WIN32 */
 #endif /* MQVPN_NET_MON_WIN_H */

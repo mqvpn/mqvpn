@@ -534,13 +534,9 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     killswitch_remove_stale();
 
     /* Resolve server address */
-    int gai = 0;
-    if (mqvpn_server_resolve(cfg->server_addr, (uint16_t)cfg->server_port,
-                             &ctx->server_addr, &ctx->server_addrlen, 1, &gai) < 0) {
-        LOG_ERR("could not resolve server address: %s%s%s", cfg->server_addr,
-                gai ? ": " : "", gai ? gai_strerror(gai) : "");
-        return SESSION_START_E_RESOLVE;
-    }
+    struct sockaddr_storage addrs[MQVPN_SERVER_ADDRS_MAX];
+    int n_addrs = platform_server_resolve(ctx, cfg, addrs);
+    if (n_addrs < 0) return SESSION_START_E_RESOLVE;
 
     /* Create libmqvpn config */
     mqvpn_config_t *lib_cfg = mqvpn_config_new();
@@ -570,6 +566,7 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     cbs.log = cb_log;
     cbs.reconnect_scheduled = cb_reconnect_scheduled;
     cbs.redundant_copies = cb_redundant_copies;
+    cbs.prepare_connect = platform_prepare_connect;
 
     /* Create client */
     ctx->client = mqvpn_client_new(lib_cfg, &cbs, ctx);
@@ -579,9 +576,7 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
         return SESSION_START_E_SETUP;
     }
 
-    /* Set server address on client */
-    mqvpn_client_set_server_addr(ctx->client, (struct sockaddr *)&ctx->server_addr,
-                                 ctx->server_addrlen);
+    mqvpn_client_set_server_addrs(ctx->client, addrs, n_addrs);
 
     /* Create UDP sockets: one slot per configured interface, or one "any" slot */
     if (platform_paths_open(ctx, cfg->n_paths, cfg->path_ifaces, cfg->path_backup) < 0)
@@ -700,6 +695,7 @@ client_session_stop(platform_ctx_t *ctx)
      * destroy-time flush can fire cb_state_changed. */
     if (ctx->client) mqvpn_client_destroy(ctx->client);
     ctx->client = NULL;
+    platform_server_follow_stop(ctx);
     for (int i = 0; i < ctx->n_paths; i++)
         ctx->paths[i].bind_ctx = NULL; /* finalised by destroy */
 

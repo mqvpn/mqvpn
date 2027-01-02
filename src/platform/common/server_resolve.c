@@ -25,6 +25,13 @@ mqvpn_server_addrs_from_addrinfo(const struct addrinfo *res, struct sockaddr_sto
 }
 
 int
+mqvpn_server_host_is_literal(const char *host)
+{
+    unsigned char buf[sizeof(struct in6_addr)];
+    return inet_pton(AF_INET, host, buf) == 1 || inet_pton(AF_INET6, host, buf) == 1;
+}
+
+int
 mqvpn_server_resolve(const char *host, uint16_t port, struct sockaddr_storage *out,
                      socklen_t *out_len, int max, int *gai_err)
 {

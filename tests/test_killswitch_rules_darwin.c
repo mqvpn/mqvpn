@@ -363,6 +363,41 @@ test_setup_reloads_when_active(fake_cmd_env_t *e)
     unlink(stdin_file);
 }
 
+/* ================================================================
+ * 6. a new server address replaces the ruleset, the same one does nothing
+ * ================================================================ */
+static void
+test_rules_follow_server(fake_cmd_env_t *e)
+{
+    char stdin_file[FAKE_CMD_PATH_MAX], log[4096], captured[1024];
+    snprintf(stdin_file, sizeof(stdin_file), "%s/pf_stdin.txt", e->dir);
+    setenv("MQVPN_FAKE_STDIN_FILE", stdin_file, 1);
+
+    platform_ctx_t p;
+    init_ctx_v4(&p, 0);
+    ASSERT_EQ_INT(setup_killswitch(&p), 0, "follow: setup rc");
+
+    fake_cmd_reset(e);
+    ASSERT_EQ_INT(killswitch_follow_server(&p), 0, "follow: same address rc");
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(log[0] == '\0', "follow: same address runs nothing");
+
+    ((struct sockaddr_in *)&p.server_addr)->sin_addr.s_addr = htonl(0xcb00710a);
+    snprintf(p.server_ip_str, sizeof(p.server_ip_str), "203.0.113.10");
+    ASSERT_EQ_INT(killswitch_follow_server(&p), 0, "follow: new address rc");
+    FILE *fp = fopen(stdin_file, "r");
+    size_t n = fp ? fread(captured, 1, sizeof(captured) - 1, fp) : 0;
+    if (fp) fclose(fp);
+    captured[n] = '\0';
+    ASSERT_TRUE(strstr(captured, "to 203.0.113.10 port") != NULL,
+                "follow: the new address passes");
+    ASSERT_TRUE(strstr(captured, "to 203.0.113.9 port") == NULL,
+                "follow: the old one no longer does");
+
+    cleanup_killswitch(&p);
+    unlink(stdin_file);
+}
+
 int
 main(void)
 {
@@ -394,6 +429,7 @@ main(void)
     test_enable_failure(&e);
     test_enable_no_token(&e);
     test_setup_reloads_when_active(&e);
+    test_rules_follow_server(&e);
 
     fake_cmd_env_cleanup(&e);
 

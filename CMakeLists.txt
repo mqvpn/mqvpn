@@ -591,6 +591,7 @@ add_executable(mqvpn
     src/platform/windows/firewall.c
     src/platform/windows/dns.c
     src/platform/windows/net_mon.c
+    src/platform/windows/server_follow.c
     src/platform/windows/cert_identity.c
     src/platform/windows/cert_verify.c
     src/platform/windows/mgmt_listen.c
@@ -601,6 +602,7 @@ add_executable(mqvpn
     src/platform/common/mgmt_provider_common.c
     src/platform/common/session_ctl.c
     src/platform/common/server_resolve.c
+    src/platform/common/server_reresolve.c
     src/platform/common/log_file.c
     src/config.c
     src/compat/getopt.c
@@ -850,6 +852,7 @@ add_executable(mqvpn
     src/platform/darwin/platform_darwin.c
     src/platform/darwin/route_mon.c
     src/platform/posix/netmon_common.c
+    src/platform/posix/server_follow.c
     src/platform/posix/path_table.c
     src/platform/darwin/tun_utun.c
     src/platform/darwin/routing.c
@@ -858,6 +861,7 @@ add_executable(mqvpn
     src/platform/posix/status.c
     src/platform/posix/dns_common.c
     src/platform/common/server_resolve.c
+    src/platform/common/server_reresolve.c
     ${MQVPN_MGMT_POSIX_SRCS}
     src/platform/common/log_file.c
     src/config.c
@@ -894,6 +898,7 @@ add_library(mqvpn_darwin_platform OBJECT
     src/platform/darwin/platform_darwin.c
     src/platform/darwin/route_mon.c
     src/platform/posix/netmon_common.c
+    src/platform/posix/server_follow.c
     src/platform/posix/path_table.c
     src/platform/darwin/tun_utun.c
     src/platform/darwin/routing.c
@@ -902,6 +907,7 @@ add_library(mqvpn_darwin_platform OBJECT
     src/platform/posix/status.c
     src/platform/posix/dns_common.c
     src/platform/common/server_resolve.c
+    src/platform/common/server_reresolve.c
     ${MQVPN_MGMT_POSIX_SRCS}
 )
 
@@ -987,7 +993,7 @@ if(BUILD_TESTING)
     # killswitch.c directly (test_status.c's idiom) rather than linking it —
     # only log.c is needed alongside.
     add_executable(test_killswitch_rules_darwin
-        tests/test_killswitch_rules_darwin.c src/log.c)
+        tests/test_killswitch_rules_darwin.c src/platform/posix/dns_common.c src/log.c)
     # Path status log line (header only + the status-name helper).
     add_executable(test_path_line tests/test_path_line.c src/mqvpn_util.c)
 
@@ -1125,6 +1131,7 @@ add_executable(mqvpn
     src/platform/linux/platform_linux.c
     src/platform/linux/netlink_mon.c
     src/platform/posix/netmon_common.c
+    src/platform/posix/server_follow.c
     src/platform/posix/path_table.c
     src/platform/linux/route_check.c
     src/platform/linux/control_socket.c
@@ -1136,6 +1143,7 @@ add_executable(mqvpn
     src/platform/linux/dns.c
     src/platform/posix/dns_common.c
     src/platform/common/server_resolve.c
+    src/platform/common/server_reresolve.c
     ${MQVPN_MGMT_POSIX_SRCS}
     src/platform/common/log_file.c
     src/config.c
@@ -1228,6 +1236,9 @@ if(BUILD_TESTING)
     add_executable(test_auth    tests/test_auth.c    src/auth.c    src/log.c)
     add_executable(test_session tests/test_session.c src/addr_pool.c src/log.c)
     add_executable(test_dns     tests/test_dns.c     src/platform/linux/dns.c     src/platform/posix/dns_common.c     src/platform/common/server_resolve.c src/log.c)
+    add_executable(test_server_reresolve tests/test_server_reresolve.c src/platform/common/server_reresolve.c)
+    target_include_directories(test_server_reresolve PRIVATE ${EVENT_INCLUDE_DIR})
+    target_link_libraries(test_server_reresolve ${EVENT_LIB} pthread)
     add_executable(test_route_check tests/test_route_check.c src/platform/linux/route_check.c src/log.c)
     add_executable(test_helper_proc tests/test_helper_proc.c)
     target_include_directories(test_helper_proc PRIVATE src/platform/linux)
@@ -1283,7 +1294,7 @@ if(BUILD_TESTING)
     # Sizes of the structs the getters fill in, per soname (compile-time only).
     add_executable(test_abi_sizes tests/test_abi_sizes.c)
     target_compile_definitions(test_abi_sizes PRIVATE MQVPN_SOVERSION=${MQVPN_SOVERSION})
-    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_route_check test_helper_proc test_flow_sched test_server_addrs test_redundant_tx test_dedup_rx test_capsule_reader test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
+    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_server_reresolve test_route_check test_helper_proc test_flow_sched test_server_addrs test_redundant_tx test_dedup_rx test_capsule_reader test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
 
     # test_tcp_lane #include's BOTH src/hybrid/tcp_lane.c AND
     # src/hybrid/tcp_lane_uplink.c (Task 12 split the uplink relay out of
@@ -1430,7 +1441,7 @@ if(BUILD_TESTING)
         src/log.c)
 
     add_executable(test_killswitch_rules_darwin
-        tests/test_killswitch_rules_darwin.c src/log.c)
+        tests/test_killswitch_rules_darwin.c src/platform/posix/dns_common.c src/log.c)
     target_compile_definitions(test_killswitch_rules_darwin PRIVATE F_SETNOSIGPIPE=2)
 
     foreach(t test_dns_state_darwin test_routing_seq_darwin test_killswitch_rules_darwin)

@@ -29,6 +29,9 @@
 int mqvpn_server_resolve(const char *host, uint16_t port, struct sockaddr_storage *out,
                          socklen_t *out_len, int max, int *gai_err);
 
+/* Whether host is an IPv4 or IPv6 literal, which never reaches a resolver. */
+int mqvpn_server_host_is_literal(const char *host);
+
 /* The copying half of mqvpn_server_resolve, on a list the caller owns:
  * entries that are neither IPv4 nor IPv6 are skipped. Returns how many were
  * written, 0 to max. */
