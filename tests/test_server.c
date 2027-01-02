@@ -5028,7 +5028,7 @@ TEST(site_takeover)
     ASSERT_EQ(mqvpn_client_test_conn_addr_list(tokyo.cli, &l), 0);
     ASSERT_EQ(l.n_lan, 1);
 
-    for (int late = 0; late < 2; late++) {
+    for (int late = 0;; late++) {
         ASSERT_EQ(ev_count('X'), late);
         ASSERT_EQ(ev_count('C'), 3);
         ASSERT_EQ(ev_count('D'), 1);

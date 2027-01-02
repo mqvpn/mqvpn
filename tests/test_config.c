@@ -3554,7 +3554,11 @@ load_many_routes(int json, int n_users, int per_user, int extra, mqvpn_file_conf
 {
     static char text[128 * 1024];
     size_t n = 0;
-#define PUT(...) n += (size_t)snprintf(text + n, sizeof(text) - n, __VA_ARGS__)
+#define PUT(...)                                                        \
+    do {                                                                \
+        n += (size_t)snprintf(text + n, sizeof(text) - n, __VA_ARGS__); \
+        if (n >= sizeof(text)) abort();                                 \
+    } while (0)
     PUT("%s", json ? "{\"users\":[" : "[Auth]\n");
     for (int i = 0; i < n_users; i++)
         PUT(json ? "%s\"u%d:k\"" : "%sUser = u%d:k\n", json && i ? "," : "", i);

@@ -373,9 +373,11 @@ TEST(config_user_routes_json)
     for (int n = 16; n <= 17; n++) {
         char json[1024];
         size_t len = (size_t)snprintf(json, sizeof(json), "{" USERS ",\"user_routes\":[");
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < n; i++) {
             len += (size_t)snprintf(json + len, sizeof(json) - len,
                                     "%s\"tokyo:10.%d.0.0/16\"", i ? "," : "", i);
+            if (len >= sizeof(json)) abort();
+        }
         snprintf(json + len, sizeof(json) - len, "]}");
         ASSERT_EQ(mqvpn_config_load_json(cfg, json),
                   n == 16 ? MQVPN_OK : MQVPN_ERR_INVALID_ARG);
