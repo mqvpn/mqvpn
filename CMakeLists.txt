@@ -247,6 +247,7 @@ set(MQVPN_LIB_SOURCES
     src/server_addrs.c
     src/capsule_reader.c
     src/addr_list.c
+    src/user_routes.c
     src/capsule_writer.c
     src/mqvpn_conn_settings.c
     src/mqvpn_engine_keys.c
@@ -1299,7 +1300,8 @@ if(BUILD_TESTING)
     # Sizes of the structs the getters fill in, per soname (compile-time only).
     add_executable(test_abi_sizes tests/test_abi_sizes.c)
     target_compile_definitions(test_abi_sizes PRIVATE MQVPN_SOVERSION=${MQVPN_SOVERSION})
-    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_server_reresolve test_server_follow test_route_check test_helper_proc test_flow_sched test_server_addrs test_redundant_tx test_dedup_rx test_capsule_reader test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
+    add_executable(test_user_routes tests/test_user_routes.c src/user_routes.c)
+    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_server_reresolve test_server_follow test_route_check test_helper_proc test_flow_sched test_server_addrs test_redundant_tx test_dedup_rx test_capsule_reader test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes test_user_routes)
 
     # test_tcp_lane #include's BOTH src/hybrid/tcp_lane.c AND
     # src/hybrid/tcp_lane_uplink.c (Task 12 split the uplink relay out of
