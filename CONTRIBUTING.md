@@ -127,7 +127,9 @@ in step 5, ends in the platform code that uses it instead of a setter call.
    the key's boundary values and its default to
    `tests/test_config_parity.c`. `[Reorder]` and `[Hybrid]` keys are fields of the structs that
    `mqvpn_config_apply_reorder()` / `mqvpn_config_apply_hybrid()` copy, so the
-   CLI needs no setter for them.
+   CLI needs no setter for them. A repeatable key has a `mqvpn_config_add_*()`
+   function that checks and appends one entry instead of a setter, and no
+   table row or default.
 5. The CLI: the field in `src/vpn_client.h` and/or `src/vpn_server.h`, the copy
    in `build_client_cfg()` and/or `build_server_cfg()` in `src/main.c`
    (`tests/test_cli_cfg.c` pins it; a key only one side uses goes in its

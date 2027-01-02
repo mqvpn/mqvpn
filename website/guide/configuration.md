@@ -249,15 +249,18 @@ On the Tokyo router, after the client has connected:
 ```bash
 sudo ip route replace 192.168.200.0/24 dev mqvpn0   # Osaka's LAN
 sudo ip route replace 172.20.50.0/24 dev mqvpn0     # the server's LAN
+sudo ip route replace 10.0.0.0/24 dev mqvpn0        # the other VPN clients (Subnet)
 ```
+
+The last line is for replies to the other routers themselves and to other VPN users, whose traffic comes from an address of `Subnet`. Do the same on the Osaka router, with Tokyo's LANs in place of Osaka's.
 
 **Add the client's routes again after every reconnect.** The client removes its tunnel interface when the connection is lost and creates a new one when it is back, and the routes go away with the old interface.
 
 Both machines must also pass traffic on for other devices (`net.ipv4.ip_forward = 1`), and their firewalls must let the LAN addresses through the tunnel interface. The packaged `mqvpn-server` service turns this forwarding on, but its firewall rules cover only the addresses of `Subnet`. Devices on each LAN need a route to the other LANs through that machine; if it is already their default gateway, there is nothing to add. Do not rewrite (masquerade) the source address of traffic that enters the tunnel; otherwise the other side does not see the devices' own addresses.
 
-The example sets `ManageRoutes = false` so that only the LANs you route go through the tunnel. With the default, `true`, the client sends the router's other traffic, internet access included, to the server as well.
+The example sets `ManageRoutes = false` so that only traffic for the routes you add goes through the tunnel. With the default, `true`, the client sends the router's other traffic, internet access included, to the server as well.
 
-### Rules
+### Rules {#site-lan-rules}
 
 - **The user needs a fixed address**, as in `User = tokyo:<TOKYO_PSK>:10.0.0.2`, because the address ties the LANs to one client.
 - **The user needs a key of its own**, different from the global `Key` and from every other user's key. With a shared key, another client could log in as the site.
@@ -267,7 +270,7 @@ The example sets `ManageRoutes = false` so that only the LANs you route go throu
 - **The same range twice is an error**, even for one user, because one of the lines is most likely a mistake. A range inside `Subnet` is an error too, because those addresses belong to the clients themselves. The server does not start, and the log names the range and its user.
 - **A site can send only from its own VPN address and its own ranges.** The server drops anything else, so one site cannot pose as another.
 - **Restart the server to change `UserRoutes`.** The Control API refuses to change or remove a user that has them, and `--user` cannot be combined with a config file that has them.
-- **`UserRoutes` does not keep sites apart.** To stop Tokyo from reaching Osaka, block their LAN addresses in the server's firewall.
+- **`UserRoutes` does not keep sites apart.** To stop Tokyo from reaching Osaka, block traffic from Tokyo's LANs and from its VPN address (`10.0.0.2`) to Osaka's LANs and VPN address in the server's firewall. If you use the packaged `mqvpn-server` service, your rules must come before the ones it adds, because those accept all traffic from and to `Subnet`.
 - **Update both ends.** The server refuses an older client that logs in as a site user, and its log says `client too old?`. An older server ignores `UserRoutes` (with a warning for INI, silently for JSON): the client connects, but LAN traffic does not pass.
 
 TCP from a site is not accelerated by TCP boost, and other users need one more setting to reach a site LAN with it; see [TCP boost → Known limitations](./hybrid-mode#known-limitations).
@@ -300,7 +303,7 @@ The list works the same way: the destination address picks the peer, the source 
 | IPv6 LANs | Accepted | Not accepted yet |
 | Client side | Needs its own `AllowedIPs` | LANs are listed on the server only; the client still needs routes in the operating system |
 
-### Wide ranges and `0.0.0.0/0`
+### Wide ranges and `0.0.0.0/0` {#wide-ranges}
 
 `UserRoutes = tokyo:0.0.0.0/0` gives Tokyo every address that no other line covers. It is for setups where the operating system or a routing program (BGP, for example) decides what enters the tunnel.
 
