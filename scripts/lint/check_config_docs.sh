@@ -3,15 +3,18 @@
 # Copyright (c) 2026 mp0rta and mqvpn contributors
 # scripts/lint/check_config_docs.sh
 #
-# Every key in the config descriptor table (src/config.c) must appear in both
-# configuration pages of the website: the INI name as `Name` or in an
-# `Name = ...` example line, the JSON name as `name` or "name".
+# Every key in the config descriptor table (src/config.c), and every repeatable
+# key listed below, must appear in both configuration pages of the website: the
+# INI name as `Name` or in an `Name = ...` example line, the JSON name as
+# `name` or "name".
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 pages=(website/guide/configuration.md website/ja/guide/configuration.md)
 # Deprecated JSON-only spelling, kept working but no longer documented.
 skip_json=" server_auth_key "
+# Repeatable keys have no table row. Same form as a row: section, INI, JSON.
+repeatable='SEC_AUTH, "UserRoutes", "user_routes"'
 
 table=$(sed -n '/^static const cfg_key_desc_t cfg_keys\[\] = {/,/^};/p' src/config.c | tr '\n' ' ')
 rows=$(grep -oE '(CFG_[A-Z0-9_]+\(|\{)SEC_[A-Z]+, *("[A-Za-z0-9]+"|NULL), *("[a-z0-9_]+"|NULL)' \
@@ -20,6 +23,7 @@ if [[ -z "$rows" ]]; then
     echo "check_config_docs: no rows found in the src/config.c descriptor table" >&2
     exit 1
 fi
+rows+=$'\n'"$repeatable"
 
 bad=0
 while IFS= read -r row; do
