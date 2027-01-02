@@ -17,6 +17,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
+#include "addr_list.h"
 #include "fake_transport.h"
 #include "libmqvpn.h"
 #include "icmp.h"

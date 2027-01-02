@@ -68,6 +68,10 @@ int mqvpn_addr_list_header_value_ok(const void *value, size_t value_len);
 size_t mqvpn_addr_list_encode(const mqvpn_addr_list_t *l, const mqvpn_addr_req_t *reqs,
                               int n_reqs, uint8_t *buf, size_t cap);
 
+/* Whether an ADDRESS_ASSIGN capsule payload is well formed (RFC 9484
+ * §4.7.1). 0 if it is, -1 if not. */
+int mqvpn_address_assign_validate(const uint8_t *payload, size_t len);
+
 /* Parse a full-list ADDRESS_ASSIGN payload into *out. Denials are skipped.
  * -1, with *out untouched, on: a malformed or truncated entry, host bits set,
  * two IPv4 /32, two IPv6 /128, an IPv6 prefix that is not /128, more than 16

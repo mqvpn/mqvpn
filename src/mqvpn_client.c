@@ -1869,28 +1869,6 @@ cli_tcp_lane_h3_close(void *h3_request)
 
 /* ─── Capsule parsing ─── */
 
-/* Whether an ADDRESS_ASSIGN capsule payload is well formed (RFC 9484
- * §4.7.1): every Assigned Address parses to the end of the payload and has a
- * well-formed prefix (the platforms size the TUN netmask from it). 0 if well
- * formed, -1 if not. */
-int
-mqvpn_address_assign_validate(const uint8_t *payload, size_t len)
-{
-    while (len > 0) {
-        uint64_t req_id;
-        uint8_t ip_ver, ip_addr[16], prefix;
-        size_t ip_len = sizeof(ip_addr), consumed;
-        if (xqc_h3_ext_connectip_parse_address_assign(payload, len, &req_id, &ip_ver,
-                                                      ip_addr, &ip_len, &prefix,
-                                                      &consumed) != XQC_OK)
-            return -1;
-        if (!mqvpn_ip_prefix_wellformed(ip_ver, ip_addr, prefix)) return -1;
-        payload += consumed;
-        len -= consumed;
-    }
-    return 0;
-}
-
 /* One capsule of a handled type. Returns -1 on a malformed one (RFC 9484
  * §4.7.1 and §4.7.3); the caller fails the connection. */
 static int
