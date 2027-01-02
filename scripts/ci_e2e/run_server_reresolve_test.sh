@@ -35,6 +35,12 @@ ETC_CLI="/etc/netns/${NS_CLI}" # `ip netns exec` mounts its files over /etc
 NAME="vpn.mqvpn.test"
 DEAD_V6="2001:db8:77::2"
 
+# cleanup removes it, so it must not be somebody else's
+if [ -e "$ETC_CLI" ]; then
+    echo "error: $ETC_CLI exists; remove it if an earlier run left it"
+    exit 1
+fi
+
 SERVER_PID=""
 CLIENT_PID=""
 CLIENT_LOG=""
