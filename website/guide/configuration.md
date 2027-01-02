@@ -258,7 +258,9 @@ The last line is for replies to the other routers themselves and to other VPN us
 
 Both machines must also pass traffic on for other devices (`net.ipv4.ip_forward = 1`), and their firewalls must let the LAN addresses through the tunnel interface. The packaged `mqvpn-server` service turns this forwarding on, but its firewall rules cover only the addresses of `Subnet`. Devices on each LAN need a route to the other LANs through that machine; if it is already their default gateway, there is nothing to add. Do not rewrite (masquerade) the source address of traffic that enters the tunnel; otherwise the other side does not see the devices' own addresses.
 
-The example sets `ManageRoutes = false` so that only traffic for the routes you add goes through the tunnel. With the default, `true`, the client sends the router's other traffic, internet access included, to the server as well.
+The example sets `ManageRoutes = false` so that only traffic for the routes you add goes through the tunnel. With the default, `true`, the client sends the router's other traffic, internet access included, to the server as well. Devices on the site's LANs then also need a NAT rule for those LANs on the server to reach the internet, because the packaged service translates only the addresses of `Subnet`.
+
+Optional: for traffic between two sites, the server also sends the devices hints about a shorter way (ICMP redirects), which do not affect the traffic. To turn them off, set `net.ipv4.conf.all.send_redirects` and `net.ipv4.conf.default.send_redirects` to `0` on the server before mqvpn starts.
 
 ### Rules {#site-lan-rules}
 
@@ -270,7 +272,15 @@ The example sets `ManageRoutes = false` so that only traffic for the routes you 
 - **The same range twice is an error**, even for one user, because one of the lines is most likely a mistake. A range inside `Subnet` is an error too, because those addresses belong to the clients themselves. The server does not start, and the log names the range and its user.
 - **A site can send only from its own VPN address and its own ranges.** The server drops anything else, so one site cannot pose as another.
 - **Restart the server to change `UserRoutes`.** The Control API refuses to change or remove a user that has them, and `--user` cannot be combined with a config file that has them.
-- **`UserRoutes` does not keep sites apart.** To stop Tokyo from reaching Osaka, block traffic from Tokyo's LANs and from its VPN address (`10.0.0.2`) to Osaka's LANs and VPN address in the server's firewall. If you use the packaged `mqvpn-server` service, your rules must come before the ones it adds, because those accept all traffic from and to `Subnet`.
+- **`UserRoutes` does not keep sites apart.** To stop Tokyo from reaching Osaka, block traffic from Tokyo's LANs and from its VPN address (`10.0.0.2`) to Osaka's LANs and VPN address on the server:
+
+  ```bash
+  sudo iptables -t mangle -A FORWARD \
+    -s 192.168.100.0/24,192.168.101.0/24,10.0.0.2 \
+    -d 192.168.200.0/24,10.0.0.3 -j DROP
+  ```
+
+  Use the `mangle` table as shown. The packaged `mqvpn-server` service puts rules that accept all traffic from and to `Subnet` at the top of the usual (`filter`) `FORWARD` chain each time it starts, so a rule of yours there would end up below them and stop working for the VPN addresses. Save the rule with your other firewall rules so that it is back after a reboot. It also drops Tokyo's replies, so Osaka cannot open connections to Tokyo either. If you set `Subnet6`, block the routers' IPv6 VPN addresses the same way with `ip6tables`.
 - **Update both ends.** The server refuses an older client that logs in as a site user, and its log says `client too old?`. An older server ignores `UserRoutes` (with a warning for INI, silently for JSON): the client connects, but LAN traffic does not pass.
 
 TCP from a site is not accelerated by TCP boost, and other users need one more setting to reach a site LAN with it; see [TCP boost → Known limitations](./hybrid-mode#known-limitations).
