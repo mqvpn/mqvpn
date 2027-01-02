@@ -58,11 +58,16 @@ server_follow_prepare(server_follow_t *f, mqvpn_client_t *client)
 {
     server_follow_stop(f);
     f->client = client;
-    if (!mqvpn_server_host_is_literal(f->host))
-        f->reresolve = mqvpn_reresolve_start(f->eb, f->host, f->port,
-                                             MQVPN_RERESOLVE_TIMEOUT_MS, on_resolved, f);
-    /* nothing to wait for: a literal, or out of memory */
-    if (!f->reresolve) mqvpn_client_connect_ready(client);
+    if (mqvpn_server_host_is_literal(f->host)) {
+        mqvpn_client_connect_ready(client); /* the one address stays */
+        return;
+    }
+    f->reresolve = mqvpn_reresolve_start(f->eb, f->host, f->port,
+                                         MQVPN_RERESOLVE_TIMEOUT_MS, on_resolved, f);
+    if (!f->reresolve) { /* out of memory */
+        follow(f);
+        mqvpn_client_connect_ready(client);
+    }
 }
 
 int

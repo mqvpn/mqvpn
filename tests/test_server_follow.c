@@ -215,10 +215,12 @@ main(void)
     server_follow_stop(&f);
     expect("");
 
-    /* no lookup possible: the attempt goes ahead */
+    /* no lookup possible: as with no answer */
     g_start_fails = 1;
+    g_next = v4("192.0.2.1");
     server_follow_prepare(&f, CLIENT);
-    expect("r");
+    expect("ur");
+    assert(strcmp(g_used, "192.0.2.1") == 0);
 
     printf("test_server_follow: all passed\n");
     return 0;
