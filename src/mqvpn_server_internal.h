@@ -51,6 +51,8 @@ typedef struct {
 MQVPN_INTERNAL const char *mqvpn_server_test_sched_refusal_reason(int xqc_rc);
 /* Test hook: s->pool.used[off] (0 for an out-of-range offset). */
 MQVPN_INTERNAL int mqvpn_server_test_pool_used(const mqvpn_server_t *s, uint32_t off);
+/* Test hook: 1 when the server built a UserRoutes table. */
+MQVPN_INTERNAL int mqvpn_server_test_has_route_table(const mqvpn_server_t *s);
 MQVPN_INTERNAL int64_t mqvpn_server_test_dgram_dropped(const mqvpn_server_t *s,
                                                        uint32_t off);
 /* Test hook: feeds one HTTP Datagram (Context ID ctx_id, payload) of session off's

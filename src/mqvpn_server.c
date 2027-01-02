@@ -757,6 +757,15 @@ svr_check_session_invariants(const mqvpn_server_t *s)
         uint32_t mapped = ntohl(c->assigned_ip.s_addr) - base_h;
         assert(mapped == (uint32_t)off &&
                "session slot offset does not match its conn's assigned address");
+        assert(c->tunnel_established && "session slot points at a conn without a tunnel");
+        /* A site's slot holds that site, and no other slot holds one. */
+        int site = 0;
+        for (int i = 0; i < s->config.n_users; i++) {
+            if (s->config.users[i].n_routes &&
+                s->config.users[i].ip4 == c->assigned_ip.s_addr)
+                site = 1;
+        }
+        assert(c->site_user == site && "site_user does not match the slot's owner");
     }
     assert(counted == s->n_sessions &&
            "n_sessions disagrees with the non-NULL sessions[] count");
@@ -1614,6 +1623,12 @@ mqvpn_server_test_pool_used(const mqvpn_server_t *s, uint32_t off)
     return off <= MQVPN_ADDR_POOL_MAX ? s->pool.used[off] : 0;
 }
 
+MQVPN_INTERNAL int
+mqvpn_server_test_has_route_table(const mqvpn_server_t *s)
+{
+    return s->routes != NULL;
+}
+
 /* Test-only: the dropped count of the session holding pool offset off (the
  * figure in its closing "server dgram summary" line), -1 without one. */
 MQVPN_INTERNAL int64_t
@@ -2301,20 +2316,37 @@ cb_request_closing_notify(xqc_h3_request_t *h3_request, xqc_int_t err,
  *  Datagram callbacks
  * ================================================================ */
 
+/* The session of the site whose UserRoutes own addr. NULL for an address of the
+ * pool, without an owner, or whose owner has no tunnel: never the owner of a
+ * wider prefix. */
+static svr_conn_t *
+svr_route_owner(const mqvpn_server_t *s, const uint8_t addr[4])
+{
+    if (!s->routes) return NULL;
+    uint32_t a;
+    memcpy(&a, addr, 4);
+    if (ntohl(a ^ s->pool.base.s_addr) >> (32 - s->pool.prefix_len) == 0) return NULL;
+    /* slot 0, nobody, never has a session */
+    svr_conn_t *c = s->sessions[mqvpn_route_table_lookup(s->routes, addr)];
+    return c && c->tunnel_established && c->site_user ? c : NULL;
+}
+
 /* Whether the session may send from the packet's source address (RFC 9484
- * §4.7.1): only the address it was assigned. The caller has checked that the
- * IP header is whole. */
+ * §4.7.1): the address it was assigned, or one its UserRoutes own. The caller
+ * has checked that the IP header is whole. */
 static int
 svr_src_allowed(const svr_conn_t *conn, const uint8_t *pkt, uint8_t ip_ver)
 {
-    if (ip_ver == 4) return memcmp(pkt + 12, &conn->assigned_ip.s_addr, 4) == 0;
+    if (ip_ver == 4)
+        return memcmp(pkt + 12, &conn->assigned_ip.s_addr, 4) == 0 ||
+               (conn->site_user && svr_route_owner(conn->server, pkt + 12) == conn);
     return conn->has_v6 && memcmp(pkt + 8, &conn->assigned_ip6, 16) == 0;
 }
 
 /*
  * forward_inner_ip — hand one bare inner IP packet from a client to the TUN,
  * for cb_dgram_read and the reorder RX deliver callback alike. Unlike the
- * client, it first drops a packet whose source is not the session's address.
+ * client, it first drops a packet whose source the session may not use.
  * The TTL / hop limit is the TUN's IP stack's to check and decrement
  * (libmqvpn.h, "Inner TTL").
  */
@@ -2955,13 +2987,27 @@ mqvpn_server_egress_fd_budget(mqvpn_server_t *s)
     return s->egress_fd_budget;
 }
 
+/* Whether pkt is one IP packet whose length fields match len. */
+static int
+svr_ip_packet_whole(const uint8_t *pkt, size_t len)
+{
+    uint8_t ip_ver = pkt[0] >> 4;
+    if (ip_ver == 4 && len >= 20) {
+        size_t hdr = (size_t)(pkt[0] & 0x0f) * 4, total = (size_t)pkt[2] << 8 | pkt[3];
+        return hdr >= 20 && hdr <= total && total == len;
+    }
+    if (ip_ver == 6 && len >= 40) return 40 + ((size_t)pkt[4] << 8 | pkt[5]) == len;
+    return 0;
+}
+
 /* The session a packet from the TUN is addressed to. Returns 0 for a packet
  * that is no client's (the caller drops it silently); 1 otherwise, with *out
- * NULL when the address has no session. */
+ * NULL when a pool address has no session. */
 static int
 svr_conn_for_dst(const mqvpn_server_t *s, const uint8_t *pkt, size_t len,
                  svr_conn_t **out)
 {
+    if (s->routes && !svr_ip_packet_whole(pkt, len)) return 0;
     uint8_t ip_ver = pkt[0] >> 4;
     uint32_t offset;
     if (ip_ver == 4 && len >= 20) {
@@ -2975,7 +3021,11 @@ svr_conn_for_dst(const mqvpn_server_t *s, const uint8_t *pkt, size_t len,
     } else {
         return 0;
     }
-    if (offset == 0 || offset > MQVPN_ADDR_POOL_MAX) return 0;
+    if (offset == 0 || offset > MQVPN_ADDR_POOL_MAX) {
+        /* no client's own address: perhaps in a site's LAN */
+        *out = ip_ver == 4 ? svr_route_owner(s, pkt + 16) : NULL;
+        return *out != NULL;
+    }
     *out = s->sessions[offset];
     return 1;
 }
