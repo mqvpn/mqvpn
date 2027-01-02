@@ -1232,8 +1232,7 @@ static uint32_t
 svr_register_session(mqvpn_server_t *s, svr_conn_t *conn)
 {
     assert(!conn->tx.dgram_fq);
-    conn->tx.dgram_fq = mqvpn_dgram_fq_new(
-        MQVPN_DGRAM_FQ_MAX_BYTES, MQVPN_DGRAM_FQ_MAX_WAIT_US, MQVPN_DGRAM_FQ_QUANTUM);
+    conn->tx.dgram_fq = mqvpn_dgram_fq_new_tunnel(MQVPN_DGRAM_FQ_BACKLOG_PACKETS);
     if (!conn->tx.dgram_fq)
         LOG_W(s, "datagram queue alloc failed; dropping datagrams xquic cannot take");
     conn->tunnel_established = 1;

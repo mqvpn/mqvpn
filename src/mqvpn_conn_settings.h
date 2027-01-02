@@ -47,6 +47,28 @@
 #  define MQVPN_DGRAM_UNSENT_PACKETS 256
 #endif
 
+/* The same backlog in time: at most what the paths send in this many
+ * microseconds at their bandwidth estimates, and at least 16 packets
+ * (xqc_conn_settings_t.max_dgram_unsent_time_us). Every datagram waits behind
+ * the whole backlog: during a download on a 10 ms, 100 Mbit/s path, the 256
+ * packets held ~30 ms, and a ping through the tunnel took 42 ms at an srtt of
+ * 12 ms; with 5 ms, 17 ms. What the backlog no longer holds waits in the
+ * per-flow queue instead (dgram_fq.h), where the other flows take their
+ * turns. 0 leaves the packet cap alone. */
+#ifndef MQVPN_DGRAM_UNSENT_TIME_US
+#  define MQVPN_DGRAM_UNSENT_TIME_US 5000
+#endif
+
+/* The backlog of the per-flow queue (mqvpn_dgram_fq_set_backlog): the packets
+ * xquic's backlog held before the time cap, less 8, half the cap's floor of
+ * 16 packets, where xquic asks for more datagrams. A flow that sends more
+ * than the paths carry keeps that room ahead of the queue's wait limit, as it
+ * had in xquic. xquic's BBRv2 holds its window to 0.75 BDP for 200 ms and a
+ * round (PROBE_RTT) whenever 2.5 s bring no RTT under the minimum of the last
+ * such window, every few seconds on a path whose delay varies; without that
+ * room a TCP download lost packets at each of them. */
+#define MQVPN_DGRAM_FQ_BACKLOG_PACKETS (MQVPN_DGRAM_UNSENT_PACKETS - 8)
+
 /* Highest path ID either end grants (xqc_conn_settings_t.
  * max_path_id_grant_max_value), its lifetime cap for the connection: every
  * remove/add of a path takes a new ID, and a closed path keeps its own.

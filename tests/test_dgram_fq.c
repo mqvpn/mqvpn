@@ -441,6 +441,144 @@ test_stale_drain(void)
     mqvpn_dgram_fq_free(q);
 }
 
+/* Queue a 100-byte packet of flow `flow` with sequence `seq` at `t`; return
+ * the drops. */
+static int
+put_at(mqvpn_dgram_fq_t *q, uint64_t t, uint8_t flow, uint8_t seq)
+{
+    uint8_t p[PKT];
+    mk(p, flow, seq);
+    return mqvpn_dgram_fq_enqueue(q, t, flow, 1000u + flow, 0, p, PKT);
+}
+
+/* The oldest packets, up to the backlog, wait without a limit; max_wait
+ * applies to the oldest packet behind them, which is the one dropped. */
+static void
+test_backlog_wait_limit(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(100 * PKT, 1000, PKT);
+    mqvpn_dgram_fq_set_backlog(q, 4);
+    for (int i = 0; i < 8; i++)
+        assert(put_at(q, (uint64_t)i * 100, 1, (uint8_t)i) == 0);
+    /* seq 0..3 are in the backlog; seq 4, queued at 400, waited 1100 */
+    assert(put_at(q, 1500, 1, 8) == 1);
+    /* seq 5, queued at 500, waited 1000: not longer */
+    assert(put_at(q, 1500, 1, 9) == 0);
+    sink_t s;
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, 1500, sink_send, &s) == 9);
+    static const uint8_t want[] = {0, 1, 2, 3, 5, 6, 7, 8, 9};
+    for (int i = 0; i < 9; i++)
+        assert(s.flow[i] == 1 && s.seq[i] == want[i]);
+    assert(mqvpn_dgram_fq_dropped(q) == 1);
+    mqvpn_dgram_fq_free(q);
+}
+
+/* A packet leaving the backlog gives its place to the oldest packet behind
+ * it, which then waits without a limit too. */
+static void
+test_backlog_takes_place(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(100 * PKT, 1000, PKT);
+    mqvpn_dgram_fq_set_backlog(q, 2);
+    for (int i = 0; i < 6; i++)
+        assert(put_at(q, 0, 1, (uint8_t)i) == 0);
+    sink_t s;
+    sink_init(&s);
+    s.budget = 2;
+    assert(mqvpn_dgram_fq_drain(q, 500, sink_send, &s) == 2);
+    /* seq 2 and 3 took the places of 0 and 1: seq 4 is the oldest behind */
+    assert(put_at(q, 1500, 1, 6) == 1);
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, 1500, sink_send, &s) == 4);
+    static const uint8_t want[] = {2, 3, 5, 6};
+    for (int i = 0; i < 4; i++)
+        assert(s.seq[i] == want[i]);
+    mqvpn_dgram_fq_free(q);
+}
+
+/* Past max_wait, the flow with the most bytes behind the backlog loses its
+ * packet, not one whose packets all are in it. */
+static void
+test_backlog_fattest_behind(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(100 * PKT, 1000, PKT);
+    mqvpn_dgram_fq_set_backlog(q, 4);
+    for (int i = 0; i < 4; i++)
+        assert(put_at(q, 0, 1, (uint8_t)i) == 0);
+    for (int i = 0; i < 3; i++)
+        assert(put_at(q, 0, 2, (uint8_t)i) == 0);
+    assert(put_at(q, 2000, 2, 3) == 1);
+    sink_t s;
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, 2000, sink_send, &s) == 7);
+    int one = 0, two_first = -1;
+    for (int i = 0; i < s.n; i++) {
+        if (s.flow[i] == 1) one++;
+        if (s.flow[i] == 2 && two_first < 0) two_first = s.seq[i];
+    }
+    assert(one == 4);
+    assert(two_first == 1);
+    mqvpn_dgram_fq_free(q);
+}
+
+/* After a stall, the backlog's packets are sent however long they waited, as
+ * xquic sends its own; a packet behind it that waited twice max_wait is
+ * dropped instead of taking a place in it. */
+static void
+test_backlog_stale(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(100 * PKT, 1000, PKT);
+    mqvpn_dgram_fq_set_backlog(q, 2);
+    for (int i = 0; i < 4; i++)
+        assert(put_at(q, 0, 1, (uint8_t)i) == 0);
+    assert(put_at(q, 1500, 1, 4) == 1);
+    sink_t s;
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, 2500, sink_send, &s) == 3);
+    assert(s.seq[0] == 0 && s.seq[1] == 1 && s.seq[2] == 4);
+    assert(mqvpn_dgram_fq_dropped(q) == 2);
+    assert(mqvpn_dgram_fq_empty(q));
+    mqvpn_dgram_fq_free(q);
+}
+
+/* max_bytes counts the packets behind the backlog only. */
+static void
+test_backlog_bytes(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(3 * PKT, 0, PKT);
+    mqvpn_dgram_fq_set_backlog(q, 2);
+    for (int i = 0; i < 5; i++)
+        assert(put_at(q, 0, 1, (uint8_t)i) == 0);
+    assert(mqvpn_dgram_fq_bytes(q) == 5 * PKT);
+    assert(put_at(q, 0, 1, 5) == 1);
+    sink_t s;
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, 0, sink_send, &s) == 5);
+    static const uint8_t want[] = {0, 1, 3, 4, 5};
+    for (int i = 0; i < 5; i++)
+        assert(s.seq[i] == want[i]);
+    mqvpn_dgram_fq_free(q);
+}
+
+/* The tunnel's queue: the given backlog ahead of its 40 ms wait limit. */
+static void
+test_tunnel_queue(void)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new_tunnel(3);
+    assert(q);
+    for (int i = 0; i < 5; i++)
+        assert(put_at(q, 0, 1, (uint8_t)i) == 0);
+    assert(put_at(q, MQVPN_DGRAM_FQ_MAX_WAIT_US + 1, 1, 5) == 1);
+    sink_t s;
+    sink_init(&s);
+    assert(mqvpn_dgram_fq_drain(q, MQVPN_DGRAM_FQ_MAX_WAIT_US + 1, sink_send, &s) == 5);
+    static const uint8_t want[] = {0, 1, 2, 4, 5};
+    for (int i = 0; i < 5; i++)
+        assert(s.seq[i] == want[i]);
+    mqvpn_dgram_fq_free(q);
+}
+
 int
 main(void)
 {
@@ -459,6 +597,12 @@ main(void)
     RUN(test_reentrant_drain);
     RUN(test_free_during_drain);
     RUN(test_stamp_off_kept);
+    RUN(test_backlog_wait_limit);
+    RUN(test_backlog_takes_place);
+    RUN(test_backlog_fattest_behind);
+    RUN(test_backlog_stale);
+    RUN(test_backlog_bytes);
+    RUN(test_tunnel_queue);
     printf("%d tests passed\n", g_run);
     return 0;
 }

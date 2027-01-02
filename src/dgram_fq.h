@@ -17,6 +17,14 @@
  * many bytes as the paths send in max_wait, so a fast path gets room for a
  * TCP flow's bursts and a slow one does not get seconds of queue. The byte
  * limit only bounds memory.
+ *
+ * The queue can also stand for a backlog in packets (mqvpn_dgram_fq_set_backlog):
+ * its oldest packets, up to that many in the order they arrived over all
+ * flows, have no wait limit, and both limits apply to the packets behind
+ * them. With xquic's DATAGRAM backlog capped in time, a flow sending more
+ * than the paths carry keeps the room that xquic's backlog in packets gave
+ * it, and loses packets when it did, while the other flows' packets go out in
+ * their turn instead of behind that room.
  */
 #ifndef MQVPN_DGRAM_FQ_H
 #define MQVPN_DGRAM_FQ_H
@@ -52,6 +60,15 @@ typedef struct mqvpn_dgram_fq_s mqvpn_dgram_fq_t;
  * allocation failure. */
 mqvpn_dgram_fq_t *mqvpn_dgram_fq_new(size_t max_bytes, uint64_t max_wait_us,
                                      size_t quantum);
+/* The backlog (0: none, the default): the oldest `packets` packets queued have
+ * no wait limit and do not count against max_bytes. When one leaves, the
+ * oldest packet behind them takes its place, unless it has waited twice
+ * max_wait: then it is dropped. Takes effect on an empty queue only. */
+void mqvpn_dgram_fq_set_backlog(mqvpn_dgram_fq_t *q, size_t packets);
+/* The queue of a tunnel connection, on the client and the server:
+ * MQVPN_DGRAM_FQ_MAX_BYTES, MQVPN_DGRAM_FQ_MAX_WAIT_US, MQVPN_DGRAM_FQ_QUANTUM
+ * and the backlog. NULL on allocation failure. */
+mqvpn_dgram_fq_t *mqvpn_dgram_fq_new_tunnel(size_t backlog_packets);
 /* Safe from inside a drain's send (a send can end the tunnel): the queue then
  * sends nothing more and is released when that drain returns. */
 void mqvpn_dgram_fq_free(mqvpn_dgram_fq_t *q);
@@ -60,16 +77,17 @@ int mqvpn_dgram_fq_empty(const mqvpn_dgram_fq_t *q);
 size_t mqvpn_dgram_fq_bytes(const mqvpn_dgram_fq_t *q);
 size_t mqvpn_dgram_fq_packets(const mqvpn_dgram_fq_t *q);
 /* Packets dropped to stay within max_wait and max_bytes (or because a copy
- * failed). */
+ * failed). bytes and packets count the backlog's too. */
 uint64_t mqvpn_dgram_fq_dropped(const mqvpn_dgram_fq_t *q);
 
 /* Copy one framed packet, queued at now_us, into the FIFO of flow_key.
  * flow_hash is kept with the packet and passed back on send (the hint xquic
  * schedules by, which can be the same for many flows), as is stamp_off: where
  * the reorder or dedup header sits in the frame, 0 when it has none. Then
- * drop from the head of the flow with the most bytes (possibly this one): one
- * packet when that head has waited longer than max_wait, and more until the
- * queue is within max_bytes. Returns the number of packets dropped, 0 when none. */
+ * drop the oldest packet behind the backlog of the flow with the most bytes
+ * there (possibly this one): one when it has waited longer than max_wait, and
+ * more until the packets behind the backlog are within max_bytes. Returns the
+ * number of packets dropped, 0 when none. */
 int mqvpn_dgram_fq_enqueue(mqvpn_dgram_fq_t *q, uint64_t now_us, uint32_t flow_key,
                            uint32_t flow_hash, size_t stamp_off, const uint8_t *frame,
                            size_t len);
@@ -84,9 +102,9 @@ typedef int (*mqvpn_dgram_fq_send_fn)(void *ctx, uint32_t flow_hash, size_t stam
                                       uint8_t *frame, size_t len);
 
 /* Send queued packets in round-robin order until the queue is empty or send
- * returns MQVPN_DGRAM_FQ_AGAIN. A packet that has waited twice max_wait by
- * now_us is dropped instead of sent (a stall left it, with nothing queued
- * after it to drop it). Returns the number of packets taken. */
+ * returns MQVPN_DGRAM_FQ_AGAIN. A packet behind the backlog that has waited
+ * twice max_wait by now_us is dropped instead of sent (a stall left it, with
+ * nothing queued after it to drop it). Returns the number of packets taken. */
 size_t mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, uint64_t now_us,
                             mqvpn_dgram_fq_send_fn send, void *ctx);
 

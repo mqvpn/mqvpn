@@ -176,8 +176,11 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
      * would fill the send queue and delay every other packet by ~2.5 s. At
      * the cap xquic returns -XQC_EAGAIN; both sides then queue the packet per
      * flow (dgram_fq.h) and send it from dgram_write_notify. When that
-     * queue is full the largest flow loses its own packets. */
+     * queue is full the largest flow loses its own packets. The cap is also
+     * one in time, so that the backlog every datagram waits behind stays a
+     * few ms long whatever the paths' rate. */
     out->max_dgram_unsent_packets = MQVPN_DGRAM_UNSENT_PACKETS;
+    out->max_dgram_unsent_time_us = MQVPN_DGRAM_UNSENT_TIME_US;
 
     /* --- connection receive window (hybrid TCP lane) ---
      * A flow whose app stops reading holds up to its 16 MiB stream window

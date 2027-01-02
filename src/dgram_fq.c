@@ -12,25 +12,31 @@
 /* Flows hash into this many FIFOs; flows sharing one share its turn. */
 #define DGRAM_FQ_BUCKETS 1024
 
-/* A drain drops, unsent, a packet that waited this many max_waits. Packets
- * queued keep the largest flow near max_wait, so in steady state this never
- * fires; it clears what a stall left behind when nothing was queued after it.
- * Not max_wait itself: at the head of a busy flow that would drop packets the
- * paths were about to take. */
+/* A drain drops, unsent, a packet behind the backlog that waited this many
+ * max_waits, and such a packet does not take a place in the backlog either.
+ * Packets queued keep the largest flow near max_wait, so in steady state this
+ * never fires; it clears what a stall left behind when nothing was queued
+ * after it. Not max_wait itself: at the head of a busy flow that would drop
+ * packets the paths were about to take. */
 #define DGRAM_FQ_STALE_WAITS 2
 
 typedef struct fq_pkt_s {
-    struct fq_pkt_s *next;
+    struct fq_pkt_s *next;          /* in its flow's FIFO */
+    struct fq_pkt_s *older, *newer; /* in arrival order, over all flows */
     uint64_t queued_us;
     uint32_t flow_hash;
+    int bucket;
+    int in_backlog;
     size_t stamp_off;
     size_t len;
     uint8_t data[];
 } fq_pkt_t;
 
 typedef struct {
-    fq_pkt_t *head, *tail;
+    /* the packets in the backlog come first: backlog_tail is the last of them */
+    fq_pkt_t *head, *tail, *backlog_tail;
     size_t bytes;
+    size_t backlog_bytes;
     size_t packets;
     long deficit;
     int active; /* on the round-robin list */
@@ -46,6 +52,10 @@ struct mqvpn_dgram_fq_s {
     size_t bytes;
     size_t packets;
     uint64_t dropped;
+    /* mqvpn_dgram_fq_set_backlog: its size, the packets and bytes in it */
+    size_t backlog, backlog_pkts, backlog_bytes;
+    /* every packet in arrival order, and the oldest one behind the backlog */
+    fq_pkt_t *oldest, *newest, *boundary;
     int draining; /* inside mqvpn_dgram_fq_drain */
     int dead;     /* freed by that drain's send: the drain releases it */
 };
@@ -59,6 +69,21 @@ mqvpn_dgram_fq_new(size_t max_bytes, uint64_t max_wait_us, size_t quantum)
     q->max_bytes = max_bytes;
     q->max_wait_us = max_wait_us;
     q->quantum = quantum ? quantum : 1;
+    return q;
+}
+
+void
+mqvpn_dgram_fq_set_backlog(mqvpn_dgram_fq_t *q, size_t packets)
+{
+    if (q && q->packets == 0) q->backlog = packets;
+}
+
+mqvpn_dgram_fq_t *
+mqvpn_dgram_fq_new_tunnel(size_t backlog_packets)
+{
+    mqvpn_dgram_fq_t *q = mqvpn_dgram_fq_new(
+        MQVPN_DGRAM_FQ_MAX_BYTES, MQVPN_DGRAM_FQ_MAX_WAIT_US, MQVPN_DGRAM_FQ_QUANTUM);
+    mqvpn_dgram_fq_set_backlog(q, backlog_packets);
     return q;
 }
 
@@ -132,41 +157,97 @@ rr_pop(mqvpn_dgram_fq_t *q)
     return i;
 }
 
-/* Unlink and return a bucket's head packet (the caller frees it). An emptied
- * bucket stays on the round-robin list; the round robin skips and drops it. */
+/* A bucket's oldest packet behind the backlog, NULL when none. */
 static fq_pkt_t *
-bucket_pop(mqvpn_dgram_fq_t *q, fq_bucket_t *b)
+beyond(const fq_bucket_t *b)
 {
-    fq_pkt_t *p = b->head;
-    if (!p) return NULL;
-    b->head = p->next;
-    if (!b->head) b->tail = NULL;
+    return b->backlog_tail ? b->backlog_tail->next : b->head;
+}
+
+static void promote(mqvpn_dgram_fq_t *q, uint64_t now_us);
+
+/* Take p, the head of its bucket or the first of it behind the backlog, out
+ * of the queue (the caller frees it). An emptied bucket stays on the
+ * round-robin list; the round robin skips and drops it. A place p leaves in
+ * the backlog goes to the oldest packet behind it. */
+static void
+unlink_pkt(mqvpn_dgram_fq_t *q, fq_pkt_t *p, uint64_t now_us)
+{
+    fq_bucket_t *b = &q->buckets[p->bucket];
+    if (p == b->head) {
+        b->head = p->next;
+        if (b->backlog_tail == p) b->backlog_tail = NULL;
+    } else {
+        b->backlog_tail->next = p->next;
+    }
+    if (b->tail == p) b->tail = b->backlog_tail;
     b->bytes -= p->len;
     b->packets--;
     q->bytes -= p->len;
     q->packets--;
-    return p;
+    if (p->older) {
+        p->older->newer = p->newer;
+    } else {
+        q->oldest = p->newer;
+    }
+    if (p->newer) {
+        p->newer->older = p->older;
+    } else {
+        q->newest = p->older;
+    }
+    if (q->boundary == p) q->boundary = p->newer;
+    if (p->in_backlog) {
+        b->backlog_bytes -= p->len;
+        q->backlog_bytes -= p->len;
+        q->backlog_pkts--;
+        promote(q, now_us);
+    }
 }
 
-/* The active flow holding the most bytes, -1 when none. */
+static void
+drop_pkt(mqvpn_dgram_fq_t *q, fq_pkt_t *p, uint64_t now_us)
+{
+    unlink_pkt(q, p, now_us);
+    free(p);
+    q->dropped++;
+}
+
+/* Fill the backlog's free places with the oldest packets behind it, in the
+ * order they arrived; one that waited too long for its place is dropped. */
+static void
+promote(mqvpn_dgram_fq_t *q, uint64_t now_us)
+{
+    while (q->backlog_pkts < q->backlog && q->boundary) {
+        fq_pkt_t *p = q->boundary;
+        if (q->max_wait_us &&
+            now_us > p->queued_us + DGRAM_FQ_STALE_WAITS * q->max_wait_us) {
+            drop_pkt(q, p, now_us);
+            continue;
+        }
+        fq_bucket_t *b = &q->buckets[p->bucket];
+        q->boundary = p->newer;
+        p->in_backlog = 1;
+        b->backlog_tail = p;
+        b->backlog_bytes += p->len;
+        q->backlog_bytes += p->len;
+        q->backlog_pkts++;
+    }
+}
+
+/* The active flow holding the most bytes behind the backlog, -1 when none. */
 static int
 fattest(const mqvpn_dgram_fq_t *q)
 {
     int f = -1;
+    size_t most = 0;
     for (int i = q->rr_head; i >= 0; i = q->buckets[i].next) {
-        if (f < 0 || q->buckets[i].bytes > q->buckets[f].bytes) f = i;
+        size_t n = q->buckets[i].bytes - q->buckets[i].backlog_bytes;
+        if (n > most) {
+            f = i;
+            most = n;
+        }
     }
     return f;
-}
-
-static void
-drop_head(mqvpn_dgram_fq_t *q, int i)
-{
-    fq_pkt_t *p = bucket_pop(q, &q->buckets[i]);
-    if (p) {
-        free(p);
-        q->dropped++;
-    }
 }
 
 int
@@ -180,14 +261,18 @@ mqvpn_dgram_fq_enqueue(mqvpn_dgram_fq_t *q, uint64_t now_us, uint32_t flow_key,
         q->dropped++;
         return 1;
     }
+    int i = (int)(flow_key % DGRAM_FQ_BUCKETS);
     p->next = NULL;
+    p->newer = NULL;
+    p->older = q->newest;
     p->queued_us = now_us;
     p->flow_hash = flow_hash;
+    p->bucket = i;
+    p->in_backlog = 0;
     p->stamp_off = stamp_off;
     p->len = len;
     memcpy(p->data, frame, len);
 
-    int i = (int)(flow_key % DGRAM_FQ_BUCKETS);
     fq_bucket_t *b = &q->buckets[i];
     if (b->tail) {
         b->tail->next = p;
@@ -199,6 +284,14 @@ mqvpn_dgram_fq_enqueue(mqvpn_dgram_fq_t *q, uint64_t now_us, uint32_t flow_key,
     b->packets++;
     q->bytes += len;
     q->packets++;
+    if (q->newest) {
+        q->newest->newer = p;
+    } else {
+        q->oldest = p;
+    }
+    q->newest = p;
+    if (!q->boundary) q->boundary = p;
+    promote(q, now_us);
     if (!b->active) {
         /* a flow that was idle starts with a full quantum */
         b->deficit = (long)q->quantum;
@@ -210,11 +303,11 @@ mqvpn_dgram_fq_enqueue(mqvpn_dgram_fq_t *q, uint64_t now_us, uint32_t flow_key,
         /* One packet per packet queued: the largest flow then sends no more
          * than the paths take, and its queue stops growing. */
         int f = fattest(q);
-        if (f >= 0 && now_us > q->buckets[f].head->queued_us + q->max_wait_us)
-            drop_head(q, f);
+        if (f >= 0 && now_us > beyond(&q->buckets[f])->queued_us + q->max_wait_us)
+            drop_pkt(q, beyond(&q->buckets[f]), now_us);
     }
-    while (q->bytes > q->max_bytes && q->packets > 0)
-        drop_head(q, fattest(q));
+    while (q->bytes - q->backlog_bytes > q->max_bytes)
+        drop_pkt(q, beyond(&q->buckets[fattest(q)]), now_us);
     return (int)(q->dropped - before);
 }
 
@@ -243,11 +336,11 @@ mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, uint64_t now_us, mqvpn_dgram_fq_send_f
             continue;
         }
         fq_pkt_t *h = b->head;
-        if (q->max_wait_us &&
+        if (q->max_wait_us && !h->in_backlog &&
             now_us > h->queued_us + DGRAM_FQ_STALE_WAITS * q->max_wait_us) {
             /* waited through a stall with nothing queued behind it to drop it:
              * too late to be worth sending */
-            drop_head(q, i);
+            drop_pkt(q, h, now_us);
             continue;
         }
         int rc = send(ctx, h->flow_hash, h->stamp_off, h->data, h->len);
@@ -258,14 +351,14 @@ mqvpn_dgram_fq_drain(mqvpn_dgram_fq_t *q, uint64_t now_us, mqvpn_dgram_fq_send_f
             return sent + (rc == 0);
         }
         if (rc == MQVPN_DGRAM_FQ_AGAIN) break;
-        fq_pkt_t *p = bucket_pop(q, b);
-        b->deficit -= (long)p->len;
+        unlink_pkt(q, h, now_us);
+        b->deficit -= (long)h->len;
         if (rc == 0) {
             sent++;
         } else {
             q->dropped++;
         }
-        free(p);
+        free(h);
     }
     q->draining = 0;
     return sent;

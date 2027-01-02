@@ -5220,6 +5220,8 @@ TEST(tcp_501_latches_refused)
 
 #include <xquic/xqc_http3.h>
 #include "dgram_tx.h"
+#include "dgram_fq.h"
+#include "mqvpn_conn_settings.h"
 #include "redundant_tx.h"
 
 #define RT_STREAM_ID 4 /* masque_stream_id the fixture installs */
@@ -5694,6 +5696,85 @@ TEST(dgram_queue_drops_leave_no_reorder_gap)
     dropped = mqvpn_client_test_dgram_fq_dropped(c);
     ASSERT_EQ(r.n, 5 + 5000 + 1 - (int)dropped);
     ASSERT_EQ(r.in_order, 1);
+    rt_done(c);
+}
+
+/* The tunnel's datagram queue keeps the room xquic's backlog gave a flow
+ * before the time cap: once the clock is past the queue's wait limit, the
+ * flow loses its first packet behind that room, not its oldest. */
+static uint64_t fq_now_us = 10000000;
+
+static uint64_t
+fq_clock(void *ctx)
+{
+    (void)ctx;
+    return fq_now_us;
+}
+
+typedef struct {
+    int refuse, n;
+    uint16_t id[MQVPN_DGRAM_FQ_BACKLOG_PACKETS + 8];
+} fq_rec_t;
+
+static int
+fq_send(void *ud, uint64_t path, const uint8_t *frame, size_t len, uint64_t *id)
+{
+    fq_rec_t *r = ud;
+    (void)path;
+    if (r->refuse) return -XQC_EAGAIN;
+    /* the inner packet ends the frame: its UDP payload starts with the id */
+    const uint8_t *pkt = frame + len - 100;
+    r->id[r->n++] = (uint16_t)(pkt[28] << 8 | pkt[29]);
+    *id = (uint64_t)r->n;
+    return 0;
+}
+
+static void
+fq_put(mqvpn_client_t *c, fq_rec_t *r, uint16_t id)
+{
+    uint8_t pkt[100];
+    rt_udp_pkt(pkt, sizeof(pkt), 4201);
+    pkt[28] = (uint8_t)(id >> 8);
+    pkt[29] = (uint8_t)id;
+    ASSERT_EQ(mqvpn_client_test_redundant_send(c, pkt, sizeof(pkt), fq_send, r),
+              MQVPN_OK);
+}
+
+TEST(dgram_queue_keeps_backlog_room)
+{
+    uint16_t ports[] = {4200};
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    mqvpn_config_set_server(cfg, "1.2.3.4", 443);
+    mqvpn_config_set_clock(cfg, fq_clock, NULL);
+    ASSERT_EQ(mqvpn_config_set_redundant(cfg, 1, ports, 1), MQVPN_OK);
+    mqvpn_client_callbacks_t cbs = MQVPN_CLIENT_CALLBACKS_INIT;
+    cbs.tun_output = dummy_tun_output;
+    cbs.tunnel_config_ready = dummy_config_ready;
+    cbs.state_changed = mock_state_changed;
+    cbs.path_event = mock_path_event;
+    mqvpn_client_t *c = mqvpn_client_new(cfg, &cbs, NULL);
+    mqvpn_config_free(cfg);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(mqvpn_client_test_redundant_fixture(c, 2, 1400, 0), 0);
+    ASSERT_EQ(mqvpn_client_test_set_dgram_fq(c, 1), 0);
+
+    const uint16_t room = MQVPN_DGRAM_FQ_BACKLOG_PACKETS;
+    static fq_rec_t r;
+    memset(&r, 0, sizeof(r));
+    r.refuse = 1;
+    for (uint16_t k = 0; k <= room; k++)
+        fq_put(c, &r, k);
+    ASSERT_EQ(mqvpn_client_test_dgram_fq_dropped(c), 0);
+    fq_now_us += MQVPN_DGRAM_FQ_MAX_WAIT_US + 1;
+    fq_put(c, &r, room + 1);
+    ASSERT_EQ(mqvpn_client_test_dgram_fq_dropped(c), 1);
+    r.refuse = 0;
+    fq_put(c, &r, room + 2);
+    ASSERT_EQ(r.n, room + 2);
+    for (int k = 0; k < room; k++)
+        ASSERT_EQ(r.id[k], k);
+    ASSERT_EQ(r.id[room], room + 1);
+    ASSERT_EQ(r.id[room + 1], room + 2);
     rt_done(c);
 }
 
@@ -7048,6 +7129,7 @@ main(void)
     run_redundant_non_matching_untouched();
     run_redundant_tables_full_fall_back();
     run_dgram_queue_drops_leave_no_reorder_gap();
+    run_dgram_queue_keeps_backlog_room();
     run_dgram_tx_tunnel_end_in_send_commits_nothing();
     run_dedup_copies_share_seq();
     run_dedup_off_without_peer();
