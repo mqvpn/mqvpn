@@ -148,7 +148,8 @@ top-level keys in JSON: `mtu` (`MTU`), `path_mtu` (`PathMTU`), `pmtud`
 `reinjection_hard_deadline_ms` (`ReinjectionHardDeadlineMs`),
 `reinjection_deadline_lower_bound_ms` (`ReinjectionDeadlineLowerBoundMs`),
 `redundant` (`Redundant`), `redundant_ports` (`RedundantPorts`) and
-`redundant_dedup` (`RedundantDedup`).
+`redundant_dedup` (`RedundantDedup`). `user_routes` (`UserRoutes` in `[Auth]`)
+is a top-level array of `"name:CIDR"` strings.
 
 ## Multi-User Authentication
 
@@ -168,6 +169,173 @@ Removing a user via the Control API also disconnects any active sessions authent
 ::: warning Monitoring requires per-user keys
 Sharing a single `auth_key` across multiple clients works for the VPN data plane, but the Control API and the Prometheus exporter identify clients by their `user` label. Sessions authenticated with the global `auth_key` are reported as `user="(global)"`, so multiple clients collide on the same label and the Prometheus scrape is dropped. For multi-client monitoring give each client its own entry under `users` (or register them at runtime via `add_user`).
 :::
+
+## Connecting Site LANs
+
+`UserRoutes` connects the networks behind your clients. Each site runs the mqvpn client on its router, and the server passes traffic between the site LANs and its own network. Devices keep their own addresses: a server in the office sees `192.168.100.5`, not an address of the VPN. Added in v0.26.0; both the server and the site clients must be that version or later.
+
+In this example, Tokyo has two LANs, Osaka has one, and the server's own LAN is `172.20.50.0/24`.
+
+Server:
+
+```ini
+# /etc/mqvpn/server.conf
+[Interface]
+Listen = 0.0.0.0:443
+Subnet = 10.0.0.0/24
+TunName = mqvpn0
+
+[TLS]
+Cert = /etc/mqvpn/server.crt
+Key = /etc/mqvpn/server.key
+
+[Auth]
+User = tokyo:<TOKYO_PSK>:10.0.0.2
+User = osaka:<OSAKA_PSK>:10.0.0.3
+UserRoutes = tokyo:192.168.100.0/24
+UserRoutes = tokyo:192.168.101.0/24
+UserRoutes = osaka:192.168.200.0/24
+
+[Hybrid]
+Enabled = false
+```
+
+The same users and routes in JSON:
+
+```json
+{
+  "users": ["tokyo:<TOKYO_PSK>:10.0.0.2", "osaka:<OSAKA_PSK>:10.0.0.3"],
+  "user_routes": [
+    "tokyo:192.168.100.0/24",
+    "tokyo:192.168.101.0/24",
+    "osaka:192.168.200.0/24"
+  ]
+}
+```
+
+Client on the Tokyo router:
+
+```ini
+# /etc/mqvpn/client.conf
+[Server]
+Address = vpn.example.com:443
+
+[Auth]
+Key = <TOKYO_PSK>
+
+[Interface]
+TunName = mqvpn0
+ManageRoutes = false
+
+[Multipath]
+Scheduler = wlb
+Path = eth0
+Path = wwan0
+
+[Hybrid]
+Enabled = false
+```
+
+mqvpn does not add routes for these LANs, so add them yourself. On the server, after mqvpn has started (and again each time it restarts):
+
+```bash
+sudo ip route replace 192.168.100.0/24 dev mqvpn0
+sudo ip route replace 192.168.101.0/24 dev mqvpn0
+sudo ip route replace 192.168.200.0/24 dev mqvpn0
+```
+
+On the Tokyo router, after the client has connected:
+
+```bash
+sudo ip route replace 192.168.200.0/24 dev mqvpn0   # Osaka's LAN
+sudo ip route replace 172.20.50.0/24 dev mqvpn0     # the server's LAN
+sudo ip route replace 10.0.0.0/24 dev mqvpn0        # the other VPN clients (Subnet)
+```
+
+The last line is for replies to the other routers themselves and to other VPN users, whose traffic comes from an address of `Subnet`. Do the same on the Osaka router, with Tokyo's LANs in place of Osaka's.
+
+**Add the client's routes again after every reconnect.** The client removes its tunnel interface when the connection is lost and creates a new one when it is back, and the routes go away with the old interface.
+
+Both machines must also pass traffic on for other devices (`net.ipv4.ip_forward = 1`), and their firewalls must let the LAN addresses through the tunnel interface. The packaged `mqvpn-server` service turns this forwarding on, but its firewall rules cover only the addresses of `Subnet`. Devices on each LAN need a route to the other LANs through that machine; if it is already their default gateway, there is nothing to add. Do not rewrite (masquerade) the source address of traffic that enters the tunnel; otherwise the other side does not see the devices' own addresses.
+
+The example sets `ManageRoutes = false` so that only traffic for the routes you add goes through the tunnel. With the default, `true`, the client sends the router's other traffic, internet access included, to the server as well. Devices on the site's LANs then also need a NAT rule for those LANs on the server to reach the internet, because the packaged service translates only the addresses of `Subnet`.
+
+Optional: for traffic between two sites, the server also sends the devices hints about a shorter way (ICMP redirects), which do not affect the traffic. To turn them off, set `net.ipv4.conf.all.send_redirects` and `net.ipv4.conf.default.send_redirects` to `0` on the server before mqvpn starts.
+
+### Rules {#site-lan-rules}
+
+- **The user needs a fixed address**, as in `User = tokyo:<TOKYO_PSK>:10.0.0.2`, because the address ties the LANs to one client.
+- **The user needs a key of its own**, different from the global `Key` and from every other user's key. With a shared key, another client could log in as the site.
+- **`Subnet` must be a `/24` that ends in `.0`**, such as `10.0.0.0/24`, because site clients work out the server's address from it.
+- **A user can have up to 16 `UserRoutes` lines**, one LAN each. Write the first address of the LAN and its length, `/0` to `/32`: `192.168.100.0/24`, not `192.168.100.5/24`. `0.0.0.0/32` is not accepted. Only IPv4 LANs are supported for now.
+- **Ranges may overlap, and the finer one wins.** With `tokyo:192.168.0.0/16` and `osaka:192.168.200.0/24`, Osaka has `192.168.200.0/24` and Tokyo the rest. This stays so while Osaka is offline: its traffic is dropped, not sent to Tokyo.
+- **The same range twice is an error**, even for one user, because one of the lines is most likely a mistake. A range inside `Subnet` is an error too, because those addresses belong to the clients themselves. The server does not start, and the log names the range and its user.
+- **A site can send only from its own VPN address and its own ranges.** The server drops anything else, so one site cannot pose as another.
+- **Restart the server to change `UserRoutes`.** The Control API refuses to change or remove a user that has them, and `--user` cannot be combined with a config file that has them.
+- **`UserRoutes` does not keep sites apart.** To stop Tokyo from reaching Osaka, block traffic from Tokyo's LANs and from its VPN address (`10.0.0.2`) to Osaka's LANs and VPN address on the server:
+
+  ```bash
+  sudo iptables -t mangle -A FORWARD \
+    -s 192.168.100.0/24,192.168.101.0/24,10.0.0.2 \
+    -d 192.168.200.0/24,10.0.0.3 -j DROP
+  ```
+
+  Use the `mangle` table as shown. The packaged `mqvpn-server` service puts rules that accept all traffic from and to `Subnet` at the top of the usual (`filter`) `FORWARD` chain each time it starts, so a rule of yours there would end up below them and stop working for the VPN addresses. Save the rule with your other firewall rules so that it is back after a reboot. It also drops Tokyo's replies, so Osaka cannot open connections to Tokyo either. If you set `Subnet6`, block the routers' IPv6 VPN addresses the same way with `ip6tables`.
+- **Update both ends.** The server refuses an older client that logs in as a site user, and its log says `client too old?`. An older server ignores `UserRoutes` (with a warning for INI, silently for JSON): the client connects, but LAN traffic does not pass.
+
+TCP from a site is not accelerated by TCP boost, and other users need one more setting to reach a site LAN with it; see [TCP boost → Known limitations](./hybrid-mode#known-limitations).
+
+### If you know WireGuard
+
+This peer on a WireGuard server:
+
+```ini
+[Peer]
+PublicKey = <TOKYO_PUBLIC_KEY>
+AllowedIPs = 10.0.0.2/32, 192.168.100.0/24
+```
+
+is this on an mqvpn server:
+
+```ini
+[Auth]
+User = tokyo:<TOKYO_PSK>:10.0.0.2
+UserRoutes = tokyo:192.168.100.0/24
+```
+
+The list works the same way: the destination address picks the peer, the source address of what a peer sends is checked against the same list, and the finer range wins. These things differ:
+
+| | WireGuard | mqvpn |
+|---|---|---|
+| Routes in the operating system | `wg-quick` adds them | You add them, as with plain `wg` |
+| After a reconnect | The interface and its routes stay | The client creates its tunnel interface again: add its LAN routes again |
+| Same range for two peers | Moves to the last one | The server does not start |
+| IPv6 LANs | Accepted | Not accepted yet |
+| Client side | Needs its own `AllowedIPs` | LANs are listed on the server only; the client still needs routes in the operating system |
+
+### Wide ranges and `0.0.0.0/0` {#wide-ranges}
+
+`UserRoutes = tokyo:0.0.0.0/0` gives Tokyo every address that no other line covers. It is for setups where the operating system or a routing program (BGP, for example) decides what enters the tunnel.
+
+```ini
+# server.conf
+[Auth]
+User = tokyo:<TOKYO_PSK>:10.0.0.2
+UserRoutes = tokyo:0.0.0.0/0
+```
+
+```ini
+# client.conf
+[Interface]
+ManageRoutes = false
+```
+
+**Use it only for a router you trust.** That client can send from any address outside `Subnet` that no other user's range covers, including the server's own LAN address. Addresses of `Subnet`, in use or not, are never part of it.
+
+- **Any wide range needs the same care.** `0.0.0.0/1` and `128.0.0.0/1` together are the same as `0.0.0.0/0`. At startup the server logs what such a client may send, but only for `0.0.0.0/0`, and that line is a reminder, not a protection.
+- **For separate firewall rules per site, run one server process per site**, each with its own `Listen` port, `Subnet` and `TunName`. All sites of one server share one tunnel interface, so a rule on the interface cannot tell them apart. A BGP prefix filter does not help: it chooses routes and does not check packets.
+- **Do not point the default route into the tunnel at both ends.** Packets would go back and forth until their hop limit (TTL) runs out. That is why the example sets `ManageRoutes = false` on the client: with `true`, everything without a more specific route goes into the tunnel. This is advice, not a requirement.
+- **Keep the route to the other end's public address outside the tunnel, at both ends.** Otherwise the tunnel's own packets would go into the tunnel, and the connection breaks. mqvpn looks after this only on a client with `ManageRoutes = true`. On the server, on a client with `ManageRoutes = false`, and wherever routes come from BGP, it is up to you.
 
 ## Running with Config Files
 
@@ -224,6 +392,7 @@ sudo mqvpn --config /etc/mqvpn/server.json
 |-----|-------------|---------|
 | `Key` | Pre-shared key (base64, generate with `mqvpn --genkey`) | Required unless `User` is set |
 | `User` | Per-user PSK in `NAME:KEY` or `NAME:KEY:IP` format (repeatable). IP gives the user a fixed VPN address. | — |
+| `UserRoutes` | Server only (`user_routes` in JSON, an array of strings). A LAN behind a user's client, in `NAME:CIDR` format, for example `tokyo:192.168.100.0/24` (repeatable, up to 16 per user). The user needs a fixed VPN address. See [Connecting Site LANs](#connecting-site-lans). | — |
 | `MaxClients` | Maximum concurrent clients (server only), from `1` to `254`. Another value gives a warning and the default is used. `Subnet` also limits it: a /24 has addresses for 253 clients. | `64` |
 
 In JSON, use `auth_key` on both client and server (as in the examples above).

@@ -196,8 +196,12 @@ dump(const void *cfg, const struct field *fields, size_t n)
         if (fields[i].strings == 2) {
             const mqvpn_user_spec_t *u;
             memcpy(&u, p, sizeof(u));
-            for (int j = 0; j < MQVPN_CONFIG_MAX_USERS; j++)
-                fprintf(m, "%s:%s:%s,", u[j].name, u[j].key, u[j].ip);
+            for (int j = 0; j < MQVPN_CONFIG_MAX_USERS; j++) {
+                fprintf(m, "%s:%s:%s:%d", u[j].name, u[j].key, u[j].ip, u[j].n_routes);
+                for (int k = 0; k < u[j].n_routes; k++)
+                    fprintf(m, " %s", u[j].routes[k]);
+                fputc(',', m);
+            }
         } else if (fields[i].strings) {
             for (size_t j = 0; j < fields[i].size / sizeof(char *); j++) {
                 const char *s;
@@ -344,13 +348,47 @@ test_file_user_reaches_server(void)
     snprintf(f.users[0].name, sizeof(f.users[0].name), "alice");
     snprintf(f.users[0].key, sizeof(f.users[0].key), "ka");
     snprintf(f.users[0].ip, sizeof(f.users[0].ip), "10.0.0.9");
+    f.users[0].n_routes = 2;
+    snprintf(f.users[0].routes[0], sizeof(f.users[0].routes[0]), "192.168.10.0/24");
+    snprintf(f.users[0].routes[1], sizeof(f.users[0].routes[1]), "172.16.5.9/32");
     f.n_users = 1;
     char *d = run_mode(&f, "server");
-    if (!strstr(d, "\nusers=alice:ka:10.0.0.9,") || !strstr(d, "\nn_users=01000000\n")) {
+    if (!strstr(d, "\nusers=alice:ka:10.0.0.9:2 192.168.10.0/24 172.16.5.9/32,") ||
+        !strstr(d, "\nn_users=01000000\n")) {
         fprintf(stderr, "FAIL file_user_reaches_server: cfg=\n%s\n", d);
         g_fail++;
     }
     free(d);
+}
+
+/* --user drops the file's users, and must not drop routes silently. */
+static void
+test_cli_user_replaces_file_users(void)
+{
+    static mqvpn_file_config_t f;
+    base_config(&f);
+    snprintf(f.users[0].name, sizeof(f.users[0].name), "alice");
+    snprintf(f.users[1].name, sizeof(f.users[1].name), "bob");
+    f.n_users = 2;
+    char *argv[] = {"mqvpn", "--mode", "server", "--user", "carol:kc", NULL};
+    static struct cli_args cli;
+    struct eff_settings eff;
+    char err[512] = "";
+    optind = 0;
+    assert(parse_args(5, argv, &cli) < 0);
+    if (merge_settings(&cli, &f, &eff, err, sizeof(err)) != 0 || eff.n_users != 1 ||
+        strcmp(eff.users[0].name, "carol") != 0) {
+        fprintf(stderr, "FAIL cli_user_replaces_file_users: %s\n", err);
+        g_fail++;
+    }
+    snprintf(f.users[1].routes[0], sizeof(f.users[1].routes[0]), "192.168.10.0/24");
+    f.users[1].n_routes = 1;
+    if (merge_settings(&cli, &f, &eff, err, sizeof(err)) == 0 ||
+        strcmp(err, "--user replaces the users of the config file, which has UserRoutes; "
+                    "put the user in the file") != 0) {
+        fprintf(stderr, "FAIL cli_user_replaces_file_users with routes: %s\n", err);
+        g_fail++;
+    }
 }
 
 /* Stores a valid value other than the current one into the field of row d. */
@@ -774,6 +812,7 @@ main(void)
     test_persistent_requires_enabled();
     test_persistent_without_server();
     test_file_user_reaches_server();
+    test_cli_user_replaces_file_users();
     test_from_json_minimal();
     test_from_json_non_default_names();
     test_from_json_failures();

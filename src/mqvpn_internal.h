@@ -16,6 +16,7 @@
 #include "mqvpn_negotiated.h" /* mqvpn_negotiated_t, shared with the iOS bridging header */
 #include "mqvpn_path_fail.h"  /* mqvpn_path_fail_t, shared with path_entry_internal.h */
 #include "addr_list.h"        /* mqvpn_addr_list_t in a client test hook */
+#include "user_routes.h"      /* MQVPN_USER_ROUTES_MAX */
 #include <stdbool.h>
 
 /* ─── Constants ─── */
@@ -98,7 +99,10 @@ struct mqvpn_config_s {
     struct {
         char name[64];
         char key[256];
-        uint32_t ip4; /* fixed tunnel IPv4, network order; 0 = from the pool */
+        uint32_t ip4;  /* fixed tunnel IPv4, network order; 0 = from the pool */
+        int redefined; /* the name was given twice */
+        int n_routes;
+        mqvpn_lan_prefix_t routes[MQVPN_USER_ROUTES_MAX];
     } users[MQVPN_MAX_USERS];
     int n_users;
     int insecure;
@@ -328,9 +332,6 @@ MQVPN_INTERNAL mqvpn_path_handle_t
 mqvpn_client_test_get_send_handle_for_path(mqvpn_client_t *c, uint64_t xqc_path_id);
 MQVPN_INTERNAL int mqvpn_client_test_next_primary_idx(const mqvpn_client_t *c,
                                                       int from_idx);
-/* Whether an ADDRESS_ASSIGN capsule payload is well formed (RFC 9484
- * §4.7.1). 0 if it is, -1 if not. */
-MQVPN_INTERNAL int mqvpn_address_assign_validate(const uint8_t *payload, size_t len);
 MQVPN_INTERNAL uint64_t
 mqvpn_client_test_get_handshake_started_us(const mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_set_handshake_started_us(mqvpn_client_t *c,

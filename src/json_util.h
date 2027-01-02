@@ -116,4 +116,24 @@ mqvpn_json_parse_users(yyjson_val *arr, void *ctx,
     return 0;
 }
 
+/* "user_routes" array shared by the file config and the Config API: "name:CIDR"
+ * strings only. Each goes to add_route(ctx, spec). Returns -1 if arr is not an
+ * array, an element is not a string without NUL, or add_route returns non-zero;
+ * elements before the failing one stay applied. */
+static inline int
+mqvpn_json_parse_user_routes(yyjson_val *arr, void *ctx,
+                             int (*add_route)(void *, const char *))
+{
+    if (!yyjson_is_arr(arr)) return -1;
+
+    yyjson_arr_iter it = yyjson_arr_iter_with(arr);
+    yyjson_val *el;
+    while ((el = yyjson_arr_iter_next(&it)) != NULL) {
+        const char *spec = yyjson_get_str(el);
+        if (!spec || strlen(spec) != yyjson_get_len(el)) return -1;
+        if (add_route(ctx, spec) != 0) return -1;
+    }
+    return 0;
+}
+
 #endif /* MQVPN_JSON_UTIL_H */

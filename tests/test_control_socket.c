@@ -474,6 +474,14 @@ test_remove_user_not_found(void)
 }
 
 static void
+test_remove_user_with_routes(void)
+{
+    g_remove_user_rc = MQVPN_ERR_INVALID_STATE;
+    call("{\"cmd\":\"remove_user\",\"name\":\"tokyo\"}");
+    CHECK_EQ_STR("{\"ok\":false,\"error\":\"user has UserRoutes\"}");
+}
+
+static void
 test_user_lookup_name_length(void)
 {
     char name[65], req[160];
@@ -1156,6 +1164,7 @@ main(void)
     test_remove_user_success();
     test_remove_user_missing_name();
     test_remove_user_not_found();
+    test_remove_user_with_routes();
     test_user_lookup_name_length();
 
     test_list_users_empty();

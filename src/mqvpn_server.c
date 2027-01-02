@@ -57,6 +57,7 @@
 #include "reorder_gate.h"
 #include "reorder_rx.h"
 #include "reorder_tx.h"
+#include "user_routes.h"
 #ifdef MQVPN_HYBRID_TCP_EGRESS_ENABLED
 #  include "hybrid/tcp_egress.h"
 #endif
@@ -84,6 +85,8 @@ struct svr_conn_s {
     int tunnel_established;
     /* the tunnel's request declared mqvpn-addr-list (addr_list.h) */
     int addr_list_agreed;
+    /* the tunnel belongs to a user with UserRoutes; implies addr_list_agreed */
+    int site_user;
     svr_stream_t *tunnel_stream; /* carried the 200; read by the test hooks only */
     uint64_t dgram_lost_cnt;
     uint64_t dgram_acked_cnt;
@@ -193,6 +196,8 @@ struct mqvpn_server_s {
 
     /* Address pool */
     mqvpn_addr_pool_t pool;
+    mqvpn_route_table_t *routes; /* NULL without UserRoutes; never changes after
+                                  * server_new */
 
     /* Session table: indexed by IP offset (1-254) within subnet */
     svr_conn_t *sessions[MQVPN_ADDR_POOL_MAX + 1];
@@ -752,6 +757,15 @@ svr_check_session_invariants(const mqvpn_server_t *s)
         uint32_t mapped = ntohl(c->assigned_ip.s_addr) - base_h;
         assert(mapped == (uint32_t)off &&
                "session slot offset does not match its conn's assigned address");
+        assert(c->tunnel_established && "session slot points at a conn without a tunnel");
+        /* A site's slot holds that site, and no other slot holds one. */
+        int site = 0;
+        for (int i = 0; i < s->config.n_users; i++) {
+            if (s->config.users[i].n_routes &&
+                s->config.users[i].ip4 == c->assigned_ip.s_addr)
+                site = 1;
+        }
+        assert(c->site_user == site && "site_user does not match the slot's owner");
     }
     assert(counted == s->n_sessions &&
            "n_sessions disagrees with the non-NULL sessions[] count");
@@ -789,6 +803,7 @@ svr_session_release(mqvpn_server_t *s, svr_conn_t *conn)
     conn->dedup_dropped_cnt = 0;
     conn->dedup_too_old_cnt = 0;
     conn->addr_list_agreed = 0;
+    conn->site_user = 0;
     conn->tunnel_stream = NULL;
 
     if (!conn->assigned_ip.s_addr) return;
@@ -827,6 +842,17 @@ svr_user_fixed_ip(const mqvpn_server_t *s, const char *username)
     if (!username || username[0] == '\0') return 0;
     for (int i = 0; i < s->config.n_users; i++) {
         if (strcmp(s->config.users[i].name, username) == 0) return s->config.users[i].ip4;
+    }
+    return 0;
+}
+
+int
+svr_user_has_routes(const mqvpn_server_t *s, const char *username, int named)
+{
+    if (!named) return 0;
+    for (int i = 0; i < s->config.n_users; i++) {
+        if (strcmp(s->config.users[i].name, username) == 0)
+            return s->config.users[i].n_routes > 0;
     }
     return 0;
 }
@@ -873,6 +899,118 @@ svr_warn_shared_keys(mqvpn_server_t *s)
                   s->config.users[i].name, s->config.users[j].name);
         }
     }
+}
+
+static const char *
+svr_lan_str(const mqvpn_lan_prefix_t *p, char buf[INET_ADDRSTRLEN + 4])
+{
+    snprintf(buf, INET_ADDRSTRLEN + 4, "%u.%u.%u.%u/%u", p->addr[0], p->addr[1],
+             p->addr[2], p->addr[3], p->prefix);
+    return buf;
+}
+
+/* A key shared with a site user would let another login be taken for the site. */
+static int
+svr_check_site_key(mqvpn_server_t *s, int site)
+{
+    const char *name = s->config.users[site].name, *key = s->config.users[site].key;
+    if (strcmp(key, s->config.auth_key) == 0) {
+        LOG_E(s, "user %s has UserRoutes: its key must differ from the global key", name);
+        return -1;
+    }
+    for (int i = 0; i < s->config.n_users; i++) {
+        if (i == site || strcmp(key, s->config.users[i].key) != 0) continue;
+        LOG_E(s, "user %s has UserRoutes: its key must differ from user %s's", name,
+              s->config.users[i].name);
+        return -1;
+    }
+    return 0;
+}
+
+/* Checks every UserRoutes row and builds s->routes. 0, or -1 after one LOG_E.
+ * The fixed addresses are already reserved, so each is a client of the pool. */
+static int
+svr_routes_init(mqvpn_server_t *s)
+{
+    mqvpn_user_route_t rows[MQVPN_ROUTE_TABLE_ROWS];
+    const char *owner[MQVPN_ADDR_POOL_MAX + 1]; /* by slot */
+    char a[INET_ADDRSTRLEN + 4], b[INET_ADDRSTRLEN + 4];
+    mqvpn_lan_prefix_t pool_net = {.prefix = (uint8_t)s->pool.prefix_len};
+    int n = 0;
+
+    memcpy(pool_net.addr, &s->pool.base, 4);
+    for (int i = 0; i < s->config.n_users; i++) {
+        const char *name = s->config.users[i].name;
+        if (!s->config.users[i].n_routes) continue;
+        if (!s->config.users[i].ip4) {
+            LOG_E(s, "user %s has UserRoutes but no fixed IP (User = name:key:ip)", name);
+            return -1;
+        }
+        if (s->pool.prefix_len != 24) {
+            LOG_E(s, "UserRoutes needs a /24 Subnet (got %s)", s->config.subnet);
+            return -1;
+        }
+        if (pool_net.addr[3] != 0) {
+            LOG_E(s, "UserRoutes needs a Subnet without host bits (got %s)",
+                  s->config.subnet);
+            return -1;
+        }
+        if (svr_check_site_key(s, i) < 0) return -1;
+
+        struct in_addr ip = {.s_addr = s->config.users[i].ip4};
+        uint8_t slot = (uint8_t)mqvpn_addr_pool_offset(&s->pool, &ip);
+        owner[slot] = name;
+        for (int r = 0; r < s->config.users[i].n_routes; r++) {
+            const mqvpn_lan_prefix_t *net = &s->config.users[i].routes[r];
+            if (mqvpn_lan_prefix_contains(&pool_net, net)) {
+                LOG_E(s, "UserRoutes %s of user %s is inside Subnet %s",
+                      svr_lan_str(net, a), name, s->config.subnet);
+                return -1;
+            }
+            rows[n++] = (mqvpn_user_route_t){.net = *net, .slot = slot};
+        }
+    }
+    if (n == 0) return 0;
+
+    s->routes = malloc(sizeof(*s->routes));
+    if (!s->routes) {
+        LOG_E(s, "UserRoutes: out of memory");
+        return -1;
+    }
+    /* The build sorts rows by address, then the wider prefix first, also when it
+     * fails: equal prefixes are neighbours, and a row's containers come before
+     * it, the closest one last. */
+    if (mqvpn_route_table_build(s->routes, rows, n) < 0) {
+        for (int i = 1; i < n; i++) {
+            if (memcmp(&rows[i - 1].net, &rows[i].net, sizeof(rows[i].net)) != 0)
+                continue;
+            uint8_t x = rows[i - 1].slot, y = rows[i].slot;
+            LOG_E(s, "UserRoutes %s is given twice (users %s and %s)",
+                  svr_lan_str(&rows[i].net, a), owner[x < y ? x : y],
+                  owner[x < y ? y : x]);
+            break;
+        }
+        return -1;
+    }
+
+    for (int i = 0; i < n; i++) {
+        if (rows[i].net.prefix == 0)
+            LOG_I(s,
+                  "user %s has UserRoutes 0.0.0.0/0: it may send from any address "
+                  "outside the pool and other users' routes",
+                  owner[rows[i].slot]);
+        for (int j = i - 1; j >= 0; j--) {
+            if (rows[j].slot == rows[i].slot ||
+                !mqvpn_lan_prefix_contains(&rows[j].net, &rows[i].net))
+                continue;
+            LOG_I(s,
+                  "UserRoutes %s of user %s is inside %s of user %s: the finer one wins",
+                  svr_lan_str(&rows[i].net, a), owner[rows[i].slot],
+                  svr_lan_str(&rows[j].net, b), owner[rows[j].slot]);
+            break;
+        }
+    }
+    return 0;
 }
 
 static int
@@ -994,7 +1132,8 @@ svr_end_tunnel_stream(mqvpn_server_t *s, svr_stream_t *stream,
     if (rc != XQC_OK) LOG_W(s, "closing the tunnel stream: %d", (int)rc);
 }
 
-/* The full list a tunnel's ADDRESS_ASSIGN carries (RFC 9484 §4.7.1). */
+/* The full list a tunnel's ADDRESS_ASSIGN carries (RFC 9484 §4.7.1); a site
+ * user's UserRoutes are its LANs. */
 static void
 svr_conn_addr_list(const svr_conn_t *conn, mqvpn_addr_list_t *out)
 {
@@ -1003,6 +1142,14 @@ svr_conn_addr_list(const svr_conn_t *conn, mqvpn_addr_list_t *out)
     memcpy(out->v4, &conn->assigned_ip.s_addr, 4);
     out->has_v6 = conn->has_v6;
     memcpy(out->v6, &conn->assigned_ip6, 16);
+    if (!conn->site_user) return;
+    const mqvpn_config_t *cfg = &conn->server->config;
+    for (int i = 0; i < cfg->n_users; i++) {
+        if (strcmp(cfg->users[i].name, conn->username) != 0) continue;
+        out->n_lan = cfg->users[i].n_routes;
+        memcpy(out->lan, cfg->users[i].routes, (size_t)out->n_lan * sizeof(out->lan[0]));
+        return;
+    }
 }
 
 /* Take the session's IPv4 address from the pool: the user's reserved one, or
@@ -1476,6 +1623,12 @@ mqvpn_server_test_pool_used(const mqvpn_server_t *s, uint32_t off)
     return off <= MQVPN_ADDR_POOL_MAX ? s->pool.used[off] : 0;
 }
 
+MQVPN_INTERNAL int
+mqvpn_server_test_has_route_table(const mqvpn_server_t *s)
+{
+    return s->routes != NULL;
+}
+
 /* Test-only: the dropped count of the session holding pool offset off (the
  * figure in its closing "server dgram summary" line), -1 without one. */
 MQVPN_INTERNAL int64_t
@@ -1558,6 +1711,10 @@ svr_connect_ip_on_request(mqvpn_server_t *s, svr_stream_t *stream,
         return -1;
     }
 
+    /* Declared = the header once, with the one value this build speaks. */
+    const int agreed = hdrs->n_addr_list_hdr == 1 && hdrs->addr_list_value_ok;
+    int site = 0;
+
     if (svr_auth_required(s)) {
         char username[sizeof(stream->conn->username)];
 
@@ -1574,6 +1731,19 @@ svr_connect_ip_on_request(mqvpn_server_t *s, svr_stream_t *stream,
         snprintf(stream->conn->username, sizeof(stream->conn->username), "%s", username);
 
         LOG_I(s, "client authenticated successfully (user=%s)", stream->conn->username);
+
+        /* Before the release and the takeover below: the user's live session
+         * stays. -1 closes the connection, because a client only reports a 403
+         * and would stay connected without a tunnel. */
+        site = svr_user_has_routes(s, username, named);
+        if (site && !agreed) {
+            LOG_W(s,
+                  "refusing user %s: it has UserRoutes and the client did not declare "
+                  "mqvpn-addr-list (client too old?)",
+                  username);
+            svr_masque_send_status(h3_request, "403");
+            return -1;
+        }
     }
 
     /* Release any session left from this conn's previous tunnel (RFC 9484
@@ -1607,9 +1777,8 @@ svr_connect_ip_on_request(mqvpn_server_t *s, svr_stream_t *stream,
     /* Only the request that establishes the tunnel negotiates reorder. */
     stream->conn->tx.peer_reorder_supported = hdrs->has_reorder_hdr;
 
-    /* Declared = the header once, with the one value this build speaks. */
-    stream->conn->addr_list_agreed =
-        hdrs->n_addr_list_hdr == 1 && hdrs->addr_list_value_ok;
+    stream->conn->addr_list_agreed = agreed;
+    stream->conn->site_user = site;
 
     /* The window is per tunnel generation (svr_session_release freed any old
      * one). On OOM the tunnel still comes up, without dedup and without the
@@ -2147,20 +2316,37 @@ cb_request_closing_notify(xqc_h3_request_t *h3_request, xqc_int_t err,
  *  Datagram callbacks
  * ================================================================ */
 
+/* The session of the site whose UserRoutes own addr. NULL for an address of the
+ * pool, without an owner, or whose owner has no tunnel: never the owner of a
+ * wider prefix. */
+static svr_conn_t *
+svr_route_owner(const mqvpn_server_t *s, const uint8_t addr[4])
+{
+    if (!s->routes) return NULL;
+    uint32_t a;
+    memcpy(&a, addr, 4);
+    if (ntohl(a ^ s->pool.base.s_addr) >> (32 - s->pool.prefix_len) == 0) return NULL;
+    /* slot 0, nobody, never has a session */
+    svr_conn_t *c = s->sessions[mqvpn_route_table_lookup(s->routes, addr)];
+    return c && c->tunnel_established && c->site_user ? c : NULL;
+}
+
 /* Whether the session may send from the packet's source address (RFC 9484
- * §4.7.1): only the address it was assigned. The caller has checked that the
- * IP header is whole. */
+ * §4.7.1): the address it was assigned, or one its UserRoutes own. The caller
+ * has checked that the IP header is whole. */
 static int
 svr_src_allowed(const svr_conn_t *conn, const uint8_t *pkt, uint8_t ip_ver)
 {
-    if (ip_ver == 4) return memcmp(pkt + 12, &conn->assigned_ip.s_addr, 4) == 0;
+    if (ip_ver == 4)
+        return memcmp(pkt + 12, &conn->assigned_ip.s_addr, 4) == 0 ||
+               (conn->site_user && svr_route_owner(conn->server, pkt + 12) == conn);
     return conn->has_v6 && memcmp(pkt + 8, &conn->assigned_ip6, 16) == 0;
 }
 
 /*
  * forward_inner_ip — hand one bare inner IP packet from a client to the TUN,
  * for cb_dgram_read and the reorder RX deliver callback alike. Unlike the
- * client, it first drops a packet whose source is not the session's address.
+ * client, it first drops a packet whose source the session may not use.
  * The TTL / hop limit is the TUN's IP stack's to check and decrement
  * (libmqvpn.h, "Inner TTL").
  */
@@ -2429,6 +2615,7 @@ mqvpn_server_new(const mqvpn_config_t *cfg, const mqvpn_server_callbacks_t *cbs,
             goto cleanup;
         }
     }
+    if (svr_routes_init(s) < 0) goto cleanup;
     svr_warn_shared_keys(s);
 
     /* A warning, not a refusal: the client treats a /24 around its address
@@ -2605,6 +2792,7 @@ cleanup:
         s->engine = NULL;
     }
     if (s->xqc_clock_held) mqvpn_xqc_clock_release();
+    free(s->routes);
     free(s);
     return NULL;
 }
@@ -2662,6 +2850,7 @@ mqvpn_server_destroy(mqvpn_server_t *s)
     }
 
     /* Step 5: free server handle */
+    free(s->routes);
     free(s);
 }
 
@@ -2798,13 +2987,27 @@ mqvpn_server_egress_fd_budget(mqvpn_server_t *s)
     return s->egress_fd_budget;
 }
 
+/* Whether pkt is one IP packet whose length fields match len. */
+static int
+svr_ip_packet_whole(const uint8_t *pkt, size_t len)
+{
+    uint8_t ip_ver = pkt[0] >> 4;
+    if (ip_ver == 4 && len >= 20) {
+        size_t hdr = (size_t)(pkt[0] & 0x0f) * 4, total = (size_t)pkt[2] << 8 | pkt[3];
+        return hdr >= 20 && hdr <= total && total == len;
+    }
+    if (ip_ver == 6 && len >= 40) return 40 + ((size_t)pkt[4] << 8 | pkt[5]) == len;
+    return 0;
+}
+
 /* The session a packet from the TUN is addressed to. Returns 0 for a packet
  * that is no client's (the caller drops it silently); 1 otherwise, with *out
- * NULL when the address has no session. */
+ * NULL when a pool address has no session. */
 static int
 svr_conn_for_dst(const mqvpn_server_t *s, const uint8_t *pkt, size_t len,
                  svr_conn_t **out)
 {
+    if (s->routes && !svr_ip_packet_whole(pkt, len)) return 0;
     uint8_t ip_ver = pkt[0] >> 4;
     uint32_t offset;
     if (ip_ver == 4 && len >= 20) {
@@ -2818,7 +3021,11 @@ svr_conn_for_dst(const mqvpn_server_t *s, const uint8_t *pkt, size_t len,
     } else {
         return 0;
     }
-    if (offset == 0 || offset > MQVPN_ADDR_POOL_MAX) return 0;
+    if (offset == 0 || offset > MQVPN_ADDR_POOL_MAX) {
+        /* no client's own address: perhaps in a site's LAN */
+        *out = ip_ver == 4 ? svr_route_owner(s, pkt + 16) : NULL;
+        return *out != NULL;
+    }
     *out = s->sessions[offset];
     return 1;
 }
@@ -3178,6 +3385,15 @@ mqvpn_server_add_user_ip(mqvpn_server_t *s, const char *username, const char *ke
 {
     if (!s || !username || !key) return MQVPN_ERR_INVALID_ARG;
 
+    /* A site user is fixed by the config file, and no other user may take its
+     * key, compared as it would be stored: cut to the field. */
+    if (svr_user_has_routes(s, username, 1)) return MQVPN_ERR_INVALID_STATE;
+    for (int i = 0; i < s->config.n_users; i++) {
+        if (s->config.users[i].n_routes &&
+            strncmp(s->config.users[i].key, key, sizeof(s->config.users[i].key) - 1) == 0)
+            return MQVPN_ERR_INVALID_STATE;
+    }
+
     /* The pool check is the server's; every other check is the config's. */
     if (ip) {
         struct in_addr a;
@@ -3225,6 +3441,7 @@ int
 mqvpn_server_remove_user(mqvpn_server_t *s, const char *username)
 {
     if (!s || !username || username[0] == '\0') return MQVPN_ERR_INVALID_ARG;
+    if (svr_user_has_routes(s, username, 1)) return MQVPN_ERR_INVALID_STATE;
 
     uint32_t old_ip = svr_user_fixed_ip(s, username);
     if (mqvpn_config_remove_user(&s->config, username) != MQVPN_OK)

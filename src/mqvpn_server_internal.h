@@ -51,6 +51,8 @@ typedef struct {
 MQVPN_INTERNAL const char *mqvpn_server_test_sched_refusal_reason(int xqc_rc);
 /* Test hook: s->pool.used[off] (0 for an out-of-range offset). */
 MQVPN_INTERNAL int mqvpn_server_test_pool_used(const mqvpn_server_t *s, uint32_t off);
+/* Test hook: 1 when the server built a UserRoutes table. */
+MQVPN_INTERNAL int mqvpn_server_test_has_route_table(const mqvpn_server_t *s);
 MQVPN_INTERNAL int64_t mqvpn_server_test_dgram_dropped(const mqvpn_server_t *s,
                                                        uint32_t off);
 /* Test hook: feeds one HTTP Datagram (Context ID ctx_id, payload) of session off's
@@ -92,6 +94,10 @@ int svr_auth_required(const mqvpn_server_t *s);
  * this always returns -1. */
 int svr_auth_check(const mqvpn_server_t *s, const char *auth_token, size_t auth_token_len,
                    char *out_username, size_t username_cap, int *out_named);
+
+/* 1 when the authenticated identity is a configured user that has UserRoutes.
+ * named = 0 (global key, or no authentication) is never one. */
+int svr_user_has_routes(const mqvpn_server_t *s, const char *username, int named);
 
 /* Egress ACL snapshot for the connect-tcp destination check. *allow and
  * *deny point into the server's config (server lifetime; do not free).

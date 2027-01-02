@@ -857,6 +857,11 @@ mock_cli_tunnel_closed(mqvpn_error_t reason, void *user_ctx)
  * deliberately silent for TLS, so this line is what an operator sees. */
 static int g_cli_tls_fail_log_count = 0;
 
+/* Lines of a client whose address list has LANs, and of a failed lane setup
+ * (the first needs the client's log level at INFO). */
+static int g_cli_lan_logs = 0;
+static int g_cli_lwip_fail_logs = 0;
+
 static void
 mock_cli_log(mqvpn_log_level_t level, const char *msg, void *user_ctx)
 {
@@ -864,6 +869,10 @@ mock_cli_log(mqvpn_log_level_t level, const char *msg, void *user_ctx)
     if (level == MQVPN_LOG_ERROR && msg &&
         strstr(msg, "TLS certificate verification failed"))
         g_cli_tls_fail_log_count++;
+    if (msg &&
+        strstr(msg, "this connection carries LAN prefixes; TCP is sent unterminated"))
+        g_cli_lan_logs++;
+    if (msg && strstr(msg, "lwIP ctx create failed")) g_cli_lwip_fail_logs++;
 }
 
 /* Packet relay helper: drain sockets and tick both engines */
@@ -949,14 +958,13 @@ ipv4_set_csum(uint8_t *p)
     p[11] = (uint8_t)~sum;
 }
 
-/* Sockets, server, client (with every client mock registered, tunnel_closed
- * and log included), one path, connect. `tweak` edits the client config
- * before mqvpn_client_new; NULL keeps insecure=1. Resets
- * the server and client mock counters. ASSERT_* exits the process, so there
- * is no partial-setup cleanup path. */
+/* Sockets and a started server; lb->cli stays NULL. Resets the server and
+ * client mock counters. ASSERT_* exits the process, so there is no
+ * partial-setup cleanup path. */
 static void
-loopback_setup(loopback_t *lb, void (*tweak)(mqvpn_config_t *cfg))
+loopback_server_setup(loopback_t *lb)
 {
+    lb->cli = NULL;
     reset_mocks();
     g_client_connected_called = 0;
     g_client_disconnected_called = 0;
@@ -965,6 +973,8 @@ loopback_setup(loopback_t *lb, void (*tweak)(mqvpn_config_t *cfg))
     g_cli_tunnel_closed_count = 0;
     g_cli_tunnel_closed_reason = MQVPN_OK;
     g_cli_tls_fail_log_count = 0;
+    g_cli_lan_logs = 0;
+    g_cli_lwip_fail_logs = 0;
     g_ev_n = 0;
     memset(&g_cli_tunnel_info, 0, sizeof(g_cli_tunnel_info));
 
@@ -1028,8 +1038,16 @@ loopback_setup(loopback_t *lb, void (*tweak)(mqvpn_config_t *cfg))
                                          sizeof(lb->svr_addr)),
               MQVPN_OK);
     ASSERT_EQ(mqvpn_server_start(lb->svr), MQVPN_OK);
+}
 
-    /* Client */
+/* loopback_server_setup, then a client (with every client mock registered,
+ * tunnel_closed and log included), one path, connect. `tweak` edits the client
+ * config before mqvpn_client_new; NULL keeps insecure=1. */
+static void
+loopback_setup(loopback_t *lb, void (*tweak)(mqvpn_config_t *cfg))
+{
+    loopback_server_setup(lb);
+
     mqvpn_config_t *cli_cfg = mqvpn_config_new();
     mqvpn_config_set_server(cli_cfg, "127.0.0.1", ntohs(lb->svr_addr.sin_port));
     mqvpn_config_set_insecure(cli_cfg, 1);
@@ -4142,14 +4160,45 @@ lb_connect(loopback_t *lb, void (*svr_tweak)(mqvpn_config_t *),
     ASSERT_EQ(mqvpn_client_set_tun_active(lb->cli, 1, -1), MQVPN_OK);
 }
 
+/* What the last fx_plain_server() logged, one "<level>:<text>\n" per line. */
+static char g_fx_log[1 << 16];
+
+static void
+fx_keep_log(mqvpn_log_level_t level, const char *msg, void *user_ctx)
+{
+    (void)user_ctx;
+    size_t len = strlen(g_fx_log);
+    snprintf(g_fx_log + len, sizeof(g_fx_log) - len, "%d:%s\n", (int)level, msg);
+}
+
+static int
+fx_log_count(const char *needle)
+{
+    int n = 0;
+    for (const char *p = g_fx_log; (p = strstr(p, needle)) != NULL; p++)
+        n++;
+    return n;
+}
+
+/* Whether the whole line was logged exactly once at this level. */
+static int
+fx_logged_once(mqvpn_log_level_t level, const char *text)
+{
+    char line[512];
+    snprintf(line, sizeof(line), "%d:%s\n", (int)level, text);
+    return fx_log_count(line) == 1;
+}
+
 static mqvpn_server_t *
 fx_plain_server(void (*tweak)(mqvpn_config_t *))
 {
+    g_fx_log[0] = '\0';
     mqvpn_config_t *cfg = make_server_config();
     if (tweak) tweak(cfg);
     mqvpn_server_callbacks_t cbs = MQVPN_SERVER_CALLBACKS_INIT;
     cbs.tun_output = mock_tun_output;
     cbs.tunnel_config_ready = mock_tunnel_config_ready;
+    cbs.log = fx_keep_log;
     mqvpn_server_t *s = mqvpn_server_new(cfg, &cbs, NULL);
     mqvpn_config_free(cfg);
     return s;
@@ -4532,6 +4581,259 @@ TEST(remove_user_frees_reservation)
     mqvpn_server_destroy(s);
 }
 
+/* ── UserRoutes: startup checks and run-time reservation ── */
+
+typedef struct {
+    const char *subnet;     /* NULL = 10.0.0.0/24 */
+    const char *global_key; /* NULL = none */
+    struct {
+        const char *name, *key, *ip;
+    } users[4];
+    struct {
+        const char *name, *cidr;
+    } routes[8];
+    const char *error; /* for a config that is refused */
+} routes_case_t;
+
+static const routes_case_t *g_routes_case;
+
+static void
+srv_routes_case(mqvpn_config_t *cfg)
+{
+    const routes_case_t *c = g_routes_case;
+    mqvpn_config_set_log_level(cfg, MQVPN_LOG_INFO);
+    if (c->subnet) ASSERT_EQ(mqvpn_config_set_subnet(cfg, c->subnet), MQVPN_OK);
+    if (c->global_key) ASSERT_EQ(mqvpn_config_set_auth_key(cfg, c->global_key), MQVPN_OK);
+    for (int i = 0; i < 4 && c->users[i].name; i++)
+        ASSERT_EQ(mqvpn_config_add_user_ip(cfg, c->users[i].name, c->users[i].key,
+                                           c->users[i].ip),
+                  MQVPN_OK);
+    for (int i = 0; i < 8 && c->routes[i].name; i++)
+        ASSERT_EQ(mqvpn_config_add_user_route(cfg, c->routes[i].name, c->routes[i].cidr),
+                  MQVPN_OK);
+}
+
+static mqvpn_server_t *
+fx_routes_server(const routes_case_t *c)
+{
+    g_routes_case = c;
+    return fx_plain_server(srv_routes_case);
+}
+
+#define TOKYO                      \
+    {                              \
+        "tokyo", "kt", "10.0.0.10" \
+    }
+#define OSAKA                      \
+    {                              \
+        "osaka", "ko", "10.0.0.11" \
+    }
+#define TOKYO_LAN                  \
+    {                              \
+        "tokyo", "192.168.10.0/24" \
+    }
+
+TEST(user_routes_refused_configs)
+{
+    static const routes_case_t cases[] = {
+        {.users = {{"tokyo", "kt", NULL}},
+         .routes = {TOKYO_LAN},
+         .error = "user tokyo has UserRoutes but no fixed IP (User = name:key:ip)"},
+        {.subnet = "10.0.0.0/16",
+         .users = {TOKYO},
+         .routes = {TOKYO_LAN},
+         .error = "UserRoutes needs a /24 Subnet (got 10.0.0.0/16)"},
+        {.subnet = "10.0.0.0/25",
+         .users = {TOKYO},
+         .routes = {TOKYO_LAN},
+         .error = "UserRoutes needs a /24 Subnet (got 10.0.0.0/25)"},
+        {.subnet = "10.0.0.5/24",
+         .users = {TOKYO},
+         .routes = {TOKYO_LAN},
+         .error = "UserRoutes needs a Subnet without host bits (got 10.0.0.5/24)"},
+        {.global_key = "kt",
+         .users = {TOKYO},
+         .routes = {TOKYO_LAN},
+         .error = "user tokyo has UserRoutes: its key must differ from the global key"},
+        {.users = {{"bob", "kt", NULL}, TOKYO},
+         .routes = {TOKYO_LAN},
+         .error = "user tokyo has UserRoutes: its key must differ from user bob's"},
+        {.users = {TOKYO, {"bob", "kt", NULL}},
+         .routes = {TOKYO_LAN},
+         .error = "user tokyo has UserRoutes: its key must differ from user bob's"},
+        {.users = {TOKYO},
+         .routes = {{"tokyo", "10.0.0.0/24"}},
+         .error = "UserRoutes 10.0.0.0/24 of user tokyo is inside Subnet 10.0.0.0/24"},
+        {.users = {TOKYO},
+         .routes = {{"tokyo", "10.0.0.128/25"}},
+         .error = "UserRoutes 10.0.0.128/25 of user tokyo is inside Subnet 10.0.0.0/24"},
+        {.users = {TOKYO},
+         .routes = {TOKYO_LAN, {"tokyo", "10.0.0.9/32"}},
+         .error = "UserRoutes 10.0.0.9/32 of user tokyo is inside Subnet 10.0.0.0/24"},
+        {.users = {TOKYO},
+         .routes = {TOKYO_LAN, {"tokyo", "10.1.0.0/16"}, TOKYO_LAN},
+         .error = "UserRoutes 192.168.10.0/24 is given twice (users tokyo and tokyo)"},
+        {.users = {TOKYO, OSAKA},
+         .routes = {{"osaka", "0.0.0.0/0"}, {"tokyo", "0.0.0.0/0"}},
+         .error = "UserRoutes 0.0.0.0/0 is given twice (users tokyo and osaka)"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char want[256]; /* the error, and no other line */
+        snprintf(want, sizeof(want), "%d:%s\n", (int)MQVPN_LOG_ERROR, cases[i].error);
+        ASSERT_NULL(fx_routes_server(&cases[i]));
+        if (strcmp(g_fx_log, want) != 0) {
+            printf("FAIL\n    want %s    got %s", want, g_fx_log);
+            exit(1);
+        }
+    }
+}
+
+static void
+srv_64_sites(mqvpn_config_t *cfg)
+{
+    char name[16], ip[32];
+    for (int u = 0; u < 64; u++) {
+        snprintf(name, sizeof(name), "site%d", u);
+        snprintf(ip, sizeof(ip), "10.0.0.%d", 2 + u);
+        ASSERT_EQ(mqvpn_config_add_user_ip(cfg, name, name, ip), MQVPN_OK);
+        for (int r = 0; r < 16; r++) {
+            snprintf(ip, sizeof(ip), "172.16.%d.%d/32", u, r);
+            ASSERT_EQ(mqvpn_config_add_user_route(cfg, name, ip), MQVPN_OK);
+        }
+    }
+}
+
+TEST(user_routes_accepted_configs)
+{
+    /* Around the pool, and /0; bob is a normal user without a fixed address. */
+    static const routes_case_t around_pool = {
+        .global_key = "kg",
+        .users = {{"bob", "kb", NULL}, TOKYO, OSAKA},
+        .routes = {{"tokyo", "10.0.0.0/8"}, {"osaka", "0.0.0.0/0"}},
+    };
+    char names[64][64];
+    mqvpn_server_t *s = fx_routes_server(&around_pool);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(fx_log_count("the finer one wins"), 1);
+    ASSERT_EQ(fx_logged_once(MQVPN_LOG_INFO,
+                             "UserRoutes 10.0.0.0/8 of user tokyo is inside 0.0.0.0/0 of "
+                             "user osaka: the finer one wins"),
+              1);
+    ASSERT_EQ(fx_log_count("it may send from any address"), 1);
+    ASSERT_EQ(fx_logged_once(MQVPN_LOG_INFO,
+                             "user osaka has UserRoutes 0.0.0.0/0: it may send from any "
+                             "address outside the pool and other users' routes"),
+              1);
+    ASSERT_EQ(svr_user_has_routes(s, "tokyo", 1), 1);
+    ASSERT_EQ(svr_user_has_routes(s, "tokyo", 0), 0);
+    ASSERT_EQ(svr_user_has_routes(s, "bob", 1), 0);
+    ASSERT_EQ(mqvpn_server_list_users(s, names, 64), 3);
+    mqvpn_server_destroy(s);
+
+    /* Nesting: a row inside another row of the same user alone is not logged,
+     * and the closest row of another user is the one named. */
+    static const routes_case_t nested = {
+        .users = {TOKYO, OSAKA},
+        .routes = {{"tokyo", "10.0.0.0/8"},
+                   {"tokyo", "10.9.0.0/16"},
+                   {"osaka", "10.1.0.0/16"},
+                   {"osaka", "10.1.3.0/24"},
+                   {"tokyo", "10.1.2.0/24"},
+                   {"osaka", "192.168.11.0/24"}},
+    };
+    s = fx_routes_server(&nested);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(fx_log_count("the finer one wins"), 3);
+    ASSERT_EQ(fx_logged_once(MQVPN_LOG_INFO,
+                             "UserRoutes 10.1.0.0/16 of user osaka is inside 10.0.0.0/8 "
+                             "of user tokyo: the finer one wins"),
+              1);
+    ASSERT_EQ(fx_logged_once(MQVPN_LOG_INFO,
+                             "UserRoutes 10.1.3.0/24 of user osaka is inside 10.0.0.0/8 "
+                             "of user tokyo: the finer one wins"),
+              1);
+    ASSERT_EQ(fx_logged_once(MQVPN_LOG_INFO,
+                             "UserRoutes 10.1.2.0/24 of user tokyo is inside 10.1.0.0/16 "
+                             "of user osaka: the finer one wins"),
+              1);
+    ASSERT_EQ(fx_log_count("it may send from any address"), 0);
+    mqvpn_server_destroy(s);
+
+    s = fx_plain_server(srv_64_sites);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(mqvpn_server_list_users(s, names, 64), 64);
+    ASSERT_EQ(mqvpn_server_remove_user(s, "site63"), MQVPN_ERR_INVALID_STATE);
+    mqvpn_server_destroy(s);
+}
+
+TEST(site_user_is_reserved_at_runtime)
+{
+    static const routes_case_t site = {
+        .users = {{"bob", "kb", NULL}, {"tokyo", "ka", "10.0.0.10"}},
+        .routes = {TOKYO_LAN},
+    };
+    g_routes_case = &site;
+    loopback_t lb;
+    lb_connect(&lb, srv_routes_case, cli_key_kb);
+    char names[8][64];
+
+    ASSERT_EQ(mqvpn_server_add_user_ip(lb.svr, "tokyo", "new", NULL),
+              MQVPN_ERR_INVALID_STATE);
+    ASSERT_EQ(mqvpn_server_add_user_ip(lb.svr, "eve", "ka", NULL),
+              MQVPN_ERR_INVALID_STATE);
+    ASSERT_EQ(mqvpn_server_add_user_ip(lb.svr, "eve", "ke", "10.0.0.10"),
+              MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_server_remove_user(lb.svr, "tokyo"), MQVPN_ERR_INVALID_STATE);
+    ASSERT_EQ(mqvpn_server_list_users(lb.svr, names, 8), 2);
+
+    fx_cli_t bob = fx_lb_view(&lb);
+    fx_cli_t *others[] = {&bob};
+    fx_cli_t tokyo;
+    fx_connect(&lb, &tokyo, "ka", others, 1);
+    ASSERT_EQ(tokyo.info.assigned_ip[3], 10);
+    ASSERT_EQ(mqvpn_server_remove_user(lb.svr, "tokyo"), MQVPN_ERR_INVALID_STATE);
+    ASSERT_EQ(mqvpn_server_get_n_clients(lb.svr), 2);
+    ASSERT_EQ(ev_count('D'), 0);
+
+    ASSERT_EQ(mqvpn_server_add_user_ip(lb.svr, "carol", "kc", "10.0.0.20"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_server_add_user_ip(lb.svr, "carol", "kc2", NULL), MQVPN_OK);
+    ASSERT_EQ(mqvpn_server_remove_user(lb.svr, "carol"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_server_list_users(lb.svr, names, 8), 2);
+
+    fx_cli_stop(&tokyo);
+    loopback_teardown(&lb);
+}
+
+TEST(site_key_compared_as_stored)
+{
+    char site_key[256], longer[257], other[256];
+    memset(site_key, 'k', 255);
+    site_key[255] = '\0';
+    snprintf(longer, sizeof(longer), "%sx", site_key);
+    memcpy(other, site_key, sizeof(other));
+    other[254] = 'z';
+
+    routes_case_t c = {
+        .users = {{"bob", "kb", NULL},
+                  {"tokyo", site_key, "10.0.0.10"},
+                  {"carol", "kc", NULL}},
+        .routes = {TOKYO_LAN},
+    };
+    mqvpn_server_t *s = fx_routes_server(&c);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(mqvpn_server_add_user(s, "eve", longer), MQVPN_ERR_INVALID_STATE);
+    ASSERT_EQ(mqvpn_server_add_user(s, "bob", longer), MQVPN_ERR_INVALID_STATE);
+    ASSERT_EQ(mqvpn_server_add_user(s, "carol", longer), MQVPN_ERR_INVALID_STATE);
+    ASSERT_EQ(mqvpn_server_add_user(s, "eve", other), MQVPN_OK);
+    mqvpn_server_destroy(s);
+
+    c.routes[0].name = NULL;
+    s = fx_routes_server(&c);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(mqvpn_server_add_user(s, "eve", longer), MQVPN_OK);
+    mqvpn_server_destroy(s);
+}
+
 TEST(sched_refusal_reason)
 {
     ASSERT_EQ(strcmp(mqvpn_server_test_sched_refusal_reason(-XQC_ESTATE), "paths"), 0);
@@ -4601,6 +4903,153 @@ TEST(addr_list_real_pair_dual)
     addr_list_real_pair(1);
 }
 
+/* ── Site users (UserRoutes) with a real client ── */
+
+static void
+cli_ka_log_info(mqvpn_config_t *cfg)
+{
+    cli_key_ka(cfg);
+    mqvpn_config_set_log_level(cfg, MQVPN_LOG_INFO);
+}
+
+static void
+cli_ka_hybrid_raw(mqvpn_config_t *cfg)
+{
+    cli_ka_log_info(cfg);
+    ASSERT_EQ(mqvpn_config_set_hybrid_enabled(cfg, 1), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_set_hybrid_tcp_mode(cfg, MQVPN_HYBRID_TCP_RAW), MQVPN_OK);
+}
+
+static void
+cli_ka_hybrid_stream(mqvpn_config_t *cfg)
+{
+    cli_ka_hybrid_raw(cfg);
+    ASSERT_EQ(mqvpn_config_set_hybrid_tcp_mode(cfg, MQVPN_HYBRID_TCP_STREAM), MQVPN_OK);
+}
+
+static void
+cli_kb_hybrid_stream(mqvpn_config_t *cfg)
+{
+    cli_ka_hybrid_stream(cfg);
+    cli_key_kb(cfg);
+}
+
+#ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
+#  define LANE_BUILD 1
+#else
+#  define LANE_BUILD 0
+#endif
+
+/* One login, with the answer to the client's ADDRESS_REQUEST received too. */
+static void
+site_pair(const routes_case_t *site, void (*cli_tweak)(mqvpn_config_t *),
+          const uint8_t host[4], int lan_logs, int lane)
+{
+    loopback_t lb;
+    g_routes_case = site;
+    g_svr_addr_request_logs = 0;
+    lb_connect(&lb, srv_routes_case, cli_tweak);
+    loopback_pump_until(&lb, done_addr_request_logged, 10000);
+    ASSERT_EQ(g_svr_addr_request_logs, 1);
+    loopback_pump_until(&lb, done_never, 100);
+    ASSERT_EQ(mqvpn_client_get_state(lb.cli), MQVPN_STATE_ESTABLISHED);
+    ASSERT_EQ(g_cli_tunnel_closed_count, 0);
+
+    int n_routes = 0;
+    while (site->routes[n_routes].name)
+        n_routes++;
+    mqvpn_addr_list_t l;
+    ASSERT_EQ(mqvpn_client_test_conn_addr_list(lb.cli, &l), 0);
+    ASSERT_EQ(l.n_lan, host[3] == 10 ? n_routes : 0);
+    ASSERT_EQ(l.has_v4, 1);
+    ASSERT_EQ(memcmp(l.v4, host, 4), 0);
+    ASSERT_EQ(memcmp(g_cli_tunnel_info.assigned_ip, host, 4), 0);
+    ASSERT_EQ(mqvpn_client_test_conn_has_lane(lb.cli), lane);
+    ASSERT_EQ(g_cli_lan_logs, lan_logs);
+    ASSERT_EQ(g_cli_lwip_fail_logs, 0);
+    loopback_teardown(&lb);
+}
+
+TEST(site_real_pair)
+{
+    static const routes_case_t two = {
+        .users = {{"tokyo", "ka", "10.0.0.10"}, {"bob", "kb", "10.0.0.20"}},
+        .routes = {TOKYO_LAN, {"tokyo", "172.16.5.9/32"}},
+    };
+    static const routes_case_t one32 = {
+        .users = {{"tokyo", "ka", "10.0.0.10"}},
+        .routes = {{"tokyo", "172.16.5.9/32"}},
+    };
+    const uint8_t tokyo[4] = {10, 0, 0, 10}, bob[4] = {10, 0, 0, 20};
+    site_pair(&two, cli_ka_hybrid_stream, tokyo, LANE_BUILD, 0);
+    site_pair(&one32, cli_ka_hybrid_stream, tokyo, LANE_BUILD, 0);
+    site_pair(&two, cli_ka_log_info, tokyo, 0, 0);
+    site_pair(&two, cli_ka_hybrid_raw, tokyo, 0, 0);
+    /* control: a normal user with the same client settings has its lane */
+    site_pair(&two, cli_kb_hybrid_stream, bob, 0, LANE_BUILD);
+}
+
+/* One packet to dst arrives at c, and one from c arrives at the server's TUN. */
+static void
+site_passes_both_ways(loopback_t *lb, fx_cli_t *c, fx_cli_t **cl, int n)
+{
+    uint8_t pkt[40];
+    const int up = g_tun_output_called, down = c->tun_out;
+    fx_inner_pkt(pkt, c->info.assigned_ip, (const uint8_t[]){8, 8, 8, 8});
+    ASSERT_EQ(mqvpn_client_on_tun_packet(c->cli, pkt, sizeof(pkt)), MQVPN_OK);
+    fx_inner_pkt(pkt, (const uint8_t[]){8, 8, 8, 8}, c->info.assigned_ip);
+    ASSERT_EQ(mqvpn_server_on_tun_packet(lb->svr, pkt, sizeof(pkt)), MQVPN_OK);
+    for (int i = 0; i < 400 && (g_tun_output_called == up || c->tun_out == down); i++)
+        fx_pump(lb, cl, n, NULL, NULL, 5);
+    ASSERT_EQ(g_tun_output_called, up + 1);
+    ASSERT_EQ(c->tun_out, down + 1);
+}
+
+/* A second login of a site user takes its address over; the other site and
+ * the late close of the old connection change nothing. */
+TEST(site_takeover)
+{
+    static const routes_case_t sites = {
+        .users = {{"tokyo", "ka", "10.0.0.10"}, OSAKA},
+        .routes = {TOKYO_LAN, {"osaka", "192.168.11.0/24"}},
+    };
+    loopback_t lb;
+    g_routes_case = &sites;
+    lb_connect(&lb, srv_routes_case, cli_key_ka);
+    fx_cli_t old = fx_lb_view(&lb), osaka, tokyo;
+    fx_cli_t *old_only[] = {&old}, *osaka_only[] = {&osaka};
+    fx_connect(&lb, &osaka, "ko", old_only, 1);
+    ASSERT_EQ(mqvpn_server_get_n_clients(lb.svr), 2);
+
+    /* tokyo logs in again while its old client is not pumped */
+    fx_connect(&lb, &tokyo, "ka", osaka_only, 1);
+    ASSERT_EQ(tokyo.info.assigned_ip[3], 10);
+    mqvpn_addr_list_t l;
+    ASSERT_EQ(mqvpn_client_test_conn_addr_list(tokyo.cli, &l), 0);
+    ASSERT_EQ(l.n_lan, 1);
+
+    for (int late = 0;; late++) {
+        ASSERT_EQ(ev_count('X'), late);
+        ASSERT_EQ(ev_count('C'), 3);
+        ASSERT_EQ(ev_count('D'), 1);
+        ASSERT_EQ(mqvpn_server_get_n_clients(lb.svr), 2);
+        ASSERT_EQ(mqvpn_server_test_pool_used(lb.svr, 10), 1);
+        ASSERT_EQ(mqvpn_server_test_pool_used(lb.svr, 11), 1);
+        fx_cli_t *live[] = {&tokyo, &osaka};
+        site_passes_both_ways(&lb, &tokyo, live, 2);
+        site_passes_both_ways(&lb, &osaka, live, 2);
+        if (late) break;
+
+        fx_cli_t *all[] = {&old, &tokyo, &osaka};
+        ev_want_t closed = {'X', 1};
+        fx_pump(&lb, all, 3, done_ev, &closed, 5000);
+    }
+
+    fx_cli_stop(&tokyo);
+    fx_cli_stop(&osaka);
+    loopback_teardown(&lb);
+}
+
 static void
 tweak_max_clients_1(mqvpn_config_t *cfg)
 {
@@ -4665,6 +5114,491 @@ TEST(outside_pool_dropped_whatever_max_clients)
 {
     outside_pool_dropped(tweak_max_clients_1);
     outside_pool_dropped(tweak_max_clients_8);
+}
+
+/* ── UserRoutes: forwarding ── */
+
+static void
+srv_routes_max1(mqvpn_config_t *cfg)
+{
+    srv_routes_case(cfg);
+    tweak_max_clients_1(cfg);
+}
+
+static void
+srv_routes_max8(mqvpn_config_t *cfg)
+{
+    srv_routes_case(cfg);
+    tweak_max_clients_8(cfg);
+}
+
+/* A server with an IPv6 pool too, and its connected clients. */
+typedef struct {
+    loopback_t lb;
+    fx_cli_t *live[8];
+    int n;
+} rfx_t;
+
+static void
+rfx_start(rfx_t *f, const routes_case_t *c, void (*svr_tweak)(mqvpn_config_t *))
+{
+    f->n = 0;
+    g_routes_case = c;
+    g_lb_server_tweak = svr_tweak;
+    g_lb_server_v6 = 1;
+    loopback_server_setup(&f->lb);
+    g_lb_server_tweak = NULL;
+    g_lb_server_v6 = 0;
+}
+
+static void
+rfx_connect(rfx_t *f, fx_cli_t *c, const char *key)
+{
+    fx_connect(&f->lb, c, key, f->live, f->n);
+    ASSERT_EQ(c->info.has_v6, 1);
+    f->live[f->n++] = c;
+}
+
+static void
+rfx_disconnect(rfx_t *f, fx_cli_t *c)
+{
+    ev_want_t gone = {'D', ev_count('D') + 1};
+    mqvpn_client_disconnect(c->cli);
+    fx_pump(&f->lb, f->live, f->n, done_ev, &gone, 5000);
+    ASSERT_EQ(ev_count('D'), gone.n);
+    fx_cli_stop(c);
+    int i = 0;
+    while (f->live[i] != c)
+        i++;
+    f->live[i] = f->live[--f->n];
+}
+
+static void
+rfx_stop(rfx_t *f)
+{
+    for (int i = 0; i < f->n; i++)
+        fx_cli_stop(f->live[i]);
+    loopback_teardown(&f->lb);
+}
+
+/* A well-formed UDP packet between two addresses of one family. */
+static size_t
+rfx_pkt(uint8_t p[48], const char *src, const char *dst)
+{
+    memset(p, 0, 48);
+    if (strchr(dst, ':')) {
+        p[0] = 0x60;
+        p[5] = 8;
+        p[6] = 17;
+        p[7] = 64;
+        ASSERT_EQ(inet_pton(AF_INET6, src, p + 8), 1);
+        ASSERT_EQ(inet_pton(AF_INET6, dst, p + 24), 1);
+        return 48;
+    }
+    uint8_t s[4], d[4];
+    ASSERT_EQ(inet_pton(AF_INET, src, s), 1);
+    ASSERT_EQ(inet_pton(AF_INET, dst, d), 1);
+    fx_inner_pkt(p, s, d);
+    ipv4_set_csum(p);
+    return 40;
+}
+
+typedef struct {
+    rfx_t *f;
+    int want[8]; /* tun_out of each live client */
+} rfx_want_t;
+
+static int
+done_rfx_want(void *arg)
+{
+    const rfx_want_t *w = arg;
+    for (int i = 0; i < w->f->n; i++)
+        if (w->f->live[i]->tun_out < w->want[i]) return 0;
+    return 1;
+}
+
+#define RFX_CHECK(line, what, got, expected)                                           \
+    do {                                                                               \
+        if ((got) != (expected)) {                                                     \
+            printf("FAIL\n    %s:%d: %s: %s == %lld, expected %lld\n", __FILE__, line, \
+                   what, #got, (long long)(got), (long long)(expected));               \
+            exit(1);                                                                   \
+        }                                                                              \
+    } while (0)
+
+/* The packet, read from the server's TUN, reaches `who` (NULL: nobody) and no
+ * other client, and draws `icmp` Dest Unreachable. A later packet to every
+ * client's own address tells that a wrong copy would have arrived. */
+static void
+rfx_down_pkt(rfx_t *f, const uint8_t *pkt, size_t len, const fx_cli_t *who, int icmp,
+             const char *what, int line)
+{
+    mqvpn_stats_t before = {.struct_size = sizeof(before)}, after = before;
+    ASSERT_EQ(mqvpn_server_get_stats(f->lb.svr, &before), MQVPN_OK);
+    const int tun = g_tun_output_called;
+    const int v6 = pkt[0] >> 4 == 6;
+
+    uint8_t *exact = malloc(len); /* ASan sees a read past the packet */
+    ASSERT_NOT_NULL(exact);
+    memcpy(exact, pkt, len);
+    ASSERT_EQ(mqvpn_server_on_tun_packet(f->lb.svr, exact, len), MQVPN_OK);
+    free(exact);
+    RFX_CHECK(line, what, g_tun_output_called - tun, icmp);
+    if (icmp) {
+        RFX_CHECK(line, what, g_tun_output_pkt[v6 ? 6 : 9], v6 ? 58 : 1);
+        RFX_CHECK(line, what, g_tun_output_pkt[v6 ? 40 : 20], v6 ? 1 : 3);
+    }
+
+    rfx_want_t w = {.f = f};
+    for (int i = 0; i < f->n; i++) {
+        uint8_t last[40];
+        w.want[i] = f->live[i]->tun_out + 1 + (f->live[i] == who);
+        fx_inner_pkt(last, (const uint8_t[]){8, 8, 8, 8}, f->live[i]->info.assigned_ip);
+        ASSERT_EQ(mqvpn_server_on_tun_packet(f->lb.svr, last, sizeof(last)), MQVPN_OK);
+    }
+    fx_pump(&f->lb, f->live, f->n, done_rfx_want, &w, 5000);
+    for (int i = 0; i < f->n; i++)
+        RFX_CHECK(line, what, f->live[i]->tun_out, w.want[i]);
+    ASSERT_EQ(mqvpn_server_get_stats(f->lb.svr, &after), MQVPN_OK);
+    RFX_CHECK(line, what, after.dgram_sent - before.dgram_sent,
+              (uint64_t)f->n + (who != NULL));
+}
+
+static void
+rfx_down(rfx_t *f, const char *dst, const fx_cli_t *who, int icmp, int line)
+{
+    uint8_t p[48];
+    size_t len = rfx_pkt(p, strchr(dst, ':') ? "2001:db8::1" : "8.8.8.8", dst);
+    rfx_down_pkt(f, p, len, who, icmp, dst, line);
+}
+
+#define DOWN_TO(f, dst, who) rfx_down(f, dst, who, 0, __LINE__)
+#define DOWN_NOBODY(f, dst)  rfx_down(f, dst, NULL, 0, __LINE__)
+#define DOWN_UNREACH(f, dst) rfx_down(f, dst, NULL, 1, __LINE__)
+
+/* The client's tunnel delivers a packet from src to the server, past the
+ * client's own source check. */
+static void
+rfx_up(rfx_t *f, const fx_cli_t *c, const char *src, int pass, int line)
+{
+    uint8_t p[48];
+    size_t len = rfx_pkt(p, src, strchr(src, ':') ? "2001:db8::1" : "9.9.9.9");
+    mqvpn_stats_t before = {.struct_size = sizeof(before)}, after = before;
+    ASSERT_EQ(mqvpn_server_get_stats(f->lb.svr, &before), MQVPN_OK);
+    const int tun = g_tun_output_called;
+    ASSERT_EQ(mqvpn_server_test_dgram_read(f->lb.svr, c->info.assigned_ip[3],
+                                           MQVPN_CTX_IP, p, len),
+              0);
+    ASSERT_EQ(mqvpn_server_get_stats(f->lb.svr, &after), MQVPN_OK);
+    RFX_CHECK(line, src, g_tun_output_called - tun, pass);
+    RFX_CHECK(line, src, after.dgram_recv - before.dgram_recv, (uint64_t)pass);
+    if (!pass) return;
+    RFX_CHECK(line, src, g_tun_output_len, len);
+    RFX_CHECK(line, src, memcmp(g_tun_output_pkt, p, len), 0);
+}
+
+#define UP_PASS(f, c, src) rfx_up(f, c, src, 1, __LINE__)
+#define UP_DROP(f, c, src) rfx_up(f, c, src, 0, __LINE__)
+
+/* up_lan is in the LAN of the connected site, down_lan in the other's. */
+static void
+one_site_up(rfx_t *f, const fx_cli_t *up, const char *up_host, const char *up_host6,
+            const char *up_lan, const char *down_lan)
+{
+    DOWN_TO(f, up_lan, up);
+    DOWN_TO(f, up_host, up);
+    DOWN_TO(f, up_host6, up);
+    DOWN_NOBODY(f, down_lan);
+    DOWN_NOBODY(f, "172.16.0.1"); /* in no row */
+    DOWN_UNREACH(f, "10.0.0.100");
+    DOWN_NOBODY(f, "10.0.0.0");
+    DOWN_NOBODY(f, "10.0.0.255");
+    DOWN_UNREACH(f, "fd00::64");
+}
+
+TEST(routes_downlink_goes_to_owner)
+{
+    static const routes_case_t sites = {
+        .users = {TOKYO, OSAKA},
+        .routes = {TOKYO_LAN, {"osaka", "192.168.11.0/24"}},
+    };
+    for (int max = 1; max <= 8; max += 7) {
+        rfx_t f;
+        fx_cli_t a, b;
+        rfx_start(&f, &sites, max == 1 ? srv_routes_max1 : srv_routes_max8);
+        rfx_connect(&f, &a, "kt");
+        one_site_up(&f, &a, "10.0.0.10", "fd00::a", "192.168.10.7", "192.168.11.7");
+        rfx_disconnect(&f, &a);
+        rfx_connect(&f, &b, "ko");
+        one_site_up(&f, &b, "10.0.0.11", "fd00::b", "192.168.11.7", "192.168.10.7");
+        if (max == 8) {
+            rfx_connect(&f, &a, "kt");
+            DOWN_TO(&f, "192.168.10.7", &a);
+            DOWN_TO(&f, "10.0.0.10", &a);
+            DOWN_TO(&f, "192.168.11.7", &b);
+            DOWN_TO(&f, "10.0.0.11", &b);
+            DOWN_NOBODY(&f, "172.16.0.1");
+        }
+        rfx_stop(&f);
+    }
+}
+
+TEST(routes_slash0_downlink)
+{
+    static const routes_case_t sites = {
+        .users = {TOKYO, OSAKA},
+        .routes = {{"tokyo", "0.0.0.0/0"}, {"osaka", "192.168.200.0/24"}},
+    };
+    rfx_t f;
+    fx_cli_t a, b;
+    rfx_start(&f, &sites, srv_routes_case);
+    rfx_connect(&f, &a, "kt");
+    rfx_connect(&f, &b, "ko");
+    DOWN_TO(&f, "8.8.8.8", &a);
+    DOWN_TO(&f, "192.168.200.7", &b);
+    DOWN_UNREACH(&f, "10.0.0.100");
+    DOWN_NOBODY(&f, "10.0.0.0");
+    DOWN_NOBODY(&f, "10.0.0.255");
+    rfx_disconnect(&f, &a);
+    DOWN_NOBODY(&f, "8.8.8.8");
+    DOWN_TO(&f, "192.168.200.7", &b);
+    rfx_stop(&f);
+}
+
+TEST(routes_offline_owner_never_falls_back)
+{
+    static const routes_case_t sites = {
+        .users = {{"a", "ka", "10.0.0.10"},
+                  {"b", "kb", "10.0.0.11"},
+                  {"c", "kc", "10.0.0.12"},
+                  {"d", "kd", "10.0.0.13"}},
+        .routes = {{"a", "0.0.0.0/0"},
+                   {"b", "10.1.0.0/16"},
+                   {"c", "10.1.2.0/24"},
+                   {"d", "10.1.2.5/32"}},
+    };
+    rfx_t f;
+    fx_cli_t a, b, c, d;
+    rfx_start(&f, &sites, srv_routes_case);
+    rfx_connect(&f, &a, "ka");
+    rfx_connect(&f, &b, "kb");
+    rfx_connect(&f, &c, "kc");
+    rfx_connect(&f, &d, "kd");
+    DOWN_TO(&f, "10.1.2.5", &d);
+
+    rfx_disconnect(&f, &d);
+    DOWN_NOBODY(&f, "10.1.2.5");
+    DOWN_TO(&f, "10.1.2.4", &c);
+    DOWN_TO(&f, "10.1.2.6", &c);
+
+    rfx_disconnect(&f, &c);
+    DOWN_NOBODY(&f, "10.1.2.9");
+    DOWN_TO(&f, "10.1.3.9", &b);
+    DOWN_TO(&f, "8.8.8.8", &a);
+    UP_DROP(&f, &a, "10.1.2.9");
+    UP_DROP(&f, &b, "10.1.2.9");
+
+    rfx_connect(&f, &c, "kc");
+    DOWN_TO(&f, "10.1.2.9", &c);
+    rfx_stop(&f);
+}
+
+TEST(routes_uplink_source_matrix)
+{
+    routes_case_t sites = {
+        .global_key = "kg",
+        .users = {TOKYO, OSAKA, {"bob", "kb", "10.0.0.20"}},
+        .routes = {{"tokyo", "192.168.0.0/16"},
+                   {"osaka", "192.168.200.0/24"},
+                   {"osaka", "192.168.1.7/32"}},
+    };
+    rfx_t f;
+    fx_cli_t a, b, bob, psk;
+    rfx_start(&f, &sites, srv_routes_case);
+    rfx_connect(&f, &a, "kt");
+    rfx_connect(&f, &b, "ko");
+    rfx_connect(&f, &bob, "kb");
+    rfx_connect(&f, &psk, "kg");
+
+    UP_PASS(&f, &a, "10.0.0.10");
+    UP_PASS(&f, &a, "192.168.1.6");
+    UP_PASS(&f, &a, "192.168.1.8");
+    UP_PASS(&f, &a, "192.168.199.255");
+    UP_PASS(&f, &a, "192.168.201.0");
+    UP_DROP(&f, &a, "192.168.200.0");
+    UP_DROP(&f, &a, "192.168.200.255");
+    UP_DROP(&f, &a, "192.168.1.7");
+    UP_DROP(&f, &a, "10.0.0.11");
+    UP_DROP(&f, &a, "10.0.0.1");
+    UP_DROP(&f, &a, "172.16.0.1");
+
+    UP_PASS(&f, &b, "10.0.0.11");
+    UP_PASS(&f, &b, "192.168.200.7");
+    UP_PASS(&f, &b, "192.168.1.7");
+    UP_DROP(&f, &b, "192.168.1.8");
+
+    const fx_cli_t *const normal[] = {&bob, &psk};
+    for (int i = 0; i < 2; i++) {
+        char host[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, normal[i]->info.assigned_ip, host, sizeof(host));
+        UP_PASS(&f, normal[i], host);
+        UP_DROP(&f, normal[i], "192.168.1.6");
+        UP_DROP(&f, normal[i], "192.168.200.7");
+        UP_DROP(&f, normal[i], "10.0.0.10");
+        UP_DROP(&f, normal[i], "172.16.0.1");
+    }
+    rfx_stop(&f);
+
+    sites.routes[0].cidr = "0.0.0.0/0";
+    rfx_start(&f, &sites, srv_routes_case);
+    rfx_connect(&f, &a, "kt");
+    rfx_connect(&f, &b, "ko");
+    UP_PASS(&f, &a, "10.0.0.10");
+    UP_PASS(&f, &a, "8.8.8.8");
+    UP_PASS(&f, &a, "172.20.50.1");
+    UP_DROP(&f, &a, "10.0.0.1");
+    UP_DROP(&f, &a, "10.0.0.100");
+    UP_DROP(&f, &a, "10.0.0.0");
+    UP_DROP(&f, &a, "10.0.0.255");
+    UP_DROP(&f, &a, "10.0.0.11");
+    UP_DROP(&f, &a, "192.168.200.7");
+    UP_PASS(&f, &a, "fd00::a");
+    UP_DROP(&f, &a, "fd00::b"); /* the routes are IPv4 */
+    UP_DROP(&f, &a, "2001:db8::7");
+    rfx_stop(&f);
+}
+
+TEST(routes_malformed_downlink_dropped)
+{
+    static const routes_case_t site = {.users = {TOKYO}, .routes = {TOKYO_LAN}};
+    static const routes_case_t plain = {.users = {TOKYO}};
+    static const char *const dst4[] = {"10.0.0.10", "192.168.10.7"};
+    static const struct {
+        const char *what;
+        uint8_t ver_ihl, total;
+        size_t len;
+    } bad4[] = {
+        {"header length 4 words", 0x44, 40, 40},
+        {"header length over total length", 0x4f, 40, 40},
+        {"total length one under", 0x45, 39, 40},
+        {"total length one over", 0x45, 41, 40},
+        {"19 bytes", 0x45, 19, 19},
+    };
+    static const struct {
+        const char *what;
+        uint8_t payload;
+        size_t len;
+    } bad6[] = {
+        {"payload length one under", 7, 48},
+        {"payload length one over", 9, 48},
+        {"39 bytes", 0, 39},
+    };
+    rfx_t f;
+    fx_cli_t a;
+    uint8_t p[48];
+    rfx_start(&f, &site, srv_routes_case);
+    rfx_connect(&f, &a, "kt");
+    for (size_t d = 0; d < 2; d++) {
+        for (size_t i = 0; i < sizeof(bad4) / sizeof(bad4[0]); i++) {
+            rfx_pkt(p, "8.8.8.8", dst4[d]);
+            p[0] = bad4[i].ver_ihl;
+            p[3] = bad4[i].total;
+            ipv4_set_csum(p);
+            rfx_down_pkt(&f, p, bad4[i].len, NULL, 0, bad4[i].what, __LINE__);
+        }
+        DOWN_TO(&f, dst4[d], &a);
+    }
+    for (size_t i = 0; i < sizeof(bad6) / sizeof(bad6[0]); i++) {
+        rfx_pkt(p, "2001:db8::1", "fd00::a");
+        p[5] = bad6[i].payload;
+        rfx_down_pkt(&f, p, bad6[i].len, NULL, 0, bad6[i].what, __LINE__);
+    }
+    DOWN_TO(&f, "fd00::a", &a);
+    rfx_stop(&f);
+
+    /* a server without routes checks nothing new */
+    rfx_start(&f, &plain, srv_routes_case);
+    rfx_connect(&f, &a, "kt");
+    rfx_pkt(p, "8.8.8.8", "10.0.0.10");
+    p[3] = 39;
+    ipv4_set_csum(p);
+    rfx_down_pkt(&f, p, 40, &a, 0, "no routes, total length one under", __LINE__);
+    rfx_stop(&f);
+}
+
+/* A TCP packet without payload for the client's TUN. */
+static void
+site_tcp_pkt(uint8_t p[40], const uint8_t src[4], uint8_t tcp_flags)
+{
+    fx_inner_pkt(p, src, (const uint8_t[]){9, 9, 9, 9});
+    p[9] = 6;
+    p[20] = 0x9c; /* source port 40000 */
+    p[21] = 0x40;
+    p[23] = 80;
+    p[32] = 0x50;
+    p[33] = tcp_flags;
+    ipv4_set_csum(p);
+}
+
+/* Through both TUNs, unchanged. */
+static void
+up_same_bytes(loopback_t *lb, const uint8_t *p, size_t len)
+{
+    g_tun_output_want = g_tun_output_called + 1;
+    ASSERT_EQ(mqvpn_client_on_tun_packet(lb->cli, p, len), MQVPN_OK);
+    loopback_pump_until(lb, done_server_tun_output, 5000);
+    ASSERT_EQ(g_tun_output_called, g_tun_output_want);
+    ASSERT_EQ(g_tun_output_len, len);
+    ASSERT_EQ(memcmp(g_tun_output_pkt, p, len), 0);
+}
+
+TEST(site_tcp_is_plain_packets)
+{
+    static const routes_case_t users = {
+        .users = {{"tokyo", "ka", "10.0.0.10"}, {"bob", "kb", "10.0.0.20"}},
+        .routes = {TOKYO_LAN},
+    };
+    static const uint8_t srcs[][4] = {{192, 168, 10, 7}, {10, 0, 0, 10}};
+    const uint8_t bob[4] = {10, 0, 0, 20};
+    loopback_t lb;
+    uint8_t p[52];
+
+    g_routes_case = &users;
+    lb_connect(&lb, srv_routes_case, cli_ka_hybrid_stream);
+    for (int i = 0; i < 2; i++) {
+        site_tcp_pkt(p, srcs[i], 0x02); /* SYN */
+        up_same_bytes(&lb, p, 40);
+        site_tcp_pkt(p, srcs[i], 0x18); /* PSH, ACK */
+        p[3] = sizeof(p);
+        memcpy(p + 40, "twelve bytes", 12);
+        ipv4_set_csum(p);
+        up_same_bytes(&lb, p, sizeof(p));
+    }
+    loopback_teardown(&lb);
+
+    if (!LANE_BUILD) return;
+    /* control: a normal client's SYN ends in its TCP lane; the later UDP packet
+     * is the only one at the server's TUN */
+    lb_connect(&lb, srv_routes_case, cli_kb_hybrid_stream);
+    site_tcp_pkt(p, bob, 0x02);
+    ASSERT_EQ(mqvpn_client_on_tun_packet(lb.cli, p, 40), MQVPN_OK);
+    fx_inner_pkt(p, bob, (const uint8_t[]){9, 9, 9, 9});
+    up_same_bytes(&lb, p, 40);
+    loopback_teardown(&lb);
+}
+
+TEST(routes_none_allocates_nothing)
+{
+    static const routes_case_t none = {.users = {TOKYO}};
+    static const routes_case_t one = {.users = {TOKYO}, .routes = {TOKYO_LAN}};
+    mqvpn_server_t *s = fx_routes_server(&none);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(mqvpn_server_test_has_route_table(s), 0);
+    mqvpn_server_destroy(s);
+    s = fx_routes_server(&one);
+    ASSERT_NOT_NULL(s);
+    ASSERT_EQ(mqvpn_server_test_has_route_table(s), 1);
+    mqvpn_server_destroy(s);
 }
 
 int
@@ -4789,6 +5723,19 @@ main(void)
     run_server_close_stops_client_sends();
     run_add_user_ip_rejects_without_side_effects();
     run_remove_user_frees_reservation();
+    run_user_routes_refused_configs();
+    run_user_routes_accepted_configs();
+    run_site_user_is_reserved_at_runtime();
+    run_site_key_compared_as_stored();
+    run_site_real_pair();
+    run_site_takeover();
+    run_routes_downlink_goes_to_owner();
+    run_routes_slash0_downlink();
+    run_routes_offline_owner_never_falls_back();
+    run_routes_uplink_source_matrix();
+    run_routes_malformed_downlink_dropped();
+    run_site_tcp_is_plain_packets();
+    run_routes_none_allocates_nothing();
 
     /* max_clients config boundary */
     run_server_max_clients_config();

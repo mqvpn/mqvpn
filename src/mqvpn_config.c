@@ -14,6 +14,8 @@
 #include "redundant_tx.h"
 #include "json_util.h"
 #include "mqvpn_pin.h"
+#include "user_routes.h"
+#include "user_spec.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +39,16 @@ json_read_users(mqvpn_config_t *cfg, yyjson_val *v)
     return (mqvpn_json_parse_users(v, cfg, json_add_user_cb) == 0)
                ? MQVPN_OK
                : MQVPN_ERR_INVALID_ARG;
+}
+
+static int
+json_add_user_route_cb(void *ctx, const char *spec)
+{
+    char buf[128], *name, *cidr;
+    if (mqvpn_user_route_split(spec, buf, &name, &cidr) < 0) return -1;
+    return mqvpn_config_add_user_route((mqvpn_config_t *)ctx, name, cidr) == MQVPN_OK
+               ? 0
+               : -1;
 }
 
 /* No XQC_ENABLE_FEC gate on "backup_fec" here, unlike the CLI: see
@@ -197,15 +209,39 @@ mqvpn_config_add_user_ip(mqvpn_config_t *cfg, const char *username, const char *
         }
     }
 
-    if (idx < 0) {
+    if (idx >= 0) {
+        if (cfg->users[idx].n_routes) return MQVPN_ERR_INVALID_ARG;
+        cfg->users[idx].redefined = 1;
+    } else {
         if (cfg->n_users >= MQVPN_MAX_USERS) return MQVPN_ERR_MAX_CLIENTS;
         idx = cfg->n_users++;
         snprintf(cfg->users[idx].name, sizeof(cfg->users[idx].name), "%s", username);
         cfg->users[idx].ip4 = 0;
+        /* A removed user leaves its bytes behind. */
+        cfg->users[idx].redefined = 0;
+        cfg->users[idx].n_routes = 0;
+        memset(cfg->users[idx].routes, 0, sizeof(cfg->users[idx].routes));
     }
     snprintf(cfg->users[idx].key, sizeof(cfg->users[idx].key), "%s", key);
     if (ip4) cfg->users[idx].ip4 = ip4;
     return MQVPN_OK;
+}
+
+int
+mqvpn_config_add_user_route(mqvpn_config_t *cfg, const char *username, const char *cidr)
+{
+    mqvpn_lan_prefix_t net;
+    if (!cfg || !username || mqvpn_user_route_parse(cidr, &net) != 0)
+        return MQVPN_ERR_INVALID_ARG;
+
+    for (int i = 0; i < cfg->n_users; i++) {
+        if (strcmp(cfg->users[i].name, username) != 0) continue;
+        if (cfg->users[i].redefined || cfg->users[i].n_routes >= MQVPN_USER_ROUTES_MAX)
+            return MQVPN_ERR_INVALID_ARG;
+        cfg->users[i].routes[cfg->users[i].n_routes++] = net;
+        return MQVPN_OK;
+    }
+    return MQVPN_ERR_INVALID_ARG;
 }
 
 int
@@ -427,6 +463,9 @@ mqvpn_config_load_json(mqvpn_config_t *cfg, const char *json_text)
 
     v = yyjson_obj_get(root, "users");
     if (v && json_read_users(cfg, v) != MQVPN_OK) goto out;
+
+    v = yyjson_obj_get(root, "user_routes");
+    if (v && mqvpn_json_parse_user_routes(v, cfg, json_add_user_route_cb) != 0) goto out;
 
     rc = MQVPN_OK;
 out:

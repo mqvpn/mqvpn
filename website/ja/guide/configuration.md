@@ -134,7 +134,7 @@ JSON は構造化された設定管理や自動化ツールとの連携に便利
 }
 ```
 
-上の例にない `[Interface]` と `[Multipath]` のキーも、JSON では最上位に書きます。JSON での名前は `mtu` (`MTU`)、`path_mtu` (`PathMTU`)、`pmtud` (`PMTUD`)、`manage_routes` (`ManageRoutes`)、`init_max_path_id` (`InitMaxPathId`)、`bbr2_fast_convergence` (`Bbr2FastConvergence`)、`bbr2_rttvar_compensation` (`Bbr2RttvarCompensation`)、`reinjection` (`Reinjection`)、`reinjection_srtt_factor_pct` (`ReinjectionSrttFactorPct`)、`reinjection_hard_deadline_ms` (`ReinjectionHardDeadlineMs`)、`reinjection_deadline_lower_bound_ms` (`ReinjectionDeadlineLowerBoundMs`)、`redundant` (`Redundant`)、`redundant_ports` (`RedundantPorts`)、`redundant_dedup` (`RedundantDedup`) です。
+上の例にない `[Interface]` と `[Multipath]` のキーも、JSON では最上位に書きます。JSON での名前は `mtu` (`MTU`)、`path_mtu` (`PathMTU`)、`pmtud` (`PMTUD`)、`manage_routes` (`ManageRoutes`)、`init_max_path_id` (`InitMaxPathId`)、`bbr2_fast_convergence` (`Bbr2FastConvergence`)、`bbr2_rttvar_compensation` (`Bbr2RttvarCompensation`)、`reinjection` (`Reinjection`)、`reinjection_srtt_factor_pct` (`ReinjectionSrttFactorPct`)、`reinjection_hard_deadline_ms` (`ReinjectionHardDeadlineMs`)、`reinjection_deadline_lower_bound_ms` (`ReinjectionDeadlineLowerBoundMs`)、`redundant` (`Redundant`)、`redundant_ports` (`RedundantPorts`)、`redundant_dedup` (`RedundantDedup`) です。`[Auth]` の `UserRoutes` は、最上位の `user_routes` に `"name:CIDR"` 形式の文字列の配列で書きます。
 
 ## マルチユーザー認証
 
@@ -154,6 +154,173 @@ Control API でユーザーを削除すると、そのユーザー名で認証�
 ::: warning 監視は per-user 鍵が必須
 複数クライアントで `auth_key`（グローバル鍵）を共有しても VPN データプレーンは動作しますが、Control API と Prometheus exporter は `user` ラベルでクライアントを識別します。グローバル鍵で認証したセッションは `user="(global)"` として報告されるため、複数クライアントが同一ラベルに衝突して Prometheus のスクレイプ全体が破棄されます。複数クライアントを監視する場合は、各クライアントに `users` で個別エントリを作成するか、`add_user` で実行時に登録してください。
 :::
+
+## 拠点の LAN をつなぐ {#connecting-site-lans}
+
+`UserRoutes` を使うと、クライアントの背後にあるネットワークどうしをつなげます。各拠点のルーターで mqvpn クライアントを動かすと、サーバーが拠点の LAN どうしの通信と、サーバー側のネットワークとの通信を中継します。機器のアドレスは変わりません。たとえば社内のサーバーから見える相手は `192.168.100.5` のままで、VPN のアドレスにはなりません。v0.26.0 で追加されました。サーバーと拠点のクライアントの両方を、このバージョン以降にしてください。
+
+次の例では、東京に LAN が 2 つ、大阪に 1 つあり、サーバー側の LAN は `172.20.50.0/24` です。
+
+サーバー:
+
+```ini
+# /etc/mqvpn/server.conf
+[Interface]
+Listen = 0.0.0.0:443
+Subnet = 10.0.0.0/24
+TunName = mqvpn0
+
+[TLS]
+Cert = /etc/mqvpn/server.crt
+Key = /etc/mqvpn/server.key
+
+[Auth]
+User = tokyo:<TOKYO_PSK>:10.0.0.2
+User = osaka:<OSAKA_PSK>:10.0.0.3
+UserRoutes = tokyo:192.168.100.0/24
+UserRoutes = tokyo:192.168.101.0/24
+UserRoutes = osaka:192.168.200.0/24
+
+[Hybrid]
+Enabled = false
+```
+
+同じユーザーと経路を JSON で書くと、次のようになります。
+
+```json
+{
+  "users": ["tokyo:<TOKYO_PSK>:10.0.0.2", "osaka:<OSAKA_PSK>:10.0.0.3"],
+  "user_routes": [
+    "tokyo:192.168.100.0/24",
+    "tokyo:192.168.101.0/24",
+    "osaka:192.168.200.0/24"
+  ]
+}
+```
+
+東京のルーターで動かすクライアント:
+
+```ini
+# /etc/mqvpn/client.conf
+[Server]
+Address = vpn.example.com:443
+
+[Auth]
+Key = <TOKYO_PSK>
+
+[Interface]
+TunName = mqvpn0
+ManageRoutes = false
+
+[Multipath]
+Scheduler = wlb
+Path = eth0
+Path = wwan0
+
+[Hybrid]
+Enabled = false
+```
+
+mqvpn はこれらの LAN への経路を追加しないので、自分で追加してください。サーバーでは、mqvpn の起動後に次を実行します（再起動したときも、もう一度実行します）。
+
+```bash
+sudo ip route replace 192.168.100.0/24 dev mqvpn0
+sudo ip route replace 192.168.101.0/24 dev mqvpn0
+sudo ip route replace 192.168.200.0/24 dev mqvpn0
+```
+
+東京のルーターでは、クライアントが接続した後に次を実行します。
+
+```bash
+sudo ip route replace 192.168.200.0/24 dev mqvpn0   # 大阪の LAN
+sudo ip route replace 172.20.50.0/24 dev mqvpn0     # サーバー側の LAN
+sudo ip route replace 10.0.0.0/24 dev mqvpn0        # ほかの VPN クライアント（Subnet）
+```
+
+最後の行は、ほかの拠点のルーター自身や、ほかの VPN ユーザーに返事を届けるために必要です。これらの通信は `Subnet` のアドレスから届くためです。大阪のルーターでも、大阪の LAN の代わりに東京の LAN を指定して、同じように設定してください。
+
+**クライアント側の経路は、再接続のたびに追加し直してください。** クライアントは接続が切れるとトンネルのインターフェースを削除し、つながったときに作り直します。経路は古いインターフェースと一緒に消えます。
+
+サーバーと拠点のルーターの両方で、ほかの機器の通信を転送する設定（`net.ipv4.ip_forward = 1`）が必要です。ファイアウォールでは、トンネルのインターフェースを通る LAN のアドレスの通信を許可してください。パッケージ版の `mqvpn-server` サービスは転送を有効にしますが、追加するファイアウォールのルールの対象は `Subnet` のアドレスだけです。各 LAN の機器には、そのルーター（サーバー側の LAN ではサーバー）を経由してほかの LAN へ向かう経路も必要です。すでにデフォルトゲートウェイになっていれば、何も追加する必要はありません。トンネルに入る通信の送信元アドレスは書き換えないでください（マスカレードの対象から外します）。書き換えると、相手側から機器本来のアドレスが見えなくなります。
+
+例で `ManageRoutes = false` にしているのは、経路を追加した宛先への通信だけをトンネルに通すためです。デフォルトの `true` では、インターネットへの通信を含め、ルーターのほかの通信もサーバーへ送られます。この場合、拠点の LAN の機器がインターネットを使うには、サーバーにその LAN 用の NAT ルールも必要です。パッケージ版のサービスが変換するのは `Subnet` のアドレスだけだからです。
+
+（任意）拠点どうしの通信では、サーバーが「もっと近い経路がある」という通知（ICMP リダイレクト）も機器に送りますが、通信には影響しません。止めるには、mqvpn が起動する前に、サーバーで `net.ipv4.conf.all.send_redirects` と `net.ipv4.conf.default.send_redirects` を `0` にします。
+
+### 決まり {#site-lan-rules}
+
+- **ユーザーには固定アドレスが必要です。** `User = tokyo:<TOKYO_PSK>:10.0.0.2` のように書きます。このアドレスで、LAN とクライアントを結び付けるためです。
+- **ユーザーには専用の鍵が必要です。** グローバルの `Key` とも、ほかのユーザーの鍵とも違うものにしてください。鍵を共有すると、ほかのクライアントがその拠点としてログインできてしまうためです。
+- **`Subnet` は `10.0.0.0/24` のように、`.0` で終わる `/24` にしてください。** 拠点のクライアントが、ここからサーバーのアドレスを求めるためです。
+- **`UserRoutes` は 1 ユーザーにつき 16 行までです。** 1 行に LAN を 1 つ、先頭のアドレスとプレフィックス長（`/0`〜`/32`）で書きます。`192.168.100.5/24` ではなく `192.168.100.0/24` です。`0.0.0.0/32` は指定できません。今のところ、対応しているのは IPv4 の LAN だけです。
+- **範囲は重なってもかまいません。その場合は、より狭い範囲が優先されます。** `tokyo:192.168.0.0/16` と `osaka:192.168.200.0/24` を書くと、`192.168.200.0/24` は大阪、残りは東京になります。大阪が接続していない間も同じです。大阪宛ての通信は破棄され、東京には送られません。
+- **同じ範囲を 2 回書くとエラーになります。** 同じユーザーに 2 回書いた場合も同じです。どちらかが書き間違いの可能性が高いためです。`Subnet` の中の範囲もエラーになります。クライアント自身が使うアドレスだからです。どちらの場合もサーバーは起動せず、ログに該当する範囲とユーザー名が出ます。
+- **拠点が送信元に使えるのは、自分の VPN アドレスと自分の範囲だけです。** それ以外はサーバーが破棄するので、ある拠点が別の拠点になりすますことはできません。
+- **`UserRoutes` を変えるときは、サーバーを再起動してください。** `UserRoutes` を持つユーザーは、Control API では変更も削除もできません。また、`UserRoutes` を書いた設定ファイルと `--user` は一緒に使えません。
+- **`UserRoutes` には、拠点どうしの通信を止める働きはありません。** 東京から大阪への通信を止めるには、東京の LAN と VPN アドレス（`10.0.0.2`）から、大阪の LAN と VPN アドレスへの通信をサーバーで遮断してください。
+
+  ```bash
+  sudo iptables -t mangle -A FORWARD \
+    -s 192.168.100.0/24,192.168.101.0/24,10.0.0.2 \
+    -d 192.168.200.0/24,10.0.0.3 -j DROP
+  ```
+
+  例のとおり `mangle` テーブルに追加してください。パッケージ版の `mqvpn-server` サービスは、起動のたびに、`Subnet` のアドレスが送受信する通信をすべて許可するルールを、通常の（`filter` テーブルの）`FORWARD` チェーンの先頭に追加します。自分のルールを同じチェーンに書くと、その下になり、VPN アドレスの通信を止められなくなります。再起動後も有効になるよう、ルールはほかのファイアウォールのルールと一緒に保存してください。このルールは東京からの返事も遮断するため、大阪から東京へも接続できなくなります。`Subnet6` を設定している場合は、ルーターの IPv6 の VPN アドレスも、`ip6tables` で同じように遮断してください。
+- **サーバーとクライアントの両方を更新してください。** 古いクライアントが拠点のユーザーとしてログインすると、サーバーは接続を拒否し、ログに `client too old?` と出します。古いサーバーは `UserRoutes` を無視します（INI では警告が出ますが、JSON では何も出ません）。この場合、クライアントは接続できますが、LAN の通信は通りません。
+
+拠点からの TCP は TCP boost で高速化されません。また、ほかのユーザーが TCP boost を使って拠点の LAN に接続するには、もう 1 つ設定が必要です。[TCP boost → 既知の制限](./hybrid-mode#既知の制限)を参照してください。
+
+### WireGuard を使っている人へ {#if-you-know-wireguard}
+
+WireGuard のサーバーに次のように書くピアは、
+
+```ini
+[Peer]
+PublicKey = <TOKYO_PUBLIC_KEY>
+AllowedIPs = 10.0.0.2/32, 192.168.100.0/24
+```
+
+mqvpn のサーバーでは次のように書きます。
+
+```ini
+[Auth]
+User = tokyo:<TOKYO_PSK>:10.0.0.2
+UserRoutes = tokyo:192.168.100.0/24
+```
+
+考え方は同じです。宛先のアドレスで相手が決まり、相手が送ってきた通信の送信元も同じ一覧で確認され、より狭い範囲が優先されます。違うのは次の点です。
+
+| | WireGuard | mqvpn |
+|---|---|---|
+| OS の経路 | `wg-quick` が追加する | 自分で追加する（`wg` だけを使う場合と同じ） |
+| 再接続の後 | インターフェースも経路も残る | クライアントのトンネルのインターフェースが作り直されるので、LAN への経路を追加し直す |
+| 2 つのピアに同じ範囲を書いたとき | 最後に書いたほうに移る | サーバーが起動しない |
+| IPv6 の LAN | 使える | まだ使えない |
+| クライアント側 | クライアントにも `AllowedIPs` が必要 | LAN を書くのはサーバーだけ。ただし、クライアントにも OS の経路は必要 |
+
+### 広い範囲と `0.0.0.0/0` {#wide-ranges}
+
+`UserRoutes = tokyo:0.0.0.0/0` と書くと、ほかの行に当てはまらないアドレスがすべて東京のものになります。トンネルに何を通すかを、OS や経路制御のプログラム（BGP など）に任せる構成で使います。
+
+```ini
+# server.conf
+[Auth]
+User = tokyo:<TOKYO_PSK>:10.0.0.2
+UserRoutes = tokyo:0.0.0.0/0
+```
+
+```ini
+# client.conf
+[Interface]
+ManageRoutes = false
+```
+
+**信頼できるルーターにだけ使ってください。** そのクライアントは、`Subnet` の外にあり、ほかのユーザーの範囲にも入っていないアドレスなら、何でも送信元に使えます。サーバー自身の LAN 側のアドレスも含まれます。`Subnet` のアドレスは、使用中かどうかにかかわらず対象になりません。
+
+- **広い範囲には、どれも同じ注意が必要です。** `0.0.0.0/1` と `128.0.0.0/1` を両方書けば、`0.0.0.0/0` と同じことになります。送信元の範囲が広いことを知らせるログは起動時に出ますが、対象は `0.0.0.0/0` だけです。それも注意を促すだけで、通信を制限するものではありません。
+- **拠点ごとに別のファイアウォールのルールを使うには、拠点ごとにサーバーのプロセスを 1 つずつ動かしてください。** `Listen` のポート、`Subnet`、`TunName` はそれぞれ別の値にします。1 つのサーバーにつながる拠点はすべて同じトンネルのインターフェースを使うため、インターフェースを指定したルールでは拠点を区別できません。BGP のプレフィックスフィルターも代わりにはなりません。経路を選ぶだけで、パケットは確認しないためです。
+- **両端でデフォルトルートをトンネルに向けないでください。** パケットが両端の間を、TTL（中継できる残り回数）がなくなるまで往復し続けます。例でクライアントを `ManageRoutes = false` にしているのはこのためです。`true` にすると、個別の経路がない通信はすべてトンネルに入ります。これは推奨で、必須ではありません。
+- **相手のグローバル IP アドレスへの経路は、両端ともトンネルの外に残してください。** トンネルに向けると、トンネル自体のパケットまでトンネルに入り、接続が切れます。mqvpn がこの経路を管理するのは、`ManageRoutes = true` のクライアントだけです。サーバー、`ManageRoutes = false` のクライアント、BGP から経路を受け取る構成では、自分で管理してください。
 
 ## 設定ファイルでの実行
 
@@ -210,6 +377,7 @@ sudo mqvpn --config /etc/mqvpn/server.json
 |------|------|-----------|
 | `Key` | 事前共有鍵（base64、`mqvpn --genkey` で生成） | `User` 未設定時は必須 |
 | `User` | ユーザー個別の PSK（`NAME:KEY` または `NAME:KEY:IP` 形式、複数指定可）。IP を付けるとそのユーザーの VPN アドレスが固定されます。 | — |
+| `UserRoutes` | サーバーのみ（JSON では `user_routes`、文字列の配列）。ユーザーのクライアントの背後にある LAN を `NAME:CIDR` 形式で指定します。例: `tokyo:192.168.100.0/24`（複数指定可、1 ユーザーにつき 16 個まで）。そのユーザーには固定の VPN アドレスが必要です。[拠点の LAN をつなぐ](#connecting-site-lans)を参照してください。 | — |
 | `MaxClients` | 最大同時接続クライアント数（サーバーのみ）。`1`〜`254` を指定します。それ以外の値は警告を出してデフォルト値を使います。`Subnet` による上限もあり、/24 で割り当てられるクライアントのアドレスは 253 個です。 | `64` |
 
 JSON ではクライアント・サーバーとも `auth_key` を使います（上の例のとおり）。

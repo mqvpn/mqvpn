@@ -3447,6 +3447,177 @@ test_user_spec_mistyped_ip_fails_load(void)
     ASSERT_EQ_STR(cfg.users[0].ip, "10.0.0.9", "INI spaced fixed IP");
 }
 
+/* ---- UserRoutes / user_routes ---- */
+
+static int
+load_text(mqvpn_file_config_t *cfg, const char *text)
+{
+    char *path = write_tmp(text);
+    mqvpn_config_defaults(cfg);
+    int rc = mqvpn_config_load(cfg, path);
+    unlink(path);
+    return rc;
+}
+
+static void
+test_user_routes_ini_json_same(void)
+{
+    static mqvpn_file_config_t ini, json;
+    ASSERT_EQ_INT(load_text(&ini, "[Auth]\n"
+                                  "UserRoutes = tokyo:192.168.10.0/24\n"
+                                  "User = tokyo:kt:10.0.0.2\n"
+                                  "User = osaka:ko:10.0.0.3\n"
+                                  "UserRoutes = osaka : 172.16.0.0/12\n"
+                                  "userroutes = tokyo:255.255.255.255/32\n"),
+                  0, "user routes ini");
+    ASSERT_EQ_INT(load_text(&json, "{\"user_routes\":[\"tokyo:192.168.10.0/24\","
+                                   "\"osaka : 172.16.0.0/12\","
+                                   "\"tokyo:255.255.255.255/32\"],"
+                                   "\"users\":[\"tokyo:kt:10.0.0.2\","
+                                   "\"osaka:ko:10.0.0.3\"]}"),
+                  0, "user routes json");
+    ASSERT_EQ_INT(ini.n_users, 2, "user routes: users");
+    ASSERT_EQ_INT(ini.users[0].n_routes, 2, "tokyo n_routes");
+    ASSERT_EQ_STR(ini.users[0].routes[0], "192.168.10.0/24", "tokyo route 0");
+    ASSERT_EQ_STR(ini.users[0].routes[1], "255.255.255.255/32", "tokyo route 1");
+    ASSERT_EQ_INT(ini.users[1].n_routes, 1, "osaka n_routes");
+    ASSERT_EQ_STR(ini.users[1].routes[0], "172.16.0.0/12", "osaka route 0");
+    ASSERT_EQ_INT(json.n_users, ini.n_users, "user routes: n_users equal");
+    ASSERT_TRUE(memcmp(ini.users, json.users, sizeof(ini.users)) == 0,
+                "user routes: users[] equal");
+}
+
+static void
+test_user_routes_bad_lines_fail(void)
+{
+    static const struct {
+        const char *spec;
+        int rc;
+    } t[] = {
+        {"tokyo:10.1.0.0/16", 0}, /* the others differ from this one only */
+        {"tokyo", -1},
+        {":10.1.0.0/16", -1},
+        {" :10.1.0.0/16", -1},
+        {"tokyo:", -1},
+        {"tokyo: ", -1},
+        {"tokyo:255.255.255.255/032", -1}, /* 19 characters */
+        {"kyoto:10.1.0.0/16", -1},
+    };
+    static mqvpn_file_config_t cfg;
+    char text[256], error[1024];
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        snprintf(text, sizeof(text), "[Auth]\nUser = tokyo:k:10.0.0.2\nUserRoutes = %s\n",
+                 t[i].spec);
+        error[0] = '\0';
+        mqvpn_log_set_sink(capture_warning, error);
+        ASSERT_EQ_INT(load_text(&cfg, text), t[i].rc, t[i].spec);
+        if (t[i].rc != 0) {
+            ASSERT_TRUE(strstr(error, ":3:") != NULL, "error names the line");
+            /* the INI parser trims the value */
+            char shown[64];
+            snprintf(shown, sizeof(shown), "'%s'",
+                     t[i].spec[0] == ' ' ? t[i].spec + 1 : t[i].spec);
+            if (strcmp(t[i].spec, "tokyo: ") == 0)
+                snprintf(shown, sizeof(shown), "'tokyo:'");
+            ASSERT_TRUE(strstr(error, shown) != NULL, "error names the value");
+        }
+        snprintf(text, sizeof(text),
+                 "{\"users\":[\"tokyo:k:10.0.0.2\"],\"user_routes\":[\"%s\"]}",
+                 t[i].spec);
+        ASSERT_EQ_INT(load_text(&cfg, text), t[i].rc, t[i].spec);
+        mqvpn_log_set_sink(NULL, NULL);
+    }
+
+    static const char *const bad_json[] = {
+        "\"tokyo:10.1.0.0/16\"", /* a string, not an array */
+        "{\"tokyo\":\"10.1.0.0/16\"}",
+        "null",
+        "[{\"name\":\"tokyo\",\"cidr\":\"10.1.0.0/16\"}]",
+        "[5]",
+        "[\"tokyo:10.1.0.0/16\",5]",
+        "[\"tokyo:10.1.0.0/16\\u0000\"]",
+    };
+    for (size_t i = 0; i < sizeof(bad_json) / sizeof(bad_json[0]); i++) {
+        snprintf(text, sizeof(text),
+                 "{\"users\":[\"tokyo:k:10.0.0.2\"],\"user_routes\":%s}", bad_json[i]);
+        error[0] = '\0';
+        mqvpn_log_set_sink(capture_warning, error);
+        ASSERT_EQ_INT(load_text(&cfg, text), -1, bad_json[i]);
+        mqvpn_log_set_sink(NULL, NULL);
+        ASSERT_TRUE(strstr(error, "user_routes") != NULL, "error names user_routes");
+    }
+}
+
+/* n_users users with per_user routes each; extra adds one route to the first. */
+static int
+load_many_routes(int json, int n_users, int per_user, int extra, mqvpn_file_config_t *cfg)
+{
+    static char text[128 * 1024];
+    size_t n = 0;
+#define PUT(...)                                                        \
+    do {                                                                \
+        n += (size_t)snprintf(text + n, sizeof(text) - n, __VA_ARGS__); \
+        if (n >= sizeof(text)) abort();                                 \
+    } while (0)
+    PUT("%s", json ? "{\"users\":[" : "[Auth]\n");
+    for (int i = 0; i < n_users; i++)
+        PUT(json ? "%s\"u%d:k\"" : "%sUser = u%d:k\n", json && i ? "," : "", i);
+    if (json) PUT("],\"user_routes\":[");
+    for (int i = 0; i < n_users * per_user + extra; i++)
+        PUT(json ? "%s\"u%d:10.%d.%d.0/24\"" : "%sUserRoutes = u%d:10.%d.%d.0/24\n",
+            json && i ? "," : "", i / per_user % n_users, i / 256, i % 256);
+    if (json) PUT("]}");
+#undef PUT
+    return load_text(cfg, text);
+}
+
+static void
+test_user_routes_cap(void)
+{
+    static mqvpn_file_config_t cfg;
+    char error[1024];
+    for (int json = 0; json <= 1; json++) {
+        ASSERT_EQ_INT(load_many_routes(json, 1, 16, 0, &cfg), 0, "16 routes");
+        ASSERT_EQ_INT(cfg.users[0].n_routes, 16, "16 routes kept");
+        ASSERT_EQ_STR(cfg.users[0].routes[15], "10.0.15.0/24", "the 16th route");
+        ASSERT_EQ_INT(load_many_routes(json, 1, 16, 1, &cfg), -1, "17 routes");
+        ASSERT_EQ_INT(load_many_routes(json, 64, 16, 0, &cfg), 0, "1024 routes");
+        ASSERT_EQ_INT(cfg.users[63].n_routes, 16, "the last user's routes");
+        error[0] = '\0';
+        mqvpn_log_set_sink(capture_warning, error);
+        ASSERT_EQ_INT(load_many_routes(json, 64, 16, 1, &cfg), -1, "1025 routes");
+        mqvpn_log_set_sink(NULL, NULL);
+        ASSERT_TRUE(error[0] != '\0', "1025 routes: reported");
+    }
+}
+
+static void
+test_user_routes_redefined_user_fails(void)
+{
+    static const struct {
+        const char *text;
+        int rc;
+    } t[] = {
+        {"[Auth]\nUser = tokyo:k1\nUser = tokyo:k2\nUserRoutes = tokyo:10.1.0.0/16\n",
+         -1},
+        {"[Auth]\nUser = tokyo:k1\nUserRoutes = tokyo:10.1.0.0/16\nUser = tokyo:k2\n",
+         -1},
+        {"[Auth]\nUser = tokyo:k1\nUser = tokyo:k2\nUser = osaka:k\n"
+         "UserRoutes = osaka:10.1.0.0/16\n",
+         0},
+        {"[Auth]\nUser = tokyo:k1\nUser = tokyo:k2\n", 0},
+        {"{\"users\":[\"tokyo:k1\",\"tokyo:k2\"],"
+         "\"user_routes\":[\"tokyo:10.1.0.0/16\"]}",
+         -1},
+        {"{\"users\":[\"tokyo:k1\",\"tokyo:k2\"]}", 0},
+    };
+    static mqvpn_file_config_t cfg;
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        ASSERT_EQ_INT(load_text(&cfg, t[i].text), t[i].rc, t[i].text);
+        ASSERT_EQ_STR(cfg.users[0].key, "k2", "the last key is kept");
+    }
+}
+
 /* Every row of MQVPN_SCHED_LIST / MQVPN_CC_LIST (src/mqvpn_sched_names.h)
  * must round-trip through from_name and to_name; new rows are covered
  * automatically. */
@@ -3539,6 +3710,10 @@ main(void)
     test_defaults();
     test_user_spec_split();
     test_user_spec_mistyped_ip_fails_load();
+    test_user_routes_ini_json_same();
+    test_user_routes_bad_lines_fail();
+    test_user_routes_cap();
+    test_user_routes_redefined_user_fails();
     test_file_encoding();
     test_physical_line_numbers();
     test_host_port_strict();

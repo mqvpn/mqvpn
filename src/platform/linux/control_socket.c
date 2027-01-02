@@ -182,6 +182,8 @@ ctrl_cmd_remove_user(yyjson_val *req, char *resp, size_t resp_len, ctrl_socket_t
         return ctrl_error(resp, resp_len, "name exceeds 63 bytes");
 
     int rc = mqvpn_server_remove_user(server, name);
+    if (rc == MQVPN_ERR_INVALID_STATE)
+        return ctrl_error(resp, resp_len, "user has UserRoutes");
     if (rc != MQVPN_OK) return ctrl_error(resp, resp_len, "user not found");
     return ctrl_ok(resp, resp_len);
 }

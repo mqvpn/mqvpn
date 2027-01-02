@@ -247,6 +247,7 @@ set(MQVPN_LIB_SOURCES
     src/server_addrs.c
     src/capsule_reader.c
     src/addr_list.c
+    src/user_routes.c
     src/capsule_writer.c
     src/mqvpn_conn_settings.c
     src/mqvpn_engine_keys.c
@@ -1272,14 +1273,14 @@ if(BUILD_TESTING)
     # test_reorder_rx #include's src/reorder_rx.c to reach the file-local ring;
     # do NOT also list reorder_rx.c here (it would compile the TU twice).
     # mqvpn_config.c is linked (separate TU) for the composed-builder bridge test.
-    add_executable(test_reorder_rx tests/test_reorder_rx.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
-    add_executable(test_reorder_config tests/test_reorder_config.c src/mqvpn_config.c src/config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
+    add_executable(test_reorder_rx tests/test_reorder_rx.c src/mqvpn_config.c src/user_routes.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
+    add_executable(test_reorder_config tests/test_reorder_config.c src/mqvpn_config.c src/user_routes.c src/config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     # Parity test for the CLI→library config bridges: pins every field
     # forwarded by mqvpn_platform_apply_{client,server}_config so a new knob cannot be
     # bridged on one platform and dropped on another (see the bridge TU).
-    add_executable(test_config_bridge tests/test_config_bridge.c src/platform/client_config_bridge.c src/platform/server_config_bridge.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
+    add_executable(test_config_bridge tests/test_config_bridge.c src/platform/client_config_bridge.c src/platform/server_config_bridge.c src/mqvpn_config.c src/user_routes.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     # The config file table and the library setters must accept the same values.
-    add_executable(test_config_parity tests/test_config_parity.c src/config.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
+    add_executable(test_config_parity tests/test_config_parity.c src/platform/server_config_bridge.c src/config.c src/mqvpn_config.c src/user_routes.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     # CLI link handling: the unit test needs only cli_connect.c.
     add_executable(test_cli_connect tests/test_cli_connect.c src/cli_connect.c)
     # Terminal QR drawing: the unit test compiles qr_term.c and qrcodegen.c itself.
@@ -1299,7 +1300,8 @@ if(BUILD_TESTING)
     # Sizes of the structs the getters fill in, per soname (compile-time only).
     add_executable(test_abi_sizes tests/test_abi_sizes.c)
     target_compile_definitions(test_abi_sizes PRIVATE MQVPN_SOVERSION=${MQVPN_SOVERSION})
-    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_server_reresolve test_server_follow test_route_check test_helper_proc test_flow_sched test_server_addrs test_redundant_tx test_dedup_rx test_capsule_reader test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
+    add_executable(test_user_routes tests/test_user_routes.c src/user_routes.c)
+    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_server_reresolve test_server_follow test_route_check test_helper_proc test_flow_sched test_server_addrs test_redundant_tx test_dedup_rx test_capsule_reader test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes test_user_routes)
 
     # test_tcp_lane #include's BOTH src/hybrid/tcp_lane.c AND
     # src/hybrid/tcp_lane_uplink.c (Task 12 split the uplink relay out of
@@ -1614,6 +1616,9 @@ if(BUILD_TESTING)
         TEST_EXPIRED_CERT_FILE="${CMAKE_SOURCE_DIR}/tests/certs/expired.crt"
         TEST_EXPIRED_KEY_FILE="${CMAKE_SOURCE_DIR}/tests/certs/expired.key"
     )
+    if(MQVPN_HYBRID_TCP_LANE_BUILD)
+        target_compile_definitions(test_server PRIVATE MQVPN_HYBRID_TCP_LANE_ENABLED)
+    endif()
     set_target_properties(test_server PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_server COMMAND test_server)
 
@@ -1678,7 +1683,8 @@ if(BUILD_TESTING)
     # connection, to prove the server rejects it (409) instead of leaking a
     # dangling sessions[] entry (xquic-dependent — needs XQUIC_INCLUDE_DIR).
     add_executable(test_server_double_connectip tests/test_server_double_connectip.c tests/fake_transport.c)
-    target_link_libraries(test_server_double_connectip mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
+    target_link_libraries(test_server_double_connectip mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++
+        -Wl,--wrap=xqc_h3_request_send_headers)
     target_include_directories(test_server_double_connectip PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
     target_compile_definitions(test_server_double_connectip PRIVATE
         TEST_CERT_FILE="${CMAKE_SOURCE_DIR}/tests/certs/test.crt"
@@ -1792,7 +1798,8 @@ if(BUILD_TESTING)
     # server-side egress being built — see SVR_STREAM_ROLE_CONNECT_TCP).
     if(MQVPN_HYBRID_TCP_EGRESS_BUILD)
         add_executable(test_tcp_egress tests/test_tcp_egress.c)
-        target_link_libraries(test_tcp_egress mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
+        target_link_libraries(test_tcp_egress mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++
+            -Wl,--wrap=socket)
         target_include_directories(test_tcp_egress PRIVATE ${CMAKE_SOURCE_DIR}/src ${XQUIC_INCLUDE_DIR})
         target_compile_definitions(test_tcp_egress PRIVATE
             TEST_CERT_FILE="${CMAKE_SOURCE_DIR}/tests/certs/test.crt"

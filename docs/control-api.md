@@ -106,6 +106,10 @@ nothing already open: the user's sessions and connect-tcp flows (`[Hybrid]`)
 stay up. To cut off the old key, `remove_user` (§5.2) first, then add the user
 with the new key.
 
+A user that has `UserRoutes` is fixed by the config file: `add_user` cannot
+change it, and cannot give its key or its fixed address to another user. Edit
+the config file and restart the server instead.
+
 **Request**
 
 ```json
@@ -144,7 +148,9 @@ with the new key.
   `-N`; check server logs for details. An `ip` outside the server's subnet,
   the server's own address, or another user's fixed address returns
   `add_user failed (-1)`, as does an `ip` that is not a valid IPv4 address (for
-  example `"abc"`, `""` or `"0.0.0.0"`).
+  example `"abc"`, `""` or `"0.0.0.0"`). The name or the key of a user that has
+  `UserRoutes` returns `add_user failed (-13)`; its fixed address, given with
+  another name and key, returns `add_user failed (-1)`.
 
 ---
 
@@ -158,6 +164,9 @@ connection that has no tunnel. Removing a user also frees its fixed address
 
 Removing the last user of a server that has no global key does not open the
 server: every client is refused until a user is added again.
+
+A user that has `UserRoutes` cannot be removed while the server runs, and its
+sessions stay up. Edit the config file and restart the server instead.
 
 **Request**
 
@@ -181,12 +190,15 @@ server: every client is refused until a user is added again.
 {"ok":false,"error":"name required"}
 {"ok":false,"error":"name exceeds 63 bytes"}
 {"ok":false,"error":"user not found"}
+{"ok":false,"error":"user has UserRoutes"}
 ```
 
 - `"name required"` — the `name` field is missing or cannot be parsed.
 - `"name exceeds 63 bytes"` — the decoded username exceeds 63 UTF-8 bytes.
   Overlong names do not remove a user with a matching prefix.
 - `"user not found"` — no user with that name is registered.
+- `"user has UserRoutes"` — the user has `UserRoutes` in the config file;
+  nothing was changed. Added in v0.26.0.
 
 ---
 
@@ -528,6 +540,7 @@ Requires that the server was built with `XQC_ENABLE_FEC`.
 | `"add_user failed (-N)"` | `add_user` (N = underlying error code)         |
 | `"name required"`        | `remove_user`                                  |
 | `"user not found"`       | `remove_user`, `get_fec_stats`                 |
+| `"user has UserRoutes"`  | `remove_user`                                  |
 | `"user required"`        | `get_fec_stats`                                |
 | `"fec not built"`        | `get_fec_stats`, `get_all_fec_stats`           |
 
@@ -581,6 +594,10 @@ mqvpn follows semantic versioning for the control API:
   by the control socket (`ctrl_socket_create`) instead.
 - `add_user` gained the optional request field `ip` in v0.21.0. Additive;
   requests without it behave as before.
+- From v0.26.0, `add_user` and `remove_user` refuse to change a user that has
+  `UserRoutes`: `add_user failed (-13)` and the new error
+  `user has UserRoutes`. Additive; a server without `UserRoutes` replies as
+  before.
 - `get_status` and `get_all_fec_stats` list every connected client from
   v0.21.0. Earlier versions listed at most 64 and left the others out, so
   `n_clients` there could be lower than `get_stats`' `n_clients`. The

@@ -262,7 +262,7 @@ FEC is a separate, sender-side mechanism in another layer.
 
 Datagram extensions are told apart by the RFC 9484 Context ID; see §17.
 
-## §9 Spec compliance, draft-21 and xquic naming (2026-05)
+## §9 Spec compliance, draft-21 and xquic naming (2026-05 – 2027-01)
 
 IETF RFC/draft compliance is the top priority. Never make a library change
 that deviates from spec to suppress a symptom; if a deviation looks
@@ -312,7 +312,37 @@ ADDRESS_ASSIGN per address family, which a full-list reader takes as the
 withdrawal of the first family. Those per-family capsules remain only for a
 peer that does not declare the header.
 
-## §10 Build, test and small decisions (2026-04 – 2026-07)
+An assignment can carry the LANs behind a site client next to its host
+address. RFC 9484 has no field that tells them apart, so the order does: the
+first IPv4 `/32` that is not a denial is the host, every other IPv4 entry is a
+LAN, `/32` included, and the server sends the host first.
+
+The LANs come from `UserRoutes`, and one table answers both questions the
+server asks (`src/user_routes.c`):
+
+- One lookup gives the owner of an address. A packet from the TUN goes to the
+  owner of its destination; a packet from a client passes when its source is
+  the client's host address or an address the client owns. With one table the
+  two directions cannot disagree: a reply goes to the site that was allowed to
+  send. Addresses of `Subnet` are never looked up there: the pool alone
+  decides them.
+- The most specific prefix owns the address, whether or not its client is
+  connected. While the owner is offline its packets are dropped. Falling back
+  to a wider prefix would hand one site's traffic to another, such as a
+  `0.0.0.0/0` user.
+- The table is a sorted list of disjoint intervals, each a start and an owner,
+  built once at startup. Intervals without an owner are stored too: an
+  interval ends only where the next one starts, so leaving one out would
+  extend the prefix before it over addresses nobody was given.
+- A user with `UserRoutes` gets no CONNECT-TCP. The hybrid lane terminates TCP
+  and the server opens a connection of its own, which replaces the LAN source
+  address the routes are there to keep. The client sends TCP raw when its
+  assignment has a LAN, and the server answers 403 to a CONNECT-TCP request
+  whatever the client does.
+- `UserRoutes` needs a `/24` `Subnet` without host bits, because the client
+  takes `.1` of the `/24` around its own address as the server's address.
+
+## §10 Build, test and small decisions (2026-04 – 2027-01)
 
 - `build.sh` forces `CMAKE_BUILD_TYPE=Release`, which defines `NDEBUG` and
   silently no-ops `assert()`-based unit tests. Never base a "tests pass"
@@ -343,10 +373,16 @@ peer that does not declare the header.
 - MTU config upper bound stays 9000 until `max_pkt_out_size` becomes
   configurable (then raise to 9216).
 - To add a config key:
-  - add one row to the config descriptor table in `src/config.c`;
-  - add one key to the parity test (`test_ini_json_scalar_parity` in
-    `tests/test_config.c`);
-  - add the key to the website configuration pages.
+  - a key with one value: add one row to the config descriptor table in
+    `src/config.c` and one key to the parity test
+    (`test_ini_json_scalar_parity` in `tests/test_config.c`);
+  - a repeatable key (`User`, `UserRoutes`): write its case in the INI and the
+    JSON parser by hand, with one function that both call to check and store
+    an entry, and a parity test over every reader
+    (`tests/test_config_parity.c`). A table row describes one scalar field; a
+    repeatable key appends to a list, and an entry can refer to another one
+    (`UserRoutes` names a `User`);
+  - either way, add the key to the website configuration pages.
 - Benchmark outputs: `ci_sweep_results/` is transient (gitignored);
   `bench_results/` is the tracked archive for results worth keeping.
 

@@ -128,9 +128,12 @@ rules belong here, reasons there.
 - Log wording is an e2e invariant. When a log message changes, update the
   markers in `tests/test_e2e_*.sh`, `scripts/ci_e2e/*.sh` and
   `.github/workflows/ci.yml` in the same change. [DD §10]
-- Adding a config key = one row in the descriptor table (`src/config.c`) +
-  one key in `test_ini_json_scalar_parity` (`tests/test_config.c`) + the key
-  in `website/guide/configuration.md` and `website/ja/guide/configuration.md`.
+- Adding a config key: a key with one value = a descriptor table row
+  (`src/config.c`) + a key in `test_ini_json_scalar_parity`
+  (`tests/test_config.c`); a repeatable key (`User`, `UserRoutes`) = its own
+  parser code, one function shared by INI and JSON, and a parity test over
+  every reader. Both = the key in `website/guide/configuration.md` and
+  `website/ja/guide/configuration.md`.
   A key the library reads also needs the setter and CLI steps listed under
   "Adding a config key" in CONTRIBUTING.md. [DD §10]
 - Test files that call `assert()` carry `#undef NDEBUG` (CI-checked). Claim

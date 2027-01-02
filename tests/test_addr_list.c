@@ -317,10 +317,10 @@ encode_capacity(void)
     size_t n = mqvpn_addr_list_encode(&l, r, N, buf, cap);
     assert(n == (size_t)N * 26 + 138 - 19); /* the IPv6 host went to a request */
     assert(split(buf, n, e, N + 18) == N + 17);
-    assert(ent_is(&e[0], r[0].id, 6, HOST6, 128));
+    assert(ent_is(&e[0], 0, 4, HOST4, 32)); /* LANs in the list: host first */
+    assert(ent_is(&e[1], r[0].id, 6, HOST6, 128));
     for (int i = 1; i < N; i++)
-        assert(ent_is(&e[i], r[i].id, 6, ZERO, 128));
-    assert(ent_is(&e[N], 0, 4, HOST4, 32));
+        assert(ent_is(&e[1 + i], r[i].id, 6, ZERO, 128));
     for (int i = 0; i < MQVPN_ADDR_LIST_MAX_LAN; i++)
         assert(ent_is(&e[N + 1 + i], 0, 4, l.lan[i].addr, 24));
 
@@ -330,6 +330,122 @@ encode_capacity(void)
     free(buf);
     free(e);
     free(r);
+}
+
+static mqvpn_addr_req_t
+req4(uint64_t id, uint8_t a, uint8_t b, uint8_t c, uint8_t d, uint8_t prefix)
+{
+    mqvpn_addr_req_t r = req(id, 4, (const uint8_t[4]){a, b, c, d});
+    r.prefix = prefix;
+    return r;
+}
+
+static int
+lan_is(const ent_t *e, uint64_t id, const mqvpn_lan_prefix_t *lan)
+{
+    return ent_is(e, id, 4, lan->addr, lan->prefix);
+}
+
+/* Encode and split; the number of entries. */
+static int
+encode_split(const mqvpn_addr_list_t *l, const mqvpn_addr_req_t *r, int n_reqs, ent_t *e,
+             int max)
+{
+    uint8_t buf[MQVPN_ADDR_LIST_PAYLOAD_MAX];
+    size_t n = mqvpn_addr_list_encode(l, r, n_reqs, buf, sizeof(buf));
+    assert(n > 0);
+    return split(buf, n, e, max);
+}
+
+/* A request naming a LAN gets that LAN under its ID (RFC 9484 §4.7.2). */
+static void
+encode_lan_request(void)
+{
+    mqvpn_addr_list_t l = list_v4();
+    ent_t e[8];
+    l.n_lan = 2;
+    l.lan[0] = (mqvpn_lan_prefix_t){{192, 168, 1, 0}, 24};
+    l.lan[1] = (mqvpn_lan_prefix_t){{172, 16, 0, 0}, 12};
+
+    const mqvpn_addr_req_t mixed[] = {
+        req4(1, 192, 168, 1, 0, 24), req4(2, 198, 51, 100, 0, 24),
+        req4(3, 192, 168, 1, 0, 25), req4(4, 10, 0, 0, 2, 32)};
+    assert(encode_split(&l, mixed, 4, e, 8) == 5);
+    assert(ent_is(&e[0], 4, 4, HOST4, 32));
+    assert(lan_is(&e[1], 1, &l.lan[0]));
+    assert(ent_is(&e[2], 2, 4, ZERO, 32));
+    assert(ent_is(&e[3], 3, 4, ZERO, 32));
+    assert(lan_is(&e[4], 0, &l.lan[1]));
+
+    const mqvpn_addr_req_t twice[] = {req4(1, 192, 168, 1, 0, 24),
+                                      req4(2, 192, 168, 1, 0, 24)};
+    assert(encode_split(&l, twice, 2, e, 8) == 4);
+    assert(ent_is(&e[0], 0, 4, HOST4, 32));
+    assert(lan_is(&e[1], 1, &l.lan[0]));
+    assert(ent_is(&e[2], 2, 4, ZERO, 32));
+    assert(lan_is(&e[3], 0, &l.lan[1]));
+
+    /* the all-zero address with length 0 names the LAN, with 32 the host */
+    l.n_lan = 1;
+    l.lan[0] = (mqvpn_lan_prefix_t){{0, 0, 0, 0}, 0};
+    for (int lan_first = 0; lan_first < 2; lan_first++) {
+        mqvpn_addr_req_t r[2];
+        r[!lan_first] = req4(1, 0, 0, 0, 0, 0);
+        r[lan_first] = req4(2, 0, 0, 0, 0, 32);
+        assert(encode_split(&l, r, 2, e, 8) == 2);
+        assert(ent_is(&e[0], 2, 4, HOST4, 32));
+        assert(ent_is(&e[1], 1, 4, ZERO, 0));
+    }
+}
+
+/* The client takes the first /32 for its own address, so the host leads. */
+static void
+encode_lan32_after_host(void)
+{
+    mqvpn_addr_list_t l = list_dual(), back;
+    ent_t e[8];
+    l.n_lan = 2;
+    l.lan[0] = (mqvpn_lan_prefix_t){{172, 16, 5, 9}, 32};
+    l.lan[1] = (mqvpn_lan_prefix_t){{192, 168, 1, 0}, 24};
+
+    const mqvpn_addr_req_t lan_host[] = {req4(1, 172, 16, 5, 9, 32),
+                                         req4(2, 0, 0, 0, 0, 32)};
+    const struct {
+        int n_reqs;
+        uint64_t host_id;
+        int n_entries;
+    } cases[] = {{0, 0, 4}, {2, 2, 4}, {1, 0, 4}};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint8_t buf[MQVPN_ADDR_LIST_PAYLOAD_MAX];
+        size_t n =
+            mqvpn_addr_list_encode(&l, lan_host, cases[i].n_reqs, buf, sizeof(buf));
+        assert(split(buf, n, e, 8) == cases[i].n_entries);
+        assert(ent_is(&e[0], cases[i].host_id, 4, HOST4, 32));
+        if (cases[i].n_reqs) assert(lan_is(&e[1], 1, &l.lan[0]));
+        assert(mqvpn_addr_list_decode(buf, n, &back) == 0);
+        assert(back.has_v4 && memcmp(back.v4, HOST4, 4) == 0);
+        assert(mqvpn_addr_list_equal(&l, &back));
+    }
+
+    /* every LAN asked for: the answer fits mqvpn_addr_request_answer's buffer */
+    l = list_max();
+    for (int i = 0; i < l.n_lan; i++)
+        l.lan[i] = (mqvpn_lan_prefix_t){{172, 16, 5, (uint8_t)i}, 32};
+    uint8_t ask[MQVPN_ADDR_LIST_MAX_LAN * 7], *out;
+    size_t n = 0, out_len;
+    for (int i = 0; i < l.n_lan; i++)
+        n += put4(ask + n, (uint8_t)(i + 1), 172, 16, 5, (uint8_t)i, 32);
+    assert(mqvpn_addr_request_answer(&l, ask, n, &out, &out_len, NULL) == 0);
+    assert(out_len == 138);
+    ent_t all[18];
+    assert(split(out, out_len, all, 18) == 18);
+    assert(ent_is(&all[0], 0, 4, HOST4, 32));
+    for (int i = 0; i < l.n_lan; i++)
+        assert(lan_is(&all[1 + i], (uint64_t)i + 1, &l.lan[i]));
+    assert(ent_is(&all[17], 0, 6, HOST6, 128));
+    assert(mqvpn_addr_list_decode(out, out_len, &back) == 0);
+    assert(mqvpn_addr_list_equal(&l, &back));
+    free(out);
 }
 
 static void
@@ -398,8 +514,8 @@ decode_rejects(void)
     size_t n;
 
     n = put4(buf, 0, 10, 0, 0, 2, 32);
-    n += put4(buf + n, 0, 10, 0, 0, 3, 32);
-    assert_rejected(buf, n); /* two IPv4 /32 */
+    n += put4(buf + n, 0, 10, 0, 0, 2, 32);
+    assert_rejected(buf, n); /* the same IPv4 /32 twice */
 
     n = put6(buf, 0, HOST6, 128);
     n += put6(buf + n, 0, host6b, 128);
@@ -422,6 +538,51 @@ decode_rejects(void)
     n = put4(buf, 0, 10, 0, 0, 2, 32);
     n += put4(buf + n, 0, 192, 168, 1, 0, 24);
     assert_rejected(buf, n - 1); /* truncated last entry */
+}
+
+/* The first /32 that is not a denial is the host, a later one a LAN. */
+static void
+decode_lan32(void)
+{
+    const mqvpn_lan_prefix_t lan32 = {{172, 16, 5, 9}, 32};
+    const mqvpn_lan_prefix_t lan24 = {{192, 168, 1, 0}, 24};
+    mqvpn_addr_list_t got;
+    uint8_t buf[64];
+    size_t n;
+
+    n = put4(buf, 0, 10, 0, 0, 2, 32);
+    n += put4(buf + n, 0, 172, 16, 5, 9, 32);
+    assert(mqvpn_addr_list_decode(buf, n, &got) == 0);
+    assert(got.has_v4 && memcmp(got.v4, HOST4, 4) == 0);
+    assert(got.n_lan == 1 && memcmp(&got.lan[0], &lan32, sizeof(lan32)) == 0);
+
+    n = put4(buf, 0, 192, 168, 1, 0, 24);
+    n += put4(buf + n, 0, 10, 0, 0, 2, 32);
+    n += put4(buf + n, 0, 172, 16, 5, 9, 32);
+    assert(mqvpn_addr_list_decode(buf, n, &got) == 0);
+    assert(got.has_v4 && memcmp(got.v4, HOST4, 4) == 0);
+    assert(got.n_lan == 2 && memcmp(&got.lan[0], &lan24, sizeof(lan24)) == 0);
+    assert(memcmp(&got.lan[1], &lan32, sizeof(lan32)) == 0);
+
+    n = put4(buf, 3, 0, 0, 0, 0, 32);
+    n += put4(buf + n, 0, 10, 0, 0, 2, 32);
+    n += put4(buf + n, 0, 172, 16, 5, 9, 32);
+    assert(mqvpn_addr_list_decode(buf, n, &got) == 0);
+    assert(got.has_v4 && memcmp(got.v4, HOST4, 4) == 0 && got.n_lan == 1);
+
+    n = put4(buf, 0, 10, 0, 0, 2, 32);
+    n += put4(buf + n, 0, 172, 16, 5, 9, 32);
+    n += put4(buf + n, 0, 10, 0, 0, 2, 32);
+    assert_rejected(buf, n); /* a LAN equal to the host */
+
+    n = put4(buf, 0, 192, 168, 1, 0, 24);
+    n += put4(buf + n, 0, 192, 168, 1, 0, 24);
+    assert_rejected(buf, n); /* the same /24 twice */
+
+    n = put4(buf, 0, 10, 0, 0, 2, 32);
+    n += put4(buf + n, 0, 172, 16, 5, 9, 32);
+    n += put4(buf + n, 0, 172, 16, 5, 9, 32);
+    assert_rejected(buf, n); /* the same /32 LAN twice */
 }
 
 static void
@@ -681,10 +842,13 @@ main(void)
     RUN(request_id_varint_widths);
     RUN(encode_v6_exact_match);
     RUN(encode_capacity);
+    RUN(encode_lan_request);
+    RUN(encode_lan32_after_host);
     RUN(decode_roundtrip);
     RUN(decode_any_order);
     RUN(decode_slash0);
     RUN(decode_rejects);
+    RUN(decode_lan32);
     RUN(decode_empty);
     RUN(equal_ignores_order_not_content);
     RUN(src_allowed);
