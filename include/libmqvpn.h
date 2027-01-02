@@ -641,8 +641,8 @@ MQVPN_API int mqvpn_config_add_user(mqvpn_config_t *cfg, const char *username,
 /* Like mqvpn_config_add_user, with an optional fixed tunnel IPv4 ("a.b.c.d") for the
  * user. ip == NULL keeps an existing user's address (a new user gets none). An invalid
  * address, 0.0.0.0, one already held by another user, an address for the name
- * "(global)" (the identity of global-key logins), or a name of 64 bytes or more
- * returns MQVPN_ERR_INVALID_ARG and changes nothing. */
+ * "(global)" (the identity of global-key logins), a name of 64 bytes or more, or a
+ * user that has routes returns MQVPN_ERR_INVALID_ARG and changes nothing. */
 MQVPN_API int mqvpn_config_add_user_ip(mqvpn_config_t *cfg, const char *username,
                                        const char *key, const char *ip);
 /* Gives a user a LAN prefix behind its client: "a.b.c.d/len", IPv4, length 0-32, no
@@ -1231,14 +1231,18 @@ MQVPN_API int mqvpn_server_add_user(mqvpn_server_t *server, const char *username
  * mqvpn_config_add_user_ip, and it must also be a client address of the server's pool
  * (else MQVPN_ERR_INVALID_ARG, nothing changed). ip == NULL on an existing user changes
  * only the key. When the user's address changes, its live sessions are closed so they
- * reconnect, and a session of another user holding the new address is closed too. */
+ * reconnect, and a session of another user holding the new address is closed too.
+ * A user that has routes (mqvpn_config_add_user_route) cannot change while the server
+ * runs: its name, or its key for another user, returns MQVPN_ERR_INVALID_STATE and
+ * changes nothing. */
 MQVPN_API int mqvpn_server_add_user_ip(mqvpn_server_t *server, const char *username,
                                        const char *key, const char *ip);
 
 /* Remove a user and close its sessions. A server that has held a credential
  * (a global key or a user) keeps requiring one: after the last user of a
  * server without a global key is removed, every client is refused until a
- * user is added again. */
+ * user is added again. A user that has routes is not removed
+ * (MQVPN_ERR_INVALID_STATE) and keeps its sessions. */
 MQVPN_API int mqvpn_server_remove_user(mqvpn_server_t *server, const char *username);
 
 /* Fill names[0..max-1] with current user names. Returns the count. */
