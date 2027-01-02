@@ -857,6 +857,11 @@ mock_cli_tunnel_closed(mqvpn_error_t reason, void *user_ctx)
  * deliberately silent for TLS, so this line is what an operator sees. */
 static int g_cli_tls_fail_log_count = 0;
 
+/* Lines of a client whose address list has LANs, and of a failed lane setup
+ * (the first needs the client's log level at INFO). */
+static int g_cli_lan_logs = 0;
+static int g_cli_lwip_fail_logs = 0;
+
 static void
 mock_cli_log(mqvpn_log_level_t level, const char *msg, void *user_ctx)
 {
@@ -864,6 +869,10 @@ mock_cli_log(mqvpn_log_level_t level, const char *msg, void *user_ctx)
     if (level == MQVPN_LOG_ERROR && msg &&
         strstr(msg, "TLS certificate verification failed"))
         g_cli_tls_fail_log_count++;
+    if (msg &&
+        strstr(msg, "this connection carries LAN prefixes; TCP is sent unterminated"))
+        g_cli_lan_logs++;
+    if (msg && strstr(msg, "lwIP ctx create failed")) g_cli_lwip_fail_logs++;
 }
 
 /* Packet relay helper: drain sockets and tick both engines */
@@ -965,6 +974,8 @@ loopback_setup(loopback_t *lb, void (*tweak)(mqvpn_config_t *cfg))
     g_cli_tunnel_closed_count = 0;
     g_cli_tunnel_closed_reason = MQVPN_OK;
     g_cli_tls_fail_log_count = 0;
+    g_cli_lan_logs = 0;
+    g_cli_lwip_fail_logs = 0;
     g_ev_n = 0;
     memset(&g_cli_tunnel_info, 0, sizeof(g_cli_tunnel_info));
 
@@ -4885,6 +4896,153 @@ TEST(addr_list_real_pair_dual)
     addr_list_real_pair(1);
 }
 
+/* ── Site users (UserRoutes) with a real client ── */
+
+static void
+cli_ka_log_info(mqvpn_config_t *cfg)
+{
+    cli_key_ka(cfg);
+    mqvpn_config_set_log_level(cfg, MQVPN_LOG_INFO);
+}
+
+static void
+cli_ka_hybrid_raw(mqvpn_config_t *cfg)
+{
+    cli_ka_log_info(cfg);
+    ASSERT_EQ(mqvpn_config_set_hybrid_enabled(cfg, 1), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_set_hybrid_tcp_mode(cfg, MQVPN_HYBRID_TCP_RAW), MQVPN_OK);
+}
+
+static void
+cli_ka_hybrid_stream(mqvpn_config_t *cfg)
+{
+    cli_ka_hybrid_raw(cfg);
+    ASSERT_EQ(mqvpn_config_set_hybrid_tcp_mode(cfg, MQVPN_HYBRID_TCP_STREAM), MQVPN_OK);
+}
+
+static void
+cli_kb_hybrid_stream(mqvpn_config_t *cfg)
+{
+    cli_ka_hybrid_stream(cfg);
+    cli_key_kb(cfg);
+}
+
+#ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
+#  define LANE_BUILD 1
+#else
+#  define LANE_BUILD 0
+#endif
+
+/* One login, with the answer to the client's ADDRESS_REQUEST received too. */
+static void
+site_pair(const routes_case_t *site, void (*cli_tweak)(mqvpn_config_t *),
+          const uint8_t host[4], int lan_logs, int lane)
+{
+    loopback_t lb;
+    g_routes_case = site;
+    g_svr_addr_request_logs = 0;
+    lb_connect(&lb, srv_routes_case, cli_tweak);
+    loopback_pump_until(&lb, done_addr_request_logged, 10000);
+    ASSERT_EQ(g_svr_addr_request_logs, 1);
+    loopback_pump_until(&lb, done_never, 100);
+    ASSERT_EQ(mqvpn_client_get_state(lb.cli), MQVPN_STATE_ESTABLISHED);
+    ASSERT_EQ(g_cli_tunnel_closed_count, 0);
+
+    int n_routes = 0;
+    while (site->routes[n_routes].name)
+        n_routes++;
+    mqvpn_addr_list_t l;
+    ASSERT_EQ(mqvpn_client_test_conn_addr_list(lb.cli, &l), 0);
+    ASSERT_EQ(l.n_lan, host[3] == 10 ? n_routes : 0);
+    ASSERT_EQ(l.has_v4, 1);
+    ASSERT_EQ(memcmp(l.v4, host, 4), 0);
+    ASSERT_EQ(memcmp(g_cli_tunnel_info.assigned_ip, host, 4), 0);
+    ASSERT_EQ(mqvpn_client_test_conn_has_lane(lb.cli), lane);
+    ASSERT_EQ(g_cli_lan_logs, lan_logs);
+    ASSERT_EQ(g_cli_lwip_fail_logs, 0);
+    loopback_teardown(&lb);
+}
+
+TEST(site_real_pair)
+{
+    static const routes_case_t two = {
+        .users = {{"tokyo", "ka", "10.0.0.10"}, {"bob", "kb", "10.0.0.20"}},
+        .routes = {TOKYO_LAN, {"tokyo", "172.16.5.9/32"}},
+    };
+    static const routes_case_t one32 = {
+        .users = {{"tokyo", "ka", "10.0.0.10"}},
+        .routes = {{"tokyo", "172.16.5.9/32"}},
+    };
+    const uint8_t tokyo[4] = {10, 0, 0, 10}, bob[4] = {10, 0, 0, 20};
+    site_pair(&two, cli_ka_hybrid_stream, tokyo, LANE_BUILD, 0);
+    site_pair(&one32, cli_ka_hybrid_stream, tokyo, LANE_BUILD, 0);
+    site_pair(&two, cli_ka_log_info, tokyo, 0, 0);
+    site_pair(&two, cli_ka_hybrid_raw, tokyo, 0, 0);
+    /* control: a normal user with the same client settings has its lane */
+    site_pair(&two, cli_kb_hybrid_stream, bob, 0, LANE_BUILD);
+}
+
+/* One packet to dst arrives at c, and one from c arrives at the server's TUN. */
+static void
+site_passes_both_ways(loopback_t *lb, fx_cli_t *c, fx_cli_t **cl, int n)
+{
+    uint8_t pkt[40];
+    const int up = g_tun_output_called, down = c->tun_out;
+    fx_inner_pkt(pkt, c->info.assigned_ip, (const uint8_t[]){8, 8, 8, 8});
+    ASSERT_EQ(mqvpn_client_on_tun_packet(c->cli, pkt, sizeof(pkt)), MQVPN_OK);
+    fx_inner_pkt(pkt, (const uint8_t[]){8, 8, 8, 8}, c->info.assigned_ip);
+    ASSERT_EQ(mqvpn_server_on_tun_packet(lb->svr, pkt, sizeof(pkt)), MQVPN_OK);
+    for (int i = 0; i < 400 && (g_tun_output_called == up || c->tun_out == down); i++)
+        fx_pump(lb, cl, n, NULL, NULL, 5);
+    ASSERT_EQ(g_tun_output_called, up + 1);
+    ASSERT_EQ(c->tun_out, down + 1);
+}
+
+/* A second login of a site user takes its address over; the other site and
+ * the late close of the old connection change nothing. */
+TEST(site_takeover)
+{
+    static const routes_case_t sites = {
+        .users = {{"tokyo", "ka", "10.0.0.10"}, OSAKA},
+        .routes = {TOKYO_LAN, {"osaka", "192.168.11.0/24"}},
+    };
+    loopback_t lb;
+    g_routes_case = &sites;
+    lb_connect(&lb, srv_routes_case, cli_key_ka);
+    fx_cli_t old = fx_lb_view(&lb), osaka, tokyo;
+    fx_cli_t *old_only[] = {&old}, *osaka_only[] = {&osaka};
+    fx_connect(&lb, &osaka, "ko", old_only, 1);
+    ASSERT_EQ(mqvpn_server_get_n_clients(lb.svr), 2);
+
+    /* tokyo logs in again while its old client is not pumped */
+    fx_connect(&lb, &tokyo, "ka", osaka_only, 1);
+    ASSERT_EQ(tokyo.info.assigned_ip[3], 10);
+    mqvpn_addr_list_t l;
+    ASSERT_EQ(mqvpn_client_test_conn_addr_list(tokyo.cli, &l), 0);
+    ASSERT_EQ(l.n_lan, 1);
+
+    for (int late = 0; late < 2; late++) {
+        ASSERT_EQ(ev_count('X'), late);
+        ASSERT_EQ(ev_count('C'), 3);
+        ASSERT_EQ(ev_count('D'), 1);
+        ASSERT_EQ(mqvpn_server_get_n_clients(lb.svr), 2);
+        ASSERT_EQ(mqvpn_server_test_pool_used(lb.svr, 10), 1);
+        ASSERT_EQ(mqvpn_server_test_pool_used(lb.svr, 11), 1);
+        fx_cli_t *live[] = {&tokyo, &osaka};
+        site_passes_both_ways(&lb, &tokyo, live, 2);
+        site_passes_both_ways(&lb, &osaka, live, 2);
+        if (late) break;
+
+        fx_cli_t *all[] = {&old, &tokyo, &osaka};
+        ev_want_t closed = {'X', 1};
+        fx_pump(&lb, all, 3, done_ev, &closed, 5000);
+    }
+
+    fx_cli_stop(&tokyo);
+    fx_cli_stop(&osaka);
+    loopback_teardown(&lb);
+}
+
 static void
 tweak_max_clients_1(mqvpn_config_t *cfg)
 {
@@ -5077,6 +5235,8 @@ main(void)
     run_user_routes_accepted_configs();
     run_site_user_is_reserved_at_runtime();
     run_site_key_compared_as_stored();
+    run_site_real_pair();
+    run_site_takeover();
 
     /* max_clients config boundary */
     run_server_max_clients_config();

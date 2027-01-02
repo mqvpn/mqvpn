@@ -29,6 +29,8 @@
  * on the wire: what a stream that declares mqvpn-addr-list gets, that a
  * stream without it gets the bytes it always got, ADDRESS_REQUEST and its
  * answer, and that a malformed capsule ends its stream, not the connection.
+ * Last, on servers with UserRoutes, what a site user gets and when it is
+ * refused.
  *
  * No root or TUN device: two loopback UDP sockets only.
  */
@@ -37,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <dirent.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -227,7 +230,8 @@ typedef struct {
     int dedup;
     int reorder;
     int auth;
-    int addr_list; /* 0 none, 1 "1", 2 twice ("1", "1"), 3 "2", 4 twice ("1", "2") */
+    const char *key; /* Bearer token, NULL = no header unless auth is set */
+    int addr_list;   /* 0 none, 1 "1", 2 twice ("1", "1"), 3 "2", 4 twice ("1", "2") */
 } cli_opts_t;
 
 #define HDR(n, v)                                                            \
@@ -284,6 +288,11 @@ cli_send_connect_ip(xqc_h3_request_t *req, int svr_port, const cli_opts_t *o)
     }
     if (o->reorder) hdrs[n_hdrs++] = HDR(MQVPN_REORDER_HDR_NAME, MQVPN_REORDER_HDR_VALUE);
     if (o->auth) hdrs[n_hdrs++] = HDR("authorization", "Bearer test");
+    char bearer[32];
+    if (o->key) {
+        snprintf(bearer, sizeof(bearer), "Bearer %s", o->key);
+        hdrs[n_hdrs++] = HDR("authorization", bearer);
+    }
     static const char *const addr_list[5][2] = {
         {NULL, NULL}, {"1", NULL}, {"1", "1"}, {"2", NULL}, {"1", "2"}};
     for (int i = 0; i < 2 && addr_list[o->addr_list][i]; i++)
@@ -664,6 +673,7 @@ static int g_overflow_logs;   /* "server capsule buffer overflow" lines seen */
 static int g_end_stream_logs; /* "ending the tunnel stream" lines seen */
 static int g_answer_err_logs; /* "send ADDRESS_ASSIGN (answer)" lines seen */
 static int g_flush_err_logs;  /* "send queued capsules" lines seen */
+static int g_undeclared_logs; /* refusals of a site client without the header */
 
 static void
 svr_log_capture(mqvpn_log_level_t level, const char *msg, void *user_ctx)
@@ -673,6 +683,9 @@ svr_log_capture(mqvpn_log_level_t level, const char *msg, void *user_ctx)
     g_end_stream_logs += strstr(msg, "ending the tunnel stream: ") != NULL;
     g_answer_err_logs += strstr(msg, "send ADDRESS_ASSIGN (answer): ") != NULL;
     g_flush_err_logs += strstr(msg, "send queued capsules: ") != NULL;
+    g_undeclared_logs +=
+        strcmp(msg, "refusing user tokyo: it has UserRoutes and the client did not "
+                    "declare mqvpn-addr-list (client too old?)") == 0;
     if (strstr(msg, "server capsule buffer overflow, closing connection"))
         g_overflow_logs++;
     /* xquic's per-stream and per-connection reports, and its line for every
@@ -682,11 +695,12 @@ svr_log_capture(mqvpn_log_level_t level, const char *msg, void *user_ctx)
         fprintf(stderr, "[server] %s\n", msg);
 }
 
-/* A started server on svr_fd, without a PSK (so no auth token is needed).
- * full: also an IPv6 pool, reorder and dedup on, and its log captured. */
+/* A started server on svr_fd, without a PSK (so no auth token is needed
+ * unless users adds some; it may be NULL). full: also an IPv6 pool, reorder
+ * and dedup on, and its log captured. */
 static mqvpn_server_t *
-svr_start(int svr_fd, const struct sockaddr_in *svr_addr, int full, scope_rec_t *rec,
-          void **tctx)
+svr_start(int svr_fd, const struct sockaddr_in *svr_addr, int full,
+          void (*users)(mqvpn_config_t *cfg), scope_rec_t *rec, void **tctx)
 {
     mqvpn_config_t *cfg = mqvpn_config_new();
     mqvpn_config_set_listen(cfg, "127.0.0.1", ntohs(svr_addr->sin_port));
@@ -701,6 +715,7 @@ svr_start(int svr_fd, const struct sockaddr_in *svr_addr, int full, scope_rec_t 
         mqvpn_config_set_reorder_enabled(cfg, MQVPN_REORDER_ON);
         mqvpn_config_set_redundant_dedup(cfg, 1);
     }
+    if (users) users(cfg);
 
     mqvpn_server_callbacks_t cbs = MQVPN_SERVER_CALLBACKS_INIT;
     cbs.tun_output = svr_tun_output;
@@ -1676,7 +1691,7 @@ addr_list_phases(void)
 
     static scope_rec_t rec;
     void *tctx = NULL;
-    mqvpn_server_t *svr = svr_start(svr_fd, &svr_addr, 1, &rec, &tctx);
+    mqvpn_server_t *svr = svr_start(svr_fd, &svr_addr, 1, NULL, &rec, &tctx);
     if (!svr) return 1;
 
     g_handshake_finished = 0;
@@ -1737,6 +1752,321 @@ addr_list_phases(void)
     return rc;
 }
 
+/* ─── site users (UserRoutes) ─── */
+
+/* Responses the server handed to xquic (linked with --wrap): a 403 whose
+ * connection is closed in the same callback does not reach the client. */
+static int g_svr_200s, g_svr_403s;
+
+ssize_t __real_xqc_h3_request_send_headers(xqc_h3_request_t *h3_request,
+                                           xqc_http_headers_t *headers, uint8_t fin);
+ssize_t __wrap_xqc_h3_request_send_headers(xqc_h3_request_t *h3_request,
+                                           xqc_http_headers_t *headers, uint8_t fin);
+
+ssize_t
+__wrap_xqc_h3_request_send_headers(xqc_h3_request_t *h3_request,
+                                   xqc_http_headers_t *headers, uint8_t fin)
+{
+    const xqc_http_header_t *h = &headers->headers[0];
+    if (h->name.iov_len == 7 && memcmp(h->name.iov_base, ":status", 7) == 0) {
+        g_svr_200s += memcmp(h->value.iov_base, "200", 3) == 0;
+        g_svr_403s += memcmp(h->value.iov_base, "403", 3) == 0;
+    }
+    return __real_xqc_h3_request_send_headers(h3_request, headers, fin);
+}
+
+static const mqvpn_lan_prefix_t TOKYO_LAN32 = {{172, 16, 5, 9}, 32};
+static const mqvpn_lan_prefix_t TOKYO_LAN24 = {{192, 168, 10, 0}, 24};
+enum { TOKYO_OFF = 10 };
+
+/* tokyo and osaka are site users, bob is a normal one. */
+static void
+site_users(mqvpn_config_t *cfg)
+{
+    if (mqvpn_config_add_user_ip(cfg, "tokyo", "kt", "10.0.0.10") != MQVPN_OK ||
+        mqvpn_config_add_user_ip(cfg, "osaka", "ko", "10.0.0.11") != MQVPN_OK ||
+        mqvpn_config_add_user(cfg, "bob", "kb") != MQVPN_OK ||
+        mqvpn_config_add_user_route(cfg, "tokyo", "172.16.5.9/32") != MQVPN_OK ||
+        mqvpn_config_add_user_route(cfg, "tokyo", "192.168.10.0/24") != MQVPN_OK ||
+        mqvpn_config_add_user_route(cfg, "osaka", "0.0.0.0/0") != MQVPN_OK)
+        abort();
+}
+
+static void
+site_users_max1(mqvpn_config_t *cfg)
+{
+    site_users(cfg);
+    if (mqvpn_config_set_max_clients(cfg, 1) != MQVPN_OK) abort();
+}
+
+/* A connection of its own with one request on it. */
+typedef struct {
+    env_t e; /* the server's, with this connection's cid */
+    xqc_cid_t cid;
+    int conn_closed;
+    cli_req_ctx_t ctx;
+    xqc_h3_request_t *req;
+} site_cli_t;
+
+/* Connect and send one CONNECT-IP; waits for its response or its end. */
+static int
+site_login(const env_t *e, site_cli_t *c, const char *key, int addr_list)
+{
+    const struct sockaddr_in svr_addr = {.sin_family = AF_INET,
+                                         .sin_port = htons((uint16_t)e->port),
+                                         .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    memset(c, 0, sizeof(*c));
+    c->e = *e;
+    c->e.cid = &c->cid;
+    c->ctx.status = -1;
+    g_handshake_finished = 0;
+    if (cli_connect(&svr_addr, &c->conn_closed, &c->cid) != 0) return -1;
+    WAIT(e, g_handshake_finished);
+    if (!g_handshake_finished) return -1;
+    c->req = xqc_h3_request_create(g_cli_engine, &c->cid, NULL, &c->ctx);
+    const cli_opts_t o = {.key = key, .addr_list = addr_list};
+    if (!c->req || cli_send_connect_ip(c->req, e->port, &o) != 0) return -1;
+    WAIT(e, c->ctx.status != -1 || c->ctx.closed || c->conn_closed);
+    return 0;
+}
+
+/* End the client; its connection closes before the next step. */
+static void
+site_logout(site_cli_t *c)
+{
+    if (!c->conn_closed) xqc_h3_conn_close(g_cli_engine, &c->cid);
+    WAIT(&c->e, c->conn_closed);
+    settle(&c->e);
+    free(c->ctx.body);
+    c->ctx.body = NULL;
+}
+
+/* Logged in, with tokyo's fixed address and its whole list in one capsule. */
+static int
+tokyo_full_list(site_cli_t *c)
+{
+    cap_t caps[8];
+    mqvpn_addr_list_t l;
+    return c->ctx.status == 200 && wait_caps(&c->e, &c->ctx, 2, caps, 8) == 2 &&
+           hdr_count(&c->ctx, "mqvpn-addr-list: 1", 0) == 1 &&
+           caps[0].type == XQC_H3_CAPSULE_ADDRESS_ASSIGN &&
+           caps[1].type == XQC_H3_CAPSULE_ROUTE_ADVERTISEMENT &&
+           mqvpn_addr_list_decode(caps[0].payload, caps[0].len, &l) == 0 && l.has_v4 &&
+           memcmp(l.v4, (const uint8_t[]){10, 0, 0, TOKYO_OFF}, 4) == 0 && l.has_v6 &&
+           memcmp(l.v6, g_last_assigned_ip6, 16) == 0 && l.n_lan == 2 &&
+           memcmp(&l.lan[0], &TOKYO_LAN32, sizeof(TOKYO_LAN32)) == 0 &&
+           memcmp(&l.lan[1], &TOKYO_LAN24, sizeof(TOKYO_LAN24)) == 0;
+}
+
+static int
+site_declared_gets_full_list(const env_t *e)
+{
+    static site_cli_t c;
+    cap_t caps[8];
+    uint8_t req[14], want[64];
+    int rc = check(site_login(e, &c, "kt", 1) == 0 && tokyo_full_list(&c),
+                   "one ADDRESS_ASSIGN: the fixed address and both LANs");
+    if (rc) return rc;
+
+    const uint8_t host[4] = {10, 0, 0, TOKYO_OFF};
+    size_t nr = put_ent(req, 1, 4, TOKYO_LAN32.addr, 32);
+    nr += put_ent(req + nr, 2, 4, host, 32);
+    rc |= check(
+        cli_send_cap(&c.e, &c.ctx, c.req, XQC_H3_CAPSULE_ADDRESS_REQUEST, req, nr) == 0,
+        "ADDRESS_REQUEST {1: the /32 LAN, 2: the host} sent");
+    size_t nw = put_ent(want, 2, 4, host, 32);
+    nw += put_ent(want + nw, 1, 4, TOKYO_LAN32.addr, 32);
+    nw += put_ent(want + nw, 0, 6, g_last_assigned_ip6, 128);
+    nw += put_ent(want + nw, 0, 4, TOKYO_LAN24.addr, 24);
+    rc |= check(wait_caps(&c.e, &c.ctx, 3, caps, 8) == 3 &&
+                    cap_is(&caps[2], XQC_H3_CAPSULE_ADDRESS_ASSIGN, want, nw),
+                "answer: the host first, the LAN asked for, the other LAN with ID 0");
+    site_logout(&c);
+
+    mqvpn_addr_list_t l;
+    rc |= check(site_login(e, &c, "ko", 1) == 0 && c.ctx.status == 200 &&
+                    wait_caps(&c.e, &c.ctx, 2, caps, 8) == 2 &&
+                    mqvpn_addr_list_decode(caps[0].payload, caps[0].len, &l) == 0 &&
+                    l.has_v4 && l.v4[3] == 11 && l.n_lan == 1 && l.lan[0].prefix == 0 &&
+                    memcmp(l.lan[0].addr, ZERO16, 4) == 0,
+                "a /0 row arrives as a LAN of length 0");
+    site_logout(&c);
+    return rc;
+}
+
+/* tokyo without a valid declaration: the server answers 403 and closes the
+ * connection, with no 200, no capsule and no session of its own. */
+static int
+undeclared_refused(const env_t *e, int addr_list, const char *what)
+{
+    static site_cli_t c;
+    const int logs = g_undeclared_logs, connected = g_client_connected_calls;
+    const int n = mqvpn_server_get_n_clients(e->svr);
+    const int s200 = g_svr_200s, s403 = g_svr_403s;
+    int ok = site_login(e, &c, "kt", addr_list) == 0;
+    WAIT(e, c.conn_closed);
+    settle(e);
+    ok = ok && g_svr_403s == s403 + 1 && g_svr_200s == s200 && c.ctx.status != 200 &&
+         c.conn_closed && c.ctx.body_len == 0 && g_undeclared_logs == logs + 1 &&
+         g_client_connected_calls == connected && mqvpn_server_get_n_clients(e->svr) == n;
+    site_logout(&c);
+    return check(ok, what);
+}
+
+static int
+site_undeclared_refused(const env_t *e)
+{
+    int rc = undeclared_refused(e, 0, "no header: 403, closed, nothing else");
+    rc |= undeclared_refused(e, 3, "value 2: 403, closed, nothing else");
+    rc |= undeclared_refused(e, 2, "header twice: 403, closed, nothing else");
+
+    static site_cli_t bob;
+    cap_t caps[8];
+    rc |= check(site_login(e, &bob, "kb", 0) == 0 && bob.ctx.status == 200 &&
+                    wait_caps(&bob.e, &bob.ctx, 4, caps, 8) == 4 &&
+                    hdr_count(&bob.ctx, MQVPN_ADDR_LIST_HDR_NAME, 1) == 0 &&
+                    legacy_body_ok(&bob.ctx, 1),
+                "a normal user without the header: 200 and the legacy capsules");
+    site_logout(&bob);
+    return rc;
+}
+
+static int
+site_undeclared_keeps_live_session(const env_t *e)
+{
+    static site_cli_t live;
+    const int disconnected = g_client_disconnected_calls;
+    int rc = check(site_login(e, &live, "kt", 1) == 0 && tokyo_full_list(&live),
+                   "a declared client is up, MaxClients = 1");
+    rc |= undeclared_refused(e, 0, "a second login without the header: 403, closed");
+    rc |= check(!live.conn_closed && !live.ctx.closed &&
+                    g_client_disconnected_calls == disconnected &&
+                    mqvpn_server_get_n_clients(e->svr) == 1,
+                "the live session is untouched");
+
+    uint8_t pkt[40] = {0x45, [3] = 40, [8] = 64, 17, [12] = 8, 8,
+                       8,    8,        10,       0,  0,        TOKYO_OFF};
+    const int got = g_cli_dgrams;
+    rc |= check(mqvpn_server_on_tun_packet(e->svr, pkt, sizeof(pkt)) == MQVPN_OK,
+                "a packet to its address is taken");
+    WAIT(e, g_cli_dgrams > got);
+    rc |= check(g_cli_dgrams == got + 1, "and arrives");
+    site_logout(&live);
+    return rc;
+}
+
+static int
+open_fds(void)
+{
+    DIR *d = opendir("/proc/self/fd");
+    int n = 0;
+    if (!d) abort();
+    while (readdir(d))
+        n++;
+    closedir(d);
+    return n;
+}
+
+typedef struct {
+    int n_clients, fds;
+    int used[256];
+} site_state_t;
+
+static site_state_t
+site_state(const env_t *e)
+{
+    site_state_t st = {.n_clients = mqvpn_server_get_n_clients(e->svr),
+                       .fds = open_fds()};
+    for (uint32_t off = 0; off < 256; off++)
+        st.used[off] = mqvpn_server_test_pool_used(e->svr, off);
+    return st;
+}
+
+/* tokyo's login cannot complete: everything is as before it, and the next one
+ * after the cause is gone succeeds. other: the normal client that fills the
+ * server, NULL = capsules cannot be sent. */
+static int
+failed_establishment(const env_t *e, site_cli_t *other)
+{
+    static site_cli_t c;
+    settle(e);
+    const site_state_t before = site_state(e);
+    const int connected = g_client_connected_calls, s403 = g_svr_403s;
+    if (!other) mqvpn_server_test_cap_send_fail(e->svr, 1);
+    int ok = site_login(e, &c, "kt", 1) == 0;
+    WAIT(e, c.conn_closed);
+    ok = ok && c.conn_closed && g_svr_403s == s403 + (other != NULL) &&
+         c.ctx.body_len == 0;
+    mqvpn_server_test_cap_send_fail(e->svr, 0);
+    site_logout(&c);
+    const site_state_t after = site_state(e);
+    int rc = check(ok && g_client_connected_calls == connected,
+                   "the login fails and its connection closes");
+    rc |=
+        check(before.used[TOKYO_OFF] == 0 && memcmp(&before, &after, sizeof(after)) == 0,
+              "sessions, pool and open fds are as before");
+
+    if (other) site_logout(other);
+    rc |= check(site_login(e, &c, "kt", 1) == 0 && tokyo_full_list(&c) &&
+                    mqvpn_server_test_pool_used(e->svr, TOKYO_OFF) == 1,
+                "the next login gets the fixed address and the full list");
+    site_logout(&c);
+    return rc;
+}
+
+static int
+site_failed_establishment_rolls_back(const env_t *e)
+{
+    return failed_establishment(e, NULL);
+}
+
+static int
+site_failed_establishment_rolls_back_full(const env_t *e)
+{
+    static site_cli_t bob;
+    if (check(site_login(e, &bob, "kb", 1) == 0 && bob.ctx.status == 200,
+              "a normal client fills the server"))
+        return 1;
+    return failed_establishment(e, &bob);
+}
+
+/* A server with these users and a fresh client engine. */
+static int
+site_phases(void (*users)(mqvpn_config_t *cfg), int max1)
+{
+    int rc = 0;
+    struct sockaddr_in svr_addr, cli_addr;
+    int svr_fd = make_udp_loopback(&svr_addr);
+    int cli_fd = make_udp_loopback(&cli_addr);
+    if (svr_fd < 0 || cli_fd < 0) {
+        printf("FAIL: socket setup\n");
+        return 1;
+    }
+    g_cli_fd = cli_fd;
+    scope_rec_t rec;
+    void *tctx = NULL;
+    mqvpn_server_t *svr = svr_start(svr_fd, &svr_addr, 1, users, &rec, &tctx);
+    if (!svr || cli_engine_new() != 0) return 1;
+
+    const env_t env = {svr, tctx, svr_fd, &cli_addr, cli_fd, ntohs(svr_addr.sin_port),
+                       NULL};
+    const env_t *e = &env;
+    if (!max1) {
+        RUN_PHASE(e, site_declared_gets_full_list);
+        RUN_PHASE(e, site_undeclared_refused);
+        RUN_PHASE(e, site_failed_establishment_rolls_back);
+    } else {
+        RUN_PHASE(e, site_undeclared_keeps_live_session);
+        RUN_PHASE(e, site_failed_establishment_rolls_back_full);
+    }
+
+    xqc_engine_destroy(g_cli_engine);
+    mqvpn_server_destroy(svr);
+    close(cli_fd);
+    close(svr_fd);
+    return rc;
+}
+
 int
 main(void)
 {
@@ -1760,7 +2090,7 @@ main(void)
      * recorder, which forwards to the bind. */
     static scope_rec_t g_rec;
     void *svr_tctx = NULL;
-    mqvpn_server_t *svr = svr_start(svr_fd, &svr_addr, 0, &g_rec, &svr_tctx);
+    mqvpn_server_t *svr = svr_start(svr_fd, &svr_addr, 0, NULL, &g_rec, &svr_tctx);
     if (!svr) return 1;
 
     /* 3. Raw xquic H3 client (full QUIC+TLS+H3 handshake). */
@@ -2181,6 +2511,10 @@ main(void)
 
     /* 14. The address list procedure, on a server with an IPv6 pool. */
     if (rc == 0) rc |= addr_list_phases();
+
+    /* 15. Site users, on servers with UserRoutes. */
+    if (rc == 0) rc |= site_phases(site_users, 0);
+    if (rc == 0) rc |= site_phases(site_users_max1, 1);
 
     printf(rc == 0 ? "test_server_double_connectip: PASS\n"
                    : "test_server_double_connectip: FAIL\n");

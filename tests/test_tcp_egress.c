@@ -84,6 +84,19 @@ test_now_us(void)
     return (uint64_t)tv.tv_sec * 1000000ull + (uint64_t)tv.tv_usec;
 }
 
+/* SOCK_STREAM sockets made in this process (linked with --wrap=socket). */
+static int g_stream_sockets = 0;
+
+int __real_socket(int domain, int type, int protocol);
+int __wrap_socket(int domain, int type, int protocol);
+
+int
+__wrap_socket(int domain, int type, int protocol)
+{
+    if ((type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) == SOCK_STREAM) g_stream_sockets++;
+    return __real_socket(domain, type, protocol);
+}
+
 /* Inner-IP packets the server forwarded out of the tunnel. */
 static int g_tun_output_count = 0;
 
@@ -333,6 +346,9 @@ probe_open_request_with_body(probe_conn_t *p)
     return 0;
 }
 
+/* When set, probe_open_connect_ip declares mqvpn-addr-list. */
+static int g_probe_addr_list;
+
 /* Genuine CONNECT-IP request (same header set mqvpn_client sends, minus
  * optional auth/reorder). fin=0 — this stream IS the tunnel. */
 static int
@@ -343,7 +359,7 @@ probe_open_connect_ip(probe_conn_t *p)
     if (!req) return -1;
 
     char bearer[96];
-    xqc_http_header_t hdrs[7] = {
+    xqc_http_header_t hdrs[8] = {
         {.name = {.iov_base = ":method", .iov_len = 7},
          .value = {.iov_base = "CONNECT", .iov_len = 7},
          .flags = 0},
@@ -363,7 +379,7 @@ probe_open_connect_ip(probe_conn_t *p)
          .value = {.iov_base = "?1", .iov_len = 2},
          .flags = 0},
     };
-    xqc_http_headers_t headers = {.headers = hdrs, .count = 6, .capacity = 7};
+    xqc_http_headers_t headers = {.headers = hdrs, .count = 6, .capacity = 8};
     if (g_probe_auth) { /* as in probe_open_request */
         snprintf(bearer, sizeof(bearer), "Bearer %s", g_probe_auth);
         hdrs[6] =
@@ -372,6 +388,11 @@ probe_open_connect_ip(probe_conn_t *p)
                                 .flags = 0};
         headers.count = 7;
     }
+    if (g_probe_addr_list)
+        hdrs[headers.count++] =
+            (xqc_http_header_t){.name = {.iov_base = "mqvpn-addr-list", .iov_len = 15},
+                                .value = {.iov_base = "1", .iov_len = 1},
+                                .flags = 0};
 
     if (xqc_h3_request_send_headers(req, &headers, 0) < 0) return -1;
     p->masque_stream_id = xqc_h3_stream_id(req);
@@ -2857,6 +2878,179 @@ TEST(mqvpn_tcp_remove_user_with_its_tunnel_ends_both)
     tcp_sink_close(&sa);
 }
 
+/* Allow hole, the site user tokyo (UserRoutes) and the normal user bob. */
+static void
+harness_cfg_allow_127_site_bob(mqvpn_config_t *cfg)
+{
+    harness_cfg_allow_127(cfg);
+    harness_cfg_log_info(cfg);
+    if (mqvpn_config_add_user_ip(cfg, "tokyo", "tokyo-test-key", "10.0.0.10") !=
+            MQVPN_OK ||
+        mqvpn_config_add_user_route(cfg, "tokyo", "192.168.10.0/24") != MQVPN_OK ||
+        mqvpn_config_add_user(cfg, "bob", "bob-test-key") != MQVPN_OK) {
+        printf("FAIL\n    the site configuration was rejected\n");
+        exit(1);
+    }
+}
+
+static void
+harness_cfg_site_hybrid_disabled(mqvpn_config_t *cfg)
+{
+    harness_cfg_allow_127_site_bob(cfg);
+    harness_cfg_hybrid_disabled(cfg);
+}
+
+static int
+harness_active_egress_fds(const harness_t *h)
+{
+    int n = 0;
+    for (int i = 0; i < HARNESS_MAX_EGRESS_FDS; i++)
+        n += h->egress_fds[i].active;
+    return n;
+}
+
+static int64_t
+harness_flows_total(harness_t *h)
+{
+    mqvpn_stats_t st;
+    memset(&st, 0, sizeof(st));
+    ASSERT_EQ(mqvpn_server_get_stats(h->svr, &st), MQVPN_OK);
+    return (int64_t)st.tcp_flows_total;
+}
+
+/* A started harness whose connection is up; its log is captured. */
+static void
+site_harness_start(harness_t *h)
+{
+    memset(&g_log, 0, sizeof(g_log));
+    g_log.on = 1;
+    ASSERT_EQ(
+        harness_start(h, "mqvpn-tcp", 9, /*auto_open=*/0, harness_cfg_allow_127_site_bob),
+        0);
+    harness_pump(h, &h->probe.handshake_done, 10000);
+    ASSERT_EQ(h->probe.handshake_done, 1);
+}
+
+static void
+site_harness_stop(harness_t *h)
+{
+    harness_stop(h);
+    g_log.on = 0;
+}
+
+static void
+open_tunnel_as(harness_t *h, const char *key)
+{
+    g_probe_auth = key;
+    g_probe_addr_list = 1;
+    ASSERT_EQ(probe_open_connect_ip(&h->probe), 0);
+    g_probe_addr_list = 0;
+    g_probe_auth = NULL;
+    harness_pump(h, &h->probe.tunnel_ready, 10000);
+    ASSERT_EQ(h->probe.tunnel_ready, 1);
+    ASSERT_STREQ(h->probe.status, "200");
+}
+
+/* One connect-tcp request to the sink with this key, pumped until its
+ * response. *r must live as long as the harness. */
+static void
+tcp_request_as(harness_t *h, probe_req_t *r, const char *key, tcp_sink_t *sink)
+{
+    g_stream_sockets = 0;
+    g_probe_auth = key;
+    ASSERT_EQ(probe_open_tcp_request(h, r, (uint16_t)sink->port), 0);
+    g_probe_auth = NULL;
+    for (int i = 0; i < 500 && !r->status[0]; i++)
+        bp_pump(h, sink, 20);
+}
+
+/* The site user's request is refused before anything is opened for it. */
+static void
+site_request_refused(harness_t *h, probe_req_t *r, tcp_sink_t *sink)
+{
+    const int fds = harness_active_egress_fds(h), conn = sink->conn_fd;
+    const int64_t flows = harness_flows_total(h);
+    g_log.len = 0;
+    g_log.buf[0] = '\0';
+    tcp_request_as(h, r, "tokyo-test-key", sink);
+    ASSERT_STREQ(r->status, "403");
+    ASSERT_EQ(g_stream_sockets, 0);
+    bp_pump(h, sink, 100); /* a connection to the sink would show */
+    ASSERT_EQ(sink->conn_fd, conn);
+    ASSERT_EQ(harness_active_egress_fds(h), fds);
+    ASSERT_EQ(harness_flows_total(h), flows);
+    const char *line = "connect-tcp: refused for user tokyo: it has UserRoutes\n";
+    const char *at = strstr(g_log.buf, line);
+    ASSERT_EQ(at != NULL, 1);
+    ASSERT_EQ(strstr(at + 1, line) == NULL, 1);
+    ASSERT_EQ(strstr(g_log.buf, "egress ACL") == NULL, 1);
+}
+
+TEST(site_user_gets_403)
+{
+    tcp_sink_t sink;
+    ASSERT_EQ(tcp_sink_open(&sink, /*echo=*/1), 0);
+    harness_t h;
+    site_harness_start(&h);
+
+    probe_req_t before, after, bob;
+    site_request_refused(&h, &before, &sink);
+    open_tunnel_as(&h, "tokyo-test-key");
+    site_request_refused(&h, &after, &sink);
+    ASSERT_EQ(sink.conn_fd, -1);
+    ASSERT_EQ(harness_active_egress_fds(&h), 0);
+    ASSERT_EQ(harness_flows_total(&h), 0);
+    ASSERT_EQ(mqvpn_server_get_n_clients(h.svr), 1);
+    ASSERT_EQ(h.probe.request_closed, 0);
+
+    /* control: the same sink is open to a normal user */
+    tcp_request_as(&h, &bob, "bob-test-key", &sink);
+    ASSERT_STREQ(bob.status, "200");
+    ASSERT_EQ(g_stream_sockets, 1);
+    ASSERT_EQ(harness_flows_total(&h), 1);
+
+    site_harness_stop(&h);
+    tcp_sink_close(&sink);
+}
+
+/* The user of the request decides, not the one of the connection's tunnel. */
+TEST(tcp_auth_is_per_request)
+{
+    tcp_sink_t sink;
+    ASSERT_EQ(tcp_sink_open(&sink, /*echo=*/1), 0);
+    harness_t h;
+    probe_req_t bob, tokyo;
+
+    site_harness_start(&h);
+    open_tunnel_as(&h, "tokyo-test-key");
+    tcp_request_as(&h, &bob, "bob-test-key", &sink);
+    ASSERT_STREQ(bob.status, "200");
+    site_request_refused(&h, &tokyo, &sink);
+    site_harness_stop(&h);
+
+    site_harness_start(&h);
+    open_tunnel_as(&h, "bob-test-key");
+    site_request_refused(&h, &tokyo, &sink);
+    site_harness_stop(&h);
+    tcp_sink_close(&sink);
+}
+
+TEST(site_user_hybrid_off_gets_501)
+{
+    char status[16] = {0};
+    memset(&g_log, 0, sizeof(g_log));
+    g_log.on = 1;
+    g_probe_auth = "tokyo-test-key";
+    int rc = run_dispatch_probe_with_path(
+        "mqvpn-tcp", 9, "/.well-known/mqvpn/tcp/127.0.0.1/80/",
+        harness_cfg_site_hybrid_disabled, status, sizeof(status));
+    g_probe_auth = NULL;
+    g_log.on = 0;
+    ASSERT_EQ(rc, 0);
+    ASSERT_STREQ(status, "501");
+    ASSERT_EQ(strstr(g_log.buf, "connect-tcp:") == NULL, 1);
+}
+
 /* Logins with the global PSK are also named "(global)": removing a user of
  * that name ends that user's flow, not the global PSK's tunnel or flow on
  * the same connection. */
@@ -4267,6 +4461,9 @@ main(void)
     run_mqvpn_tcp_echo_roundtrip();
     run_mqvpn_tcp_remove_user_closes_its_flows();
     run_mqvpn_tcp_remove_user_with_its_tunnel_ends_both();
+    run_site_user_gets_403();
+    run_tcp_auth_is_per_request();
+    run_site_user_hybrid_off_gets_501();
     run_mqvpn_tcp_remove_user_named_global_keeps_global_psk_logins();
     run_mqvpn_tcp_uplink_relay_stops_at_budget();
     run_mqvpn_tcp_egress_eof_becomes_h3_fin();

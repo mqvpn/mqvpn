@@ -854,6 +854,12 @@ svr_tcp_egress_on_request(mqvpn_server_t *server, void *stream,
         return svr_tcp_egress_respond(h3_request, 403, 1);
     }
 
+    /* A site's TCP is routed through the tunnel, never terminated here. */
+    if (svr_user_has_routes(server, username, named)) {
+        TLOG_I(server, "connect-tcp: refused for user %s: it has UserRoutes", username);
+        return svr_tcp_egress_respond(h3_request, 403, 1);
+    }
+
     /* The egress ACL applies even on an open server. */
     char target_host[INET6_ADDRSTRLEN];
     uint16_t target_port;

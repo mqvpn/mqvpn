@@ -85,6 +85,8 @@ struct svr_conn_s {
     int tunnel_established;
     /* the tunnel's request declared mqvpn-addr-list (addr_list.h) */
     int addr_list_agreed;
+    /* the tunnel belongs to a user with UserRoutes; implies addr_list_agreed */
+    int site_user;
     svr_stream_t *tunnel_stream; /* carried the 200; read by the test hooks only */
     uint64_t dgram_lost_cnt;
     uint64_t dgram_acked_cnt;
@@ -792,6 +794,7 @@ svr_session_release(mqvpn_server_t *s, svr_conn_t *conn)
     conn->dedup_dropped_cnt = 0;
     conn->dedup_too_old_cnt = 0;
     conn->addr_list_agreed = 0;
+    conn->site_user = 0;
     conn->tunnel_stream = NULL;
 
     if (!conn->assigned_ip.s_addr) return;
@@ -1120,7 +1123,8 @@ svr_end_tunnel_stream(mqvpn_server_t *s, svr_stream_t *stream,
     if (rc != XQC_OK) LOG_W(s, "closing the tunnel stream: %d", (int)rc);
 }
 
-/* The full list a tunnel's ADDRESS_ASSIGN carries (RFC 9484 §4.7.1). */
+/* The full list a tunnel's ADDRESS_ASSIGN carries (RFC 9484 §4.7.1); a site
+ * user's UserRoutes are its LANs. */
 static void
 svr_conn_addr_list(const svr_conn_t *conn, mqvpn_addr_list_t *out)
 {
@@ -1129,6 +1133,14 @@ svr_conn_addr_list(const svr_conn_t *conn, mqvpn_addr_list_t *out)
     memcpy(out->v4, &conn->assigned_ip.s_addr, 4);
     out->has_v6 = conn->has_v6;
     memcpy(out->v6, &conn->assigned_ip6, 16);
+    if (!conn->site_user) return;
+    const mqvpn_config_t *cfg = &conn->server->config;
+    for (int i = 0; i < cfg->n_users; i++) {
+        if (strcmp(cfg->users[i].name, conn->username) != 0) continue;
+        out->n_lan = cfg->users[i].n_routes;
+        memcpy(out->lan, cfg->users[i].routes, (size_t)out->n_lan * sizeof(out->lan[0]));
+        return;
+    }
 }
 
 /* Take the session's IPv4 address from the pool: the user's reserved one, or
@@ -1684,6 +1696,10 @@ svr_connect_ip_on_request(mqvpn_server_t *s, svr_stream_t *stream,
         return -1;
     }
 
+    /* Declared = the header once, with the one value this build speaks. */
+    const int agreed = hdrs->n_addr_list_hdr == 1 && hdrs->addr_list_value_ok;
+    int site = 0;
+
     if (svr_auth_required(s)) {
         char username[sizeof(stream->conn->username)];
 
@@ -1700,6 +1716,19 @@ svr_connect_ip_on_request(mqvpn_server_t *s, svr_stream_t *stream,
         snprintf(stream->conn->username, sizeof(stream->conn->username), "%s", username);
 
         LOG_I(s, "client authenticated successfully (user=%s)", stream->conn->username);
+
+        /* Before the release and the takeover below: the user's live session
+         * stays. -1 closes the connection, because a client only reports a 403
+         * and would stay connected without a tunnel. */
+        site = svr_user_has_routes(s, username, named);
+        if (site && !agreed) {
+            LOG_W(s,
+                  "refusing user %s: it has UserRoutes and the client did not declare "
+                  "mqvpn-addr-list (client too old?)",
+                  username);
+            svr_masque_send_status(h3_request, "403");
+            return -1;
+        }
     }
 
     /* Release any session left from this conn's previous tunnel (RFC 9484
@@ -1733,9 +1762,8 @@ svr_connect_ip_on_request(mqvpn_server_t *s, svr_stream_t *stream,
     /* Only the request that establishes the tunnel negotiates reorder. */
     stream->conn->tx.peer_reorder_supported = hdrs->has_reorder_hdr;
 
-    /* Declared = the header once, with the one value this build speaks. */
-    stream->conn->addr_list_agreed =
-        hdrs->n_addr_list_hdr == 1 && hdrs->addr_list_value_ok;
+    stream->conn->addr_list_agreed = agreed;
+    stream->conn->site_user = site;
 
     /* The window is per tunnel generation (svr_session_release freed any old
      * one). On OOM the tunnel still comes up, without dedup and without the
