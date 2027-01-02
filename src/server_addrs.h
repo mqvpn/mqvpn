@@ -12,7 +12,7 @@
 
 typedef struct {
     struct sockaddr_storage addrs[MQVPN_MAX_SERVER_ADDRS];
-    /* when path p last started an attempt to the address (a count); 0 = never */
+    /* when path p last tried the address (a count); 0 = never */
     uint32_t tried_at[MQVPN_MAX_SERVER_ADDRS][MQVPN_MAX_PATHS];
     uint32_t n_started;
     int n;
@@ -46,7 +46,8 @@ const struct sockaddr_storage *mqvpn_server_addrs_current(const mqvpn_server_add
 void mqvpn_server_addrs_started(mqvpn_server_addrs_t *a, int path);
 
 /* An attempt ended without a tunnel and the next one will start on path:
- * move to the address that path has gone longest without trying. */
+ * move to the address that path has gone longest without trying. An attempt
+ * that could not start (no mqvpn_server_addrs_started) counts as a try. */
 void mqvpn_server_addrs_next(mqvpn_server_addrs_t *a, int path);
 
 /* A tunnel came up on `used`. While it is listed it is the last good

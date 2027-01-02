@@ -219,10 +219,38 @@ test_new_list_keeps_the_place_in_the_round(void)
     mqvpn_server_addrs_started(&a, 0);
     mqvpn_server_addrs_next(&a, 0);
     assert(tag(mqvpn_server_addrs_current(&a)) == 403);
+}
 
-    /* an attempt that never started (no socket) leaves 403 still to try */
-    mqvpn_server_addrs_next(&a, 0);
-    assert(tag(mqvpn_server_addrs_current(&a)) == 403);
+/* An attempt that could not start (no socket of the address's family) gives
+ * way to the other addresses like one that failed: on a host without IPv6 it
+ * never will start. */
+static void
+test_attempt_that_cannot_start_gives_way(void)
+{
+    struct sockaddr_storage in[] = {v4(1), v6(1)};
+    /* next_path: the path's own slot, or -1 while no path has a socket */
+    for (int next_path = -1; next_path <= 0; next_path++) {
+        mqvpn_server_addrs_t a = {0};
+        assert(mqvpn_server_addrs_set(&a, in, 2) == 0);
+        for (int round = 0; round < 3; round++) {
+            assert(tag(mqvpn_server_addrs_current(&a)) == 401);
+            mqvpn_server_addrs_started(&a, 0);
+            mqvpn_server_addrs_next(&a, 0);
+            assert(tag(mqvpn_server_addrs_current(&a)) == 601);
+            assert(mqvpn_server_addrs_set(&a, in, 2) == 0); /* resolved again */
+            assert(tag(mqvpn_server_addrs_current(&a)) == 601);
+            mqvpn_server_addrs_next(&a, next_path);
+        }
+    }
+
+    /* several paths, and the attempts that started were on another one */
+    mqvpn_server_addrs_t b = {0};
+    assert(mqvpn_server_addrs_set(&b, in, 2) == 0);
+    mqvpn_server_addrs_started(&b, 1);
+    mqvpn_server_addrs_next(&b, 2);
+    assert(tag(mqvpn_server_addrs_current(&b)) == 601);
+    mqvpn_server_addrs_next(&b, -1);
+    assert(tag(mqvpn_server_addrs_current(&b)) == 401);
 }
 
 /* A list set while an attempt is under way (the name resolved again) picks
@@ -374,6 +402,7 @@ main(void)
     test_reordered_list_still_tries_every_address();
     test_address_in_every_second_answer_is_tried();
     test_new_list_keeps_the_place_in_the_round();
+    test_attempt_that_cannot_start_gives_way();
     test_list_set_during_an_attempt_skips_no_address();
     test_last_good_address_comes_first();
     test_last_good_is_the_address_used();

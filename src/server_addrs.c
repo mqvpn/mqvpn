@@ -171,9 +171,11 @@ mqvpn_server_addrs_next(mqvpn_server_addrs_t *a, int path)
 {
     if (a->n < 1) return;
     if (path_ok(path)) a->next_path = path;
-    const int stay = a->stay, picked = a->picked;
+    const int stay = a->stay, picked = a->picked, started = a->in_flight;
     a->stay = a->picked = a->in_flight = 0;
     if (stay) return;
+    /* else pick_addr would return to an address that can never start */
+    if (!started) a->tried_at[a->cur][a->next_path] = ++a->n_started;
     /* picked: cur is already the next address, chosen for the path known then */
     a->cur = pick_addr(a, picked ? a->cur : (a->cur + 1) % a->n);
 }
