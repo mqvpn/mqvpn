@@ -467,6 +467,13 @@ cb_reconnect_scheduled(int delay_sec, void *user_ctx)
 }
 
 static void
+cb_prepare_connect(void *user_ctx)
+{
+    platform_win_ctx_t *p = user_ctx;
+    server_follow_prepare(&p->follow, p->client);
+}
+
+static void
 cb_redundant_copies(int paused, void *user_ctx)
 {
     platform_win_ctx_t *p = (platform_win_ctx_t *)user_ctx;
@@ -654,7 +661,9 @@ client_session_start(platform_win_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
 
     /* Resolve server address */
     struct sockaddr_storage addrs[MQVPN_SERVER_ADDRS_MAX];
-    int n_addrs = win_server_resolve(ctx, cfg, addrs);
+    int n_addrs =
+        server_follow_start(&ctx->follow, ctx->eb, &win_server_follow_ops, ctx,
+                            cfg->server_addr, (uint16_t)cfg->server_port, addrs);
     if (n_addrs < 0) return SESSION_START_E_RESOLVE;
 
     /* Create libmqvpn config */
@@ -683,7 +692,7 @@ client_session_start(platform_win_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     cbs.log = cb_log;
     cbs.reconnect_scheduled = cb_reconnect_scheduled;
     cbs.redundant_copies = cb_redundant_copies;
-    cbs.prepare_connect = win_prepare_connect;
+    cbs.prepare_connect = cb_prepare_connect;
 
     /* Platform certificate verifier: the Windows stores decide trust and the
      * shared rule decides identity. Not installed when the operator supplied
@@ -844,7 +853,7 @@ client_session_stop(platform_win_ctx_t *ctx)
      * after it. */
     mqvpn_client_destroy(ctx->client);
     ctx->client = NULL;
-    win_server_follow_stop(ctx);
+    server_follow_stop(&ctx->follow);
     for (int i = 0; i < ctx->n_paths; i++)
         ctx->paths[i].bind_ctx = NULL; /* finalised by destroy */
 

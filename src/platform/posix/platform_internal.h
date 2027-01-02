@@ -17,8 +17,8 @@
 #include "tun.h"
 #include "dns.h"
 #include "stop_signals.h"
-#include "vpn_client.h"
 #include "../common/mgmt_obs.h" /* relative: test targets do not list src/platform/common */
+#include "../common/server_follow.h"
 
 #include <arpa/inet.h>
 #include <net/if.h>
@@ -89,8 +89,7 @@ struct platform_ctx {
     /* Server address */
     struct sockaddr_storage server_addr; /* in use, or the next attempt's */
     socklen_t server_addrlen;
-    char server_host[256];             /* as configured: a name or an IP literal */
-    struct mqvpn_reresolve *reresolve; /* server_follow.c; NULL = none running */
+    server_follow_t follow;
 
     /* Split tunneling state */
     int routing_configured;
@@ -184,18 +183,9 @@ void platform_read_rx_stats(const platform_path_t *s, uint64_t *receives,
 int platform_paths_open(platform_ctx_t *p, int n_ifaces, const char *const *ifaces,
                         const int *backup);
 
-/* server_follow.c — the address side of a (re)connect. */
-
-/* Resolve cfg's server for the first connect, blocking: fills addrs (room
- * for MQVPN_SERVER_ADDRS_MAX) and p's server fields. How many, or -1 (logged). */
-int platform_server_resolve(platform_ctx_t *p, const mqvpn_client_cfg_t *cfg,
-                            struct sockaddr_storage *addrs);
-
-/* The client's prepare_connect callback; user_ctx is the platform_ctx_t. */
-void platform_prepare_connect(void *user_ctx);
-
-/* Forget a resolution still running. At teardown, before the event base goes. */
-void platform_server_follow_stop(platform_ctx_t *p);
+/* server_addr.c — the platform side of common/server_follow.h; pctx is the
+ * platform_ctx_t. */
+extern const server_follow_ops_t platform_server_follow_ops;
 
 /* path_table.c — slot mechanics (its header states what stays out) */
 
