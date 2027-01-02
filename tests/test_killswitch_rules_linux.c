@@ -258,6 +258,17 @@ test_server_rule_follows_server(fake_cmd_env_t *e)
     fake_cmd_read_log(e, log, sizeof(log));
     ASSERT_TRUE(strstr(log, "|-D|") == NULL, "failed insert keeps the old ACCEPT");
 
+    /* the old ACCEPT stays: the new one goes back out, for the next try */
+    char undo[NEEDLE_MAX];
+    on_chain(undo, "ip6tables", "-D", V6_SERVER_RULE);
+    const char *undone[] = {add, del, undo};
+    fake_cmd_reset(e);
+    fake_cmd_set_fail_substr("iptables|-D");
+    ASSERT_EQ_INT(killswitch_follow_server(&p), -1, "failed delete rc");
+    fake_cmd_clear_fail();
+    fake_cmd_read_log(e, log, sizeof(log));
+    assert_log_order(log, undone, 3, "failed delete undoes the insert");
+
     fake_cmd_reset(e);
     ASSERT_EQ_INT(killswitch_follow_server(&p), 0, "swap rc, after a failed one");
     fake_cmd_read_log(e, log, sizeof(log));

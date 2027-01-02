@@ -70,8 +70,8 @@ ks_family_remove(const char *ipt, const char *ks_chain, const char *ks_comment)
     (void)run_iptables_cmd(del);
 }
 
-/* Append (op "-A"), insert ("-I") or delete ("-D") the ACCEPT for a server
- * address, in its family's chain. */
+/* Append (op "-A"), insert ("-I"), delete ("-D") or look for ("-C") the ACCEPT
+ * for a server address, in its family's chain. */
 static int
 ks_server_rule(const platform_ctx_t *p, const char *op,
                const struct sockaddr_storage *server)
@@ -164,7 +164,12 @@ killswitch_follow_server(platform_ctx_t *p)
         return 0;
     /* before the chain's DROP; the old one goes only once the new one is in */
     if (ks_server_rule(p, "-I", &p->server_addr) < 0) return -1;
-    (void)ks_server_rule(p, "-D", &p->ks_server);
+    /* a delete also fails on a rule that is already gone, which is fine */
+    if (ks_server_rule(p, "-D", &p->ks_server) < 0 &&
+        ks_server_rule(p, "-C", &p->ks_server) == 0) {
+        (void)ks_server_rule(p, "-D", &p->server_addr);
+        return -1;
+    }
     p->ks_server = p->server_addr;
     return 0;
 }
