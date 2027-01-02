@@ -1211,7 +1211,9 @@ MQVPN_API int mqvpn_server_egress_fd_budget(mqvpn_server_t *server);
  * tick promptly. Unlike the client, it never returns MQVPN_ERR_AGAIN for
  * backpressure: the TUN is shared by every client, so a packet xquic cannot
  * take for its client right now waits in that client's queue, which drops
- * from its largest flow when full, and the TUN keeps being read. */
+ * from its largest flow when full, and the TUN keeps being read. On a server
+ * with user routes, a packet whose IP length fields do not match len is
+ * dropped, and the call still returns MQVPN_OK. */
 MQVPN_API int mqvpn_server_on_tun_packet(mqvpn_server_t *server, const uint8_t *pkt,
                                          size_t len);
 

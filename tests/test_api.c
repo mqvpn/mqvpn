@@ -363,11 +363,12 @@ TEST(config_user_routes_json)
         "{" USERS ",\"user_routes\":[\"tokyo:0.0.0.0/32\"]}",
         "{" USERS ",\"user_routes\":[\"tokyo:fd00::/64\"]}",
         "{" USERS ",\"user_routes\":[\"tokyo:192.168.100.0/00024\"]}",
-        "{\"users\":[\"tokyo:k1\",\"tokyo:k2\"],"
-        "\"user_routes\":[\"tokyo:192.168.10.0/24\"]}",
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
         ASSERT_EQ(mqvpn_config_load_json(cfg, bad[i]), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_load_json(cfg, "{\"users\":[\"tokyo:k1\",\"tokyo:k2\"],"
+                                          "\"user_routes\":[\"tokyo:192.168.10.0/24\"]}"),
+              MQVPN_ERR_INVALID_ARG);
 
     for (int n = 16; n <= 17; n++) {
         char json[1024];

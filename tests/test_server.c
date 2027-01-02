@@ -5217,7 +5217,7 @@ done_rfx_want(void *arg)
     return 1;
 }
 
-#define RFX_CHECK(what, got, expected)                                                 \
+#define RFX_CHECK(line, what, got, expected)                                           \
     do {                                                                               \
         if ((got) != (expected)) {                                                     \
             printf("FAIL\n    %s:%d: %s: %s == %lld, expected %lld\n", __FILE__, line, \
@@ -5243,10 +5243,10 @@ rfx_down_pkt(rfx_t *f, const uint8_t *pkt, size_t len, const fx_cli_t *who, int 
     memcpy(exact, pkt, len);
     ASSERT_EQ(mqvpn_server_on_tun_packet(f->lb.svr, exact, len), MQVPN_OK);
     free(exact);
-    RFX_CHECK(what, g_tun_output_called - tun, icmp);
+    RFX_CHECK(line, what, g_tun_output_called - tun, icmp);
     if (icmp) {
-        RFX_CHECK(what, g_tun_output_pkt[v6 ? 6 : 9], v6 ? 58 : 1);
-        RFX_CHECK(what, g_tun_output_pkt[v6 ? 40 : 20], v6 ? 1 : 3);
+        RFX_CHECK(line, what, g_tun_output_pkt[v6 ? 6 : 9], v6 ? 58 : 1);
+        RFX_CHECK(line, what, g_tun_output_pkt[v6 ? 40 : 20], v6 ? 1 : 3);
     }
 
     rfx_want_t w = {.f = f};
@@ -5258,9 +5258,10 @@ rfx_down_pkt(rfx_t *f, const uint8_t *pkt, size_t len, const fx_cli_t *who, int 
     }
     fx_pump(&f->lb, f->live, f->n, done_rfx_want, &w, 5000);
     for (int i = 0; i < f->n; i++)
-        RFX_CHECK(what, f->live[i]->tun_out, w.want[i]);
+        RFX_CHECK(line, what, f->live[i]->tun_out, w.want[i]);
     ASSERT_EQ(mqvpn_server_get_stats(f->lb.svr, &after), MQVPN_OK);
-    RFX_CHECK(what, after.dgram_sent - before.dgram_sent, (uint64_t)f->n + (who != NULL));
+    RFX_CHECK(line, what, after.dgram_sent - before.dgram_sent,
+              (uint64_t)f->n + (who != NULL));
 }
 
 static void
@@ -5289,11 +5290,11 @@ rfx_up(rfx_t *f, const fx_cli_t *c, const char *src, int pass, int line)
                                            MQVPN_CTX_IP, p, len),
               0);
     ASSERT_EQ(mqvpn_server_get_stats(f->lb.svr, &after), MQVPN_OK);
-    RFX_CHECK(src, g_tun_output_called - tun, pass);
-    RFX_CHECK(src, after.dgram_recv - before.dgram_recv, (uint64_t)pass);
+    RFX_CHECK(line, src, g_tun_output_called - tun, pass);
+    RFX_CHECK(line, src, after.dgram_recv - before.dgram_recv, (uint64_t)pass);
     if (!pass) return;
-    RFX_CHECK(src, g_tun_output_len, len);
-    RFX_CHECK(src, memcmp(g_tun_output_pkt, p, len), 0);
+    RFX_CHECK(line, src, g_tun_output_len, len);
+    RFX_CHECK(line, src, memcmp(g_tun_output_pkt, p, len), 0);
 }
 
 #define UP_PASS(f, c, src) rfx_up(f, c, src, 1, __LINE__)

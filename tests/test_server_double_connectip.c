@@ -1916,9 +1916,9 @@ undeclared_refused(const env_t *e, int addr_list, const char *what)
 static int
 site_undeclared_refused(const env_t *e)
 {
-    int rc = undeclared_refused(e, 0, "no header: 403, closed, nothing else");
-    rc |= undeclared_refused(e, 3, "value 2: 403, closed, nothing else");
-    rc |= undeclared_refused(e, 2, "header twice: 403, closed, nothing else");
+    int rc = undeclared_refused(e, 0, "no header: 403 queued, closed, nothing else");
+    rc |= undeclared_refused(e, 3, "value 2: 403 queued, closed, nothing else");
+    rc |= undeclared_refused(e, 2, "header twice: 403 queued, closed, nothing else");
 
     static site_cli_t bob;
     cap_t caps[8];
@@ -1938,7 +1938,8 @@ site_undeclared_keeps_live_session(const env_t *e)
     const int disconnected = g_client_disconnected_calls;
     int rc = check(site_login(e, &live, "kt", 1) == 0 && tokyo_full_list(&live),
                    "a declared client is up, MaxClients = 1");
-    rc |= undeclared_refused(e, 0, "a second login without the header: 403, closed");
+    rc |=
+        undeclared_refused(e, 0, "a second login without the header: 403 queued, closed");
     rc |= check(!live.conn_closed && !live.ctx.closed &&
                     g_client_disconnected_calls == disconnected &&
                     mqvpn_server_get_n_clients(e->svr) == 1,
